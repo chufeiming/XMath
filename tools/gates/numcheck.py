@@ -219,13 +219,14 @@ def convergence_verdict(levels: Sequence[Tuple[float, float]],
 # ── 段 1：静态覆盖面 ─────────────────────────────────────────────────────────
 
 class FuncDecl(NamedTuple):
-    """公共头里一个带误差界出参的公共函数声明。"""
+    """公共头里一个公共函数声明。"""
 
     name: str
     header: str      # 仓内相对路径
     line: int
     args: str
     has_cert: bool
+    has_errbound: bool    # 是否带 XmErrBound 出参（= "数值函数"的判据形状）
 
 
 class Family(NamedTuple):
@@ -336,16 +337,15 @@ def _decls_in(code: str, rel: str) -> List[FuncDecl]:
         if m.group(3) == "{":
             continue                      # 定义，不是声明
         args = m.group(2)
-        if not RE_ERRBOUND_PTR.search(args):
-            continue                      # 不是"数值函数"（判据形状：带误差界出参）
         line = code.count("\n", 0, pos) + 1
         out.append(FuncDecl(m.group(1), rel, line, " ".join(args.split()),
-                            bool(RE_CERT_PTR.search(args))))
+                            bool(RE_CERT_PTR.search(args)),
+                            bool(RE_ERRBOUND_PTR.search(args))))
     return out
 
 
-def scan_numeric_functions(include_dir: str, root: str) -> List[FuncDecl]:
-    """扫 include/XMath 下所有公共头，取带 XmErrBound 出参的公共函数。"""
+def scan_public_functions(include_dir: str, root: str) -> List[FuncDecl]:
+    """扫 include/XMath 下所有公共头，取全部公共函数声明。"""
     out: List[FuncDecl] = []
     if not os.path.isdir(include_dir):
         return out
@@ -363,6 +363,16 @@ def scan_numeric_functions(include_dir: str, root: str) -> List[FuncDecl]:
                 continue
             out += _decls_in(strip_comments(text), rel)
     return out
+
+
+def scan_numeric_functions(include_dir: str, root: str) -> List[FuncDecl]:
+    """扫 include/XMath 下所有公共头，取带 XmErrBound 出参的公共函数。
+
+    "数值函数"的判据形状就是**带误差界出参**（出处 03 篇 §3 / §8 范式 1）：
+    没有误差界出参的入口要么是精确算术（误差恒为 0，带界是伪信息），要么是
+    资源/能力类接口，不进数值对账。
+    """
+    return [d for d in scan_public_functions(include_dir, root) if d.has_errbound]
 
 
 def _to_float(text: str) -> Optional[float]:
@@ -991,6 +1001,7 @@ def scan_build_configs(root: str) -> List[Dict[str, str]]:
                     if ":" not in line or "=" not in line:
                         continue
                     key, val = line.strip().split("=", 1)
+                    key = key.split(":")[0]      # CMakeCache 的键带类型后缀（如 CMAKE_BUILD_TYPE:STRING）
                     if key in ("CMAKE_BUILD_TYPE", "XM_FP_FAST", "XM_WITH_MPFR",
                                "XM_WITH_FLINT", "XM_WITH_GMP", "XM_WITH_LAPACK"):
                         cfg[key] = val
@@ -1230,7 +1241,8 @@ def run_gate(root: str, registry_path: str) -> int:
                       % (version, REGISTRY_FORMAT_VERSION))
 
     include_dir = os.path.join(root, "include")
-    funcs = scan_numeric_functions(include_dir, root)
+    all_funcs = scan_public_functions(include_dir, root)
+    funcs = [d for d in all_funcs if d.has_errbound]
     src_defs = scan_src_definitions(os.path.join(root, "src"))
     cov_errors, cov_warns, _owner = check_coverage(funcs, families, src_defs)
     errors += cov_errors
@@ -1243,8 +1255,8 @@ def run_gate(root: str, registry_path: str) -> int:
           % (os.path.relpath(registry_path, root).replace("\\", "/"),
              version if version is not None else "缺", len(families),
              n_impl, n_skel, n_planned))
-    print("  扫描面: include/XMath 下公共函数 %d 个，其中带 XmErrBound 出参"
-          "（数值函数）%d 个" % (len(funcs), len(funcs)))
+    print("  扫描面: include/XMath 下公共函数声明 %d 个，其中带 XmErrBound 出参"
+          "（数值函数）%d 个" % (len(all_funcs), len(funcs)))
     print("  段 1 静态覆盖面: 判红 %d 条，告警 %d 条" % (len(cov_errors) + len(reg_errors),
                                                  len(cov_warns)))
     for w in cov_warns:
