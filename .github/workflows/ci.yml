@@ -1,0 +1,224 @@
+# ==============================================================================
+#  XMath — CI 工作流
+#  文件:   .github/workflows/ci.yml
+#  职责:   门禁与测试的自动化编排（01 篇 §2 门禁表 G1–G8）
+#  说明:   **门禁清单的唯一真值源是 tools/verify.py 的 GATES 表**（01 篇 §2.1）。
+#          本文件**不得**内嵌门禁命令（verify.py 有一条"清单唯一性前置检查"，
+#          发现任一门禁脚本路径出现在本文件里就直接判红）。
+#          ⇒ 本文件只调用 `python3 tools/verify.py --root .` 一次。
+#  变更:   2026-10-20  rev1  初版（7 个 job）
+# ==============================================================================
+name: ci
+
+# ⚠ **触发分支必须与默认分支一致**（XK 教训：R137 前配置挂 `main` 而仓库默认分支是
+#   `master` ⇒ **六道门一次都没跑过**，"门禁已常驻"成了纸面承诺）。
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+# 同一分支的多次推送取消旧运行（省 CI 配额），但**不取消** master 自身的运行。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+env:
+  # 零外部后端：CI 的"语义门禁"构型（03 篇 §7：后端缺失不得改变语义）。
+  # ⚠ GoogleTest **默认关闭**：本仓的断言台账是自研框架 xmt::（21 篇），
+  #   GoogleTest 只是"生态兼容副运行器"。让 CI 依赖一次外网下载
+  #   （FetchContent 拉 v1.15.2.zip）会把"网络抖动"变成"CI 红"⇒ 默认离线。
+  XM_OPTIONS: -DXM_WITH_GTEST=OFF
+
+jobs:
+  # ── G1 构建 + G3/G4 静态与结构检查 + 全量测试 ───────────────────────────────
+  gates:
+    name: gates (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ gcc, clang ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            sudo apt-get install -y clang
+          fi
+
+      - name: 配置（${{ matrix.compiler }}）
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Dev \
+            -DCMAKE_C_COMPILER=${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }} \
+            $XM_OPTIONS
+        env:
+          XM_OPTIONS: ${{ env.XM_OPTIONS }}
+
+      - name: 构建（零警告零错误）
+        run: |
+          cmake --build build -j 2>&1 | tee build.log
+          # ⚠ 零警告自证：-Werror 已开，任何 warning 都已使编译失败；此处再兜一层，
+          #   防止将来有人去掉 -Werror 后 CI 变哑。
+          if grep -iE "warning:" build.log; then
+            echo "::error::构建产出 warning"; exit 1
+          fi
+
+      - name: 门禁全量（tools/verify.py 为唯一真值源）
+        run: python3 tools/verify.py --root .
+
+      - name: ctest 全量
+        run: ctest --test-dir build --output-on-failure
+
+      - name: 断言台账归档
+        if: always()
+        run: ./build/tests/xmath_tests 2>&1 | tee test-asserts.log
+
+  # ── Windows（MSYS2 / UCRT64 / Ninja）──────────────────────────────────────
+  windows:
+    name: windows (msys2-ucrt64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装工具链
+        run: |
+          pacman -Syu --noconfirm
+          pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-ninja
+
+      - name: 配置
+        # ⚠ 显式 -G Ninja：base 预设用 Unix Makefiles，依赖 MSYS 的 make 上 PATH，
+        #   CI 不假设它存在。
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Dev \
+            $XM_OPTIONS
+        env:
+          XM_OPTIONS: ${{ env.XM_OPTIONS }}
+
+      - name: 构建
+        run: cmake --build build -j
+
+      - name: 门禁全量
+        run: python tools/verify.py --root .
+
+      - name: ctest 全量
+        run: ctest --test-dir build --output-on-failure
+
+      - name: 断言台账归档
+        if: always()
+        run: ./build/tests/xmath_tests.exe 2>&1 | tee test-asserts.log
+
+  # ── G2 消毒器：ASan / UBSan / TSan ─────────────────────────────────────────
+  # ⚠ **旗串落地自证**：不查旗串就等于"构建成功但根本没消毒"（XK 在此栽过：
+  #   旗串下发写在文件头部、if(TARGET) 恒假 ⇒ CI 长期假绿）。
+  # ⚠ TSan/UBSan **只在 ubuntu 开**：MSYS2/mingw-w64 不提供 libtsan/libubsan，
+  #   在没有运行时的平台上挂一个必红的 job 毫无价值。
+  sanitize:
+    name: sanitize (${{ matrix.kind }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [ address, undefined, thread ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: 配置与构建（${{ matrix.kind }}）
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Dev \
+            -DXM_SANITIZE=${{ matrix.kind }} \
+            $XM_OPTIONS
+          cmake --build build -j
+        env:
+          XM_OPTIONS: ${{ env.XM_OPTIONS }}
+
+      - name: 旗串落地自证
+        run: |
+          flag="-fsanitize=${{ matrix.kind }}"
+          found=0
+          for f in build/CMakeFiles/rules.ninja build/build.ninja build/compile_commands.json; do
+            if [ -f "$f" ] && grep -q -- "$flag" "$f"; then found=1; fi
+          done
+          if [ "$found" != "1" ]; then
+            echo "::error::未在编译命令中找到 $flag ⇒ 本次运行并未真正消毒"
+            exit 1
+          fi
+          echo "旗串自证通过：$flag 已落到编译命令"
+
+      - name: ctest 全量
+        run: ctest --test-dir build --output-on-failure
+
+  # ── G6 性能回归（Release 黄金基准集）────────────────────────────────────────
+  perf:
+    name: perf (release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: 构建（release 预设：-O3 + LTO）
+        run: |
+          cmake --preset release
+          cmake --build build-release -j
+
+      - name: 旗串落地自证（-O3 + flto）
+        # ⚠ Dev 构型的耗时**不可作基线**（18 篇 §1.1）⇒ 必须证明旗串真落地。
+        run: |
+          for f in build-release/build.ninja build-release/compile_commands.json; do
+            [ -f "$f" ] || continue
+            grep -q -- "-O3" "$f" || { echo "::error::缺 -O3"; exit 1; }
+            grep -q -- "flto" "$f" || { echo "::error::缺 flto"; exit 1; }
+          done
+          echo "性能构型旗串自证通过"
+
+      - name: 采样 3 次（best-of-N 取 min）
+        run: |
+          for i in 1 2 3; do
+            ./build-release/bench/xmath_bench > "bench-$i.txt" 2>/dev/null || true
+          done
+
+      - name: 性能门禁（15% 回退阈值）
+        # ⚠ 基线缺失 ⇒ 判红（不得静默通过）。
+        # ⚠ **门禁空洞必须显式报红**：benchgate.py 属门禁第二批，尚未落地。
+        #   本仓纪律是"门禁跑不了 ≠ 通过"（01 篇 §9 第 11 条）⇒ 此处在工具缺席时
+        #   **明确报红并说明原因**，而不是跳过让它变绿。已登记为台账 A-015。
+        run: |
+          if [ ! -f tools/benchgate.py ]; then
+            echo "::error::tools/benchgate.py 尚未实现（门禁第二批待落地）⇒ 性能门禁无法执行。"
+            echo "::error::按 01 篇 §9 第 11 条，门禁空洞不得视为通过；本 job 保持报红直至工具落地。"
+            exit 1
+          fi
+          if [ ! -f docs/BENCH/current-bench.txt ]; then
+            echo "::error::性能基线 docs/BENCH/current-bench.txt 缺失 ⇒ 无法判定回归。"
+            exit 1
+          fi
+          python3 tools/benchgate.py \
+            --input bench-1.txt --input bench-2.txt --input bench-3.txt \
+            --baseline docs/BENCH/current-bench.txt \
+            --threshold 0.15
+
+      - name: 基准报告归档
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-reports
+          path: bench-*.txt

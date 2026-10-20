@@ -91,14 +91,23 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # ── GoogleTest 集成（T1 断言层第二运行器；离线时可 -DXM_WITH_GTEST=OFF） ─────
 option(XM_WITH_GTEST "集成 GoogleTest（FetchContent 自动拉取）" ON)
 if(XM_WITH_GTEST)
-    include(FetchContent)
-    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-    set(gtest_build_tests OFF CACHE BOOL "" FORCE)
-    set(gtest_build_samples OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(googletest
-        URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip)
-    FetchContent_MakeAvailable(googletest)
+    # ⚠ 先找系统已装的 GTest，找不到才联网拉 —— 离线环境下 `FetchContent` 会硬失败，
+    #   而**自研测试框架（xmt::）才是本仓的断言台账**，GTest 只是副运行器（21 篇）。
+    #   ⇒ 拉不到 GTest **不得阻断构建**（R3 实测：此前默认 ON 会在离线时直接失败）。
+    find_package(GTest QUIET)
+    if(NOT GTest_FOUND)
+        include(FetchContent)
+        set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+        set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+        set(gtest_build_tests OFF CACHE BOOL "" FORCE)
+        set(gtest_build_samples OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(googletest
+            URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+        FetchContent_MakeAvailable(googletest)
+    else()
+        message(STATUS "XMath: 使用系统已装的 GoogleTest ${GTest_VERSION}")
+    endif()
 endif()
 
 # ── 12 层库目标（逐层册 cmake/layers/*.cmake）────────────────────────────────

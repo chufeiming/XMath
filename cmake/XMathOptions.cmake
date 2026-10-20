@@ -20,12 +20,15 @@ option(XM_FP_FAST      "允许 FMA 收缩与快速数学（牺牲位级可复现
 # ── 消毒器（旗串在 CMakeLists.txt 头部算出，此处只定义取值）─────────────────
 set(XM_SANITIZE "" CACHE STRING "address|undefined|thread|fuzz")
 set(XM_SAN_FLAGS "")
+# ⚠ 旗串必须用**分号**分隔，不能用空格：顶层按 `target_compile_options` 展开，
+# 空格分隔会被当成**一个**参数传给编译器 ⇒ "unrecognized argument to '-fsanitize='"。
+#   （R3 实测：四个消毒器预设此前全部静默废掉。）
 if(XM_SANITIZE STREQUAL "address")
-    set(XM_SAN_FLAGS "-fsanitize=address -fno-omit-frame-pointer -g")
+    set(XM_SAN_FLAGS "-fsanitize=address;-fno-omit-frame-pointer;-g")
 elseif(XM_SANITIZE STREQUAL "undefined")
-    set(XM_SAN_FLAGS "-fsanitize=undefined -fno-sanitize-recover=all -g")
+    set(XM_SAN_FLAGS "-fsanitize=undefined;-fno-sanitize-recover=all;-g")
 elseif(XM_SANITIZE STREQUAL "thread")
-    set(XM_SAN_FLAGS "-fsanitize=thread -g")
+    set(XM_SAN_FLAGS "-fsanitize=thread;-g")
 elseif(XM_SANITIZE STREQUAL "fuzz")
     # libFuzzer 是 clang 内置，gcc/MSVC 无等价物 ⇒ 对非 clang 明确报错，
     # 而不是让它静默得到空旗串、表现为"构建成功但根本没消毒"。
@@ -35,7 +38,7 @@ elseif(XM_SANITIZE STREQUAL "fuzz")
             "当前编译器 ${CMAKE_CXX_COMPILER_ID} 无等价物。"
             "gcc/MSVC 下请改用 -DXM_SANITIZE=address 跑种子集。")
     endif()
-    set(XM_SAN_FLAGS "-fsanitize=fuzzer,address -fno-omit-frame-pointer -g")
+    set(XM_SAN_FLAGS "-fsanitize=fuzzer,address;-fno-omit-frame-pointer;-g")
 endif()
 
 # ── 可选后端（全部默认 OFF ⇒ 零强制外部依赖）────────────────────────────────
@@ -73,12 +76,15 @@ message(STATUS "XMath: 可选后端 = ${XM_BACKEND_LIST}")
 # ── 编译期能力宏（公共头据此切换实现分支）──────────────────────────────────
 # 注意：这些宏**只表达"本 TU 具备何种能力"**，不表达"用户想要什么精度"；
 # 后者由运行时/类型层表达（03 篇 §2 精度策略）。
+# ⚠ 后端能力宏必须下发 **0/1**，不能把 CMake 的 `ON`/`OFF` 原样塞进去：
+#   `#if XM_HAVE_GMP` 见到字符串 `ON` 时求值为 0 ⇒ **开了 GMP 也判成"没有"**。
+#   用生成表达式 `$<BOOL:...>` 统一成 1/0（03 篇 §3.5：编译期能力宏）。
 add_compile_definitions(
     XM_NO_EXCEPTIONS=1
     XM_NO_RTTI=1
-    XM_HAVE_GMP=${XM_WITH_GMP}
-    XM_HAVE_MPFR=${XM_WITH_MPFR}
-    XM_HAVE_FLINT=${XM_WITH_FLINT}
-    XM_HAVE_LAPACK=${XM_WITH_LAPACK}
-    XM_HAVE_MKL=${XM_WITH_MKL}
-    XM_HAVE_CUDA=${XM_WITH_CUDA})
+    XM_HAVE_GMP=$<BOOL:${XM_WITH_GMP}>
+    XM_HAVE_MPFR=$<BOOL:${XM_WITH_MPFR}>
+    XM_HAVE_FLINT=$<BOOL:${XM_WITH_FLINT}>
+    XM_HAVE_LAPACK=$<BOOL:${XM_WITH_LAPACK}>
+    XM_HAVE_MKL=$<BOOL:${XM_WITH_MKL}>
+    XM_HAVE_CUDA=$<BOOL:${XM_WITH_CUDA}>)

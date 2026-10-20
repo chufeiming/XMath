@@ -13,6 +13,15 @@
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Dev",
+        "XM_WITH_GTEST": "OFF"
+      }
+    },
+    {
+      "name": "gtest",
+      "displayName": "接入 GoogleTest 副运行器（需联网拉取）",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build-gtest",
+      "cacheVariables": {
         "XM_WITH_GTEST": "ON"
       }
     },
@@ -86,7 +95,8 @@
       "name": "nobackend",
       "displayName": "零外部后端（门禁 G3 必跑构型）",
       "inherits": "base",
-      "binaryVariables": {
+      "binaryDir": "${sourceDir}/build-nobackend",
+      "cacheVariables": {
         "XM_WITH_GMP": "OFF",
         "XM_WITH_MPFR": "OFF",
         "XM_WITH_FLINT": "OFF",
@@ -97,6 +107,7 @@
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
+    { "name": "gtest", "configurePreset": "gtest" },
     { "name": "asan", "configurePreset": "asan" },
     { "name": "ubsan", "configurePreset": "ubsan" },
     { "name": "tsan", "configurePreset": "tsan" },
@@ -109,37 +120,42 @@
     {
       "name": "dev",
       "configurePreset": "dev",
-      "outputOnFailure": true
+      "output": { "outputOnFailure": true, "shortProgress": true }
+    },
+    {
+      "name": "gtest",
+      "configurePreset": "gtest",
+      "output": { "outputOnFailure": true, "shortProgress": true }
     },
     {
       "name": "asan",
       "configurePreset": "asan",
-      "outputOnFailure": true
+      "output": { "outputOnFailure": true, "shortProgress": true }
     },
     {
       "name": "ubsan",
       "configurePreset": "ubsan",
-      "outputOnFailure": true
+      "output": { "outputOnFailure": true, "shortProgress": true }
     },
     {
       "name": "tsan",
       "configurePreset": "tsan",
-      "outputOnFailure": true
+      "output": { "outputOnFailure": true, "shortProgress": true }
     },
     {
       "name": "debug",
       "configurePreset": "debug",
-      "outputOnFailure": true
+      "output": { "outputOnFailure": true, "shortProgress": true }
     },
     {
       "name": "release",
       "configurePreset": "release",
-      "outputOnFailure": true
+      "output": { "outputOnFailure": true, "shortProgress": true }
     },
     {
       "name": "nobackend",
       "configurePreset": "nobackend",
-      "outputOnFailure": true
+      "output": { "outputOnFailure": true, "shortProgress": true }
     }
   ]
 }
