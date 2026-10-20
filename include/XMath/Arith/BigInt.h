@@ -1,0 +1,392 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   BigInt.h
+ *  模块:   arith（L0 精确与任意精度算术） / bigint（任意精度整数 + 定长整数溢出契约）
+ *  职责:   XmBigInt 不透明句柄的公共 ABI：生命周期、构造、四则、比较、幂、文本化，
+ *          以及 XmArith_* 定长整数的溢出契约
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **R1 公共面一律不透明句柄 + 显式释放，禁浅拷贝**（`txt/XMath/04_L0精确与任意
+ *      精度算术设计.md §2.4`）：04 篇裁定"值语义**不等于**可 memcpy 浅拷贝"——尾数
+ *      是可写资源，浅拷贝即双重释放。故公共面用 `XmBigInt`（不透明指针）+ 显式
+ *      `XmBigInt_Release`，复制必须走 `XmBigInt_Copy`（显式复制函数）。代价是调用方
+ *      多一次显式释放，收益是公共 ABI 面不含任何布局（00 篇 §6.2）。
+ *
+ *      **R2 精确类型入口不设误差界出参**（`txt/XMath/03_数值契约与精度策略.md §8`
+ *      范式 1 的例外）：本层结果恒精确、误差恒为 0，带上界是伪信息。本头的判定
+ *      类结果恒可判定为精确（04 篇 §4.4 纪律 8），故不引入 XmCert 出参。
+ *
+ *      **R3 内置回退的表示能力边界如实登记**（04 篇 §1 与 §4.3：内置回退"只是
+ *      64 位占位实现"）：本构型下公开接口只承载 64 位幅值。输入侧超界 →
+ *      XM_UNSUPPORTED（表示能力边界），运算侧溢出 → XM_NUMERIC（算得动但溢出），
+ *      两者必须可区分（03 篇 §7：缺后端时不得静默降级）。`XmBigInt_MaxBits` 把该
+ *      边界变成**可预知**的查询，而不是运行期意外。
+ *
+ *      **R4 定长整数的溢出即失败，绝不静默回绕**（04 篇 §4.2 纪律 4）：溢出必须
+ *      返回 XM_NUMERIC 且不写出参；禁止"回绕 + 事后比较"（UB 级）与"饱和到
+ *      INT64_MAX"（静默改变数学语义）。三档检测（标准函数 / 编译器内建 / 纯 64 位
+ *      恒等式）在所有编译器上给出**相同判定**。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status
+ *  导出:   XmBigInt、XmBigInt_Release、XmBigInt_Copy、XmBigInt_FromI64、
+ *          XmBigInt_FromU64、XmBigInt_FromStr、XmBigInt_Sign、XmBigInt_IsZero、
+ *          XmBigInt_BitLength、XmBigInt_ToI64、XmBigInt_ToU64、XmBigInt_Add、
+ *          XmBigInt_Sub、XmBigInt_Mul、XmBigInt_Div、XmBigInt_Mod、XmBigInt_Neg、
+ *          XmBigInt_Abs、XmBigInt_Pow、XmBigInt_Cmp、XmBigInt_ToStr、
+ *          XmBigInt_MaxBits、XmArith_AddI64、XmArith_SubI64、XmArith_MulI64、
+ *          XmArith_DivI64
+ *  不变量: XmBigInt_Release 对空句柄无操作；失败路径不改写任何出参；
+ *          XmBigInt_ToStr 的 XM_OVERFLOW 路径必须写入需求长度；
+ *          XmArith_* 溢出时出参保持调用前的哨兵值不变
+ *  线程:   immutable（无全局可变状态；句柄本身不作线程共享）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W2-O201：L0-Arith 任意精度整数与定长溢出契约）
+ *============================================================================*/
+#ifndef XMATH_ARITH_BIGINT_H
+#define XMATH_ARITH_BIGINT_H
+
+#include "XMath/Core/Status.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 任意精度整数句柄（**布局私有**，只经 `XmBigInt_*` 接口访问）[STABLE]
+/// @note 语义：符号 + 尾数（小端序，64 位字）；`sign ∈ {-1, 0, +1}`；
+///       `sign == 0` 表示数值为零（此时无尾数字）；尾数最高字恒非零。
+/// @note 04 篇 §2.1 的类型不变量在**构造点强制**（04 篇 §4.4 纪律 9），
+///       调用方拿不到未规范化的值。
+typedef struct XmBigIntOpaque* XmBigInt;
+
+/**
+ * @brief 释放整数句柄。[STABLE]
+ * @param[in] v 待释放句柄；传 NULL 时无操作（空指针安全）。
+ * @return XmStatus 恒返回 XM_OK（释放失败无从表达，且不得吞错）。
+ * @note 句柄由本层分配与回收，调用方**不得**自行释放其内部尾数。
+ * @warning 释放后的句柄不得再被使用（悬空句柄的使用是未定义行为）。
+ * @see XmBigInt_Copy()
+ */
+XmStatus XmBigInt_Release(XmBigInt v);
+
+/**
+ * @brief 显式复制整数（值语义的安全实现，非浅拷贝）。[STABLE]
+ * @param[in]  v   源句柄。
+ * @param[out] out 新建的副本（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 out 为空。
+ * @retval XM_OOM       尾数分配失败。
+ * @note 副本与源**互不共享**尾数缓冲：修改其一不影响其二（04 篇 §2.4 纪律 1）。
+ * @see XmBigInt_Release()
+ */
+XmStatus XmBigInt_Copy(const XmBigInt v, XmBigInt* out);
+
+/**
+ * @brief 由 64 位有符号整数构造。[STABLE]
+ * @param[in]  v   源值。
+ * @param[out] out 新建句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空。
+ * @retval XM_OOM       尾数分配失败。
+ * @note 精确类型入口，误差恒为 0（03 篇 §8 范式 1 的例外：不设误差界出参）。
+ * @see XmBigInt_FromU64()
+ */
+XmStatus XmBigInt_FromI64(int64_t v, XmBigInt* out);
+
+/**
+ * @brief 由 64 位无符号整数构造。[STABLE]
+ * @param[in]  v   源值。
+ * @param[out] out 新建句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空。
+ * @retval XM_OOM       尾数分配失败。
+ * @note 幅值上限为 2^64-1（04 篇 §4.3 的"int64 / uint64 范围"）。
+ * @see XmBigInt_FromI64()
+ */
+XmStatus XmBigInt_FromU64(uint64_t v, XmBigInt* out);
+
+/**
+ * @brief 由字符串按指定进制构造。[STABLE]
+ * @param[in]  s    数字串（可带可选正负号；不允许空白与分隔符）。
+ * @param[in]  base 进制，取值 2..36（10 为十进制）。
+ * @param[out] out  新建句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM s 为空、base 越界或 out 为空。
+ * @retval XM_DOMAIN    串含非法数字字符（不属于该进制）。
+ * @retval XM_UNSUPPORTED 数值超出本构型的表示能力边界（04 篇 §4.3）。
+ * @retval XM_OOM       尾数分配失败。
+ * @note 本构型下最多 19 位十进制（64 位幅值）；超出返回 XM_UNSUPPORTED 而**不是**
+ *       静默截断（03 篇 §7：后端缺失不得改变语义）。
+ * @warning 失败时不写 out（调用方可据此断言出参为哨兵值）。
+ * @see XmBigInt_ToStr()
+ */
+XmStatus XmBigInt_FromStr(const char* s, int32_t base, XmBigInt* out);
+
+/**
+ * @brief 取整数的符号。[STABLE]
+ * @param[in]  v    整数句柄。
+ * @param[out] sign 符号：-1（负）、0（零）、+1（正）（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 sign 为空。
+ * @note 零的符号恒为 0（不存在 -0）。
+ * @see XmBigInt_IsZero()
+ */
+XmStatus XmBigInt_Sign(const XmBigInt v, int32_t* sign);
+
+/**
+ * @brief 判定整数是否为零。[STABLE]
+ * @param[in]  v      整数句柄。
+ * @param[out] is_zero 结果：0（非零）或 1（零）（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 is_zero 为空。
+ * @see XmBigInt_Sign()
+ */
+XmStatus XmBigInt_IsZero(const XmBigInt v, int32_t* is_zero);
+
+/**
+ * @brief 取整数的二进制位长（幅值的最高非零位下标 + 1）。[STABLE]
+ * @param[in]  v    整数句柄。
+ * @param[out] bits 位长；零的位长为 0（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 bits 为空。
+ * @see XmBigInt_MaxBits()
+ */
+XmStatus XmBigInt_BitLength(const XmBigInt v, int32_t* bits);
+
+/**
+ * @brief 转为 64 位有符号整数。[STABLE]
+ * @param[in]  v   整数句柄。
+ * @param[out] out 转换结果（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 out 为空。
+ * @retval XM_NUMERIC    幅值超出 int64 范围（转换溢出）。
+ * @note 精确转换：幅值在范围内时结果与数学值逐位相同。
+ * @see XmBigInt_ToU64()
+ */
+XmStatus XmBigInt_ToI64(const XmBigInt v, int64_t* out);
+
+/**
+ * @brief 转为 64 位无符号整数。[STABLE]
+ * @param[in]  v   整数句柄。
+ * @param[out] out 转换结果（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 out 为空。
+ * @retval XM_NUMERIC    幅值超出 uint64 范围或值为负（转换溢出）。
+ * @see XmBigInt_ToI64()
+ */
+XmStatus XmBigInt_ToU64(const XmBigInt v, uint64_t* out);
+
+/**
+ * @brief 整数加法（精确）。[STABLE]
+ * @param[in]  a   左操作数。
+ * @param[in]  b   右操作数。
+ * @param[out] out 结果句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / b / out 为空。
+ * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
+ * @retval XM_UNSUPPORTED 操作数本身超出本构型表示能力（表示能力边界）。
+ * @note 误差恒为 0；不做任何舍入（精确类型）。
+ * @see XmBigInt_Sub(), XmBigInt_Mul()
+ */
+XmStatus XmBigInt_Add(const XmBigInt a, const XmBigInt b, XmBigInt* out);
+
+/**
+ * @brief 整数减法（精确）。[STABLE]
+ * @param[in]  a   被减数。
+ * @param[in]  b   减数。
+ * @param[out] out 结果句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / b / out 为空。
+ * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
+ * @retval XM_UNSUPPORTED 操作数本身超出本构型表示能力（表示能力边界）。
+ * @see XmBigInt_Add(), XmBigInt_Neg()
+ */
+XmStatus XmBigInt_Sub(const XmBigInt a, const XmBigInt b, XmBigInt* out);
+
+/**
+ * @brief 整数乘法（精确）。[STABLE]
+ * @param[in]  a   左操作数。
+ * @param[in]  b   右操作数。
+ * @param[out] out 结果句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / b / out 为空。
+ * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
+ * @retval XM_UNSUPPORTED 操作数本身超出本构型表示能力（表示能力边界）。
+ * @note 内置回退为朴素 O(n²) 乘法，无 Karatsuba / FFT（04 篇 §4.3 纪律 6）。
+ * @see XmBigInt_Add(), XmBigInt_Pow()
+ */
+XmStatus XmBigInt_Mul(const XmBigInt a, const XmBigInt b, XmBigInt* out);
+
+/**
+ * @brief 整数整除（向零截断）。[STABLE]
+ * @param[in]  a   被除数。
+ * @param[in]  b   除数（不得为零）。
+ * @param[out] out 商（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / b / out 为空。
+ * @retval XM_DOMAIN    除数为零。
+ * @retval XM_NUMERIC    商幅值超出本构型表示能力。
+ * @note 截断方向恒为**向零**（与 C 的整数除一致），不随平台变化。
+ * @see XmBigInt_Mod()
+ */
+XmStatus XmBigInt_Div(const XmBigInt a, const XmBigInt b, XmBigInt* out);
+
+/**
+ * @brief 整数取余（余数符号随被除数）。[STABLE]
+ * @param[in]  a   被除数。
+ * @param[in]  b   除数（不得为零）。
+ * @param[out] out 余数（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / b / out 为空。
+ * @retval XM_DOMAIN    除数为零。
+ * @note 余数满足 `a = q*b + r` 且 `|r| < |b|`，`r` 与 `a` 同号（向零截断的余数）。
+ * @see XmBigInt_Div()
+ */
+XmStatus XmBigInt_Mod(const XmBigInt a, const XmBigInt b, XmBigInt* out);
+
+/**
+ * @brief 取相反数。[STABLE]
+ * @param[in]  a   原数。
+ * @param[out] out 结果句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / out 为空。
+ * @retval XM_OOM       尾数分配失败。
+ * @note 零的相反数仍是零（不存在 -0）。
+ * @see XmBigInt_Abs()
+ */
+XmStatus XmBigInt_Neg(const XmBigInt a, XmBigInt* out);
+
+/**
+ * @brief 取绝对值。[STABLE]
+ * @param[in]  a   原数。
+ * @param[out] out 结果句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / out 为空。
+ * @retval XM_OOM       尾数分配失败。
+ * @see XmBigInt_Neg()
+ */
+XmStatus XmBigInt_Abs(const XmBigInt a, XmBigInt* out);
+
+/**
+ * @brief 整数幂（非负指数）。[STABLE]
+ * @param[in]  a   底数。
+ * @param[in]  exp 指数（非负）。
+ * @param[out] out 结果句柄（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / out 为空。
+ * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
+ * @retval XM_OOM       尾数分配失败。
+ * @note 指数 0 时结果为 1（含 `0^0 = 1` 的约定）；负指数与分数次幂**不在本层**
+ *       语义内（04 篇 §5「未覆盖」条目）。
+ * @warning 指数很大时结果几乎必然超出本构型能力边界（返回 XM_NUMERIC）。
+ * @see XmBigInt_Mul()
+ */
+XmStatus XmBigInt_Pow(const XmBigInt a, uint32_t exp, XmBigInt* out);
+
+/**
+ * @brief 整数比较。[STABLE]
+ * @param[in]  a    左操作数。
+ * @param[in]  b    右操作数。
+ * @param[out] sign 比较结果：-1（a < b）、0（a == b）、+1（a > b）（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / b / sign 为空。
+ * @note 比较是精确的，不引入误差。
+ * @see XmBigInt_Sign()
+ */
+XmStatus XmBigInt_Cmp(const XmBigInt a, const XmBigInt b, int32_t* sign);
+
+/**
+ * @brief 整数转十进制字符串（两段式）。[STABLE]
+ * @param[in]  v   整数句柄。
+ * @param[out] buf 目标缓冲；容量查询时（cap == 0）可传 NULL。
+ * @param[in]  cap 缓冲容量（字节）。
+ * @param[out] len 实际写入的字符数（不含结尾 '\0'；失败时不写，XM_OVERFLOW 时写需求数）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空、len 为空，或 cap > 0 而 buf 为空。
+ * @retval XM_OVERFLOW  容量不足（此时 *len 写入**需求长度**，buf 内容不作保证）。
+ * @note 两段式用法（04 篇 §5）：先以 `cap = 0` 查询需求长度，再以足够容量填充；
+ *       **本函数不写结尾的 '\0'**，调用方自行写 `buf[len] = '\0'`。
+ * @note 需求长度**不含**结尾 '\0'。
+ * @warning 除 XM_OVERFLOW 外的一切失败路径**不写** len 与 buf（22 篇 §3.1）。
+ * @see XmBigInt_FromStr()
+ */
+XmStatus XmBigInt_ToStr(const XmBigInt v, char* buf, size_t cap, size_t* len);
+
+/**
+ * @brief 查询本构型可表示的最大幅值位数（能力边界查询）。[STABLE]
+ * @param[out] bits 位数上限（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM bits 为空。
+ * @note 该查询把"降级"变成**可预知**的：调用方在请求前即可知道会不会超界
+ *       （04 篇 §4.3 纪律 5 第 3 条的同一手法）。
+ * @note 本轮所有构型均为内置回退，故恒为 64（04 篇 §5「未覆盖：GMP / MPFR 的
+ *       具体算法实现」已预登记该缺口）。
+ * @see XmBigInt_BitLength()
+ */
+XmStatus XmBigInt_MaxBits(int32_t* bits);
+
+/**
+ * @brief 定长 64 位整数加法（溢出可判定）。[STABLE]
+ * @param[in]  a   左操作数。
+ * @param[in]  b   右操作数。
+ * @param[out] out 结果（失败时不写，保持调用前的哨兵值不变）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空。
+ * @retval XM_NUMERIC    加法溢出（结果超出 int64 范围）。
+ * @note 溢出即失败，绝不静默回绕，也**不**饱和到 INT64_MAX（04 篇 §4.2 纪律 4）。
+ * @warning 失败时不写 out：调用方可据此断言出参未变。
+ * @see XmArith_SubI64(), XmArith_MulI64()
+ */
+XmStatus XmArith_AddI64(int64_t a, int64_t b, int64_t* out);
+
+/**
+ * @brief 定长 64 位整数减法（溢出可判定）。[STABLE]
+ * @param[in]  a   被减数。
+ * @param[in]  b   减数。
+ * @param[out] out 结果（失败时不写，保持调用前的哨兵值不变）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空。
+ * @retval XM_NUMERIC    减法溢出（结果超出 int64 范围）。
+ * @note 典型失败用例：INT64_MIN 减 1。
+ * @see XmArith_AddI64()
+ */
+XmStatus XmArith_SubI64(int64_t a, int64_t b, int64_t* out);
+
+/**
+ * @brief 定长 64 位整数乘法（溢出可判定）。[STABLE]
+ * @param[in]  a   左操作数。
+ * @param[in]  b   右操作数。
+ * @param[out] out 结果（失败时不写，保持调用前的哨兵值不变）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空。
+ * @retval XM_NUMERIC    乘法溢出（结果超出 int64 范围）。
+ * @note 典型失败用例：INT64_MIN 乘 -1；该路径在 UBSan 构型下**不得**报出未定义行为
+ *       （04 篇 §6 锚点 3）。
+ * @see XmArith_AddI64()
+ */
+XmStatus XmArith_MulI64(int64_t a, int64_t b, int64_t* out);
+
+/**
+ * @brief 定长 64 位整数整除（除数为零与极值溢出可判定）。[STABLE]
+ * @param[in]  a   被除数。
+ * @param[in]  b   除数。
+ * @param[out] out 结果（失败时不写，保持调用前的哨兵值不变）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空。
+ * @retval XM_DOMAIN    除数为零（值域外，不是数值失效）。
+ * @retval XM_NUMERIC    INT64_MIN 除以 -1（商超出 int64 范围）。
+ * @note 截断方向恒为向零（与 C 的整数除一致）。
+ * @see XmArith_AddI64()
+ */
+XmStatus XmArith_DivI64(int64_t a, int64_t b, int64_t* out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XMATH_ARITH_BIGINT_H */
