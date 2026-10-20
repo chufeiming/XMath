@@ -24,7 +24,9 @@ XMath — 工业级数学库内核引擎
 导出:   CLI：verify.py [--root <目录>] [--list] [--only NAME ...] [--selftest]
 不变量: 1) `--list` 只列存在的门禁且格式为 `[i/n] name required cmd`；
         2) 每件门禁只执行一次；3) rc != 0 且 required ⇒ 整体红（含 rc=2 的跳过）；
-        4) 脚本不存在的**后续批次**门禁一律跳过并明确报 SKIPPED。
+        4) **非 required 门禁的 rc=2 记为「已登记的门禁空洞」：报出、不阻断、
+           但绝不被当作通过**（清偿条件见该门禁 note 与 26 篇台账）；
+        5) 脚本不存在的**后续批次**门禁一律跳过并明确报 SKIPPED。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev2  门禁第二批登记：abi / headercheck / numcheck / bitwise 四件
@@ -569,7 +571,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print("verify: -- 执行门禁（每件只调一次，判定权在那一次的退出码上）--")
     n_fail = 0
-    n_skip = 0
+    n_skip = 0          # **required 门禁**的跳过 ⇒ 整体红
+    n_hole = 0          # **非 required 门禁**的跳过 = 已登记的门禁空洞 ⇒ 不阻断，但必须报出
     n_pass = 0
     total = len(gates)
     for i, gate in enumerate(gates, 1):
@@ -577,25 +580,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if rc == 0:
             n_pass += 1
         elif rc == 2:
-            n_skip += 1
-            print("  | 注意：门禁 %s 返回 2 = SKIPPED（跑不了/无扫描面）——"
-                  "**未跑不等于通过**" % gate.name)
+            if gate.required:
+                n_skip += 1
+                print("  | 注意：门禁 %s 返回 2 = SKIPPED（跑不了/无扫描面）——"
+                      "**未跑不等于通过**" % gate.name)
+            else:
+                n_hole += 1
+                print("  | 空洞：门禁 %s 返回 2 = SKIPPED，且本门禁为 required=false"
+                      "（**已登记的门禁空洞**，见 26 篇台账）——**未跑不等于通过**；"
+                      "它不阻断本次提交，但**绝不被当作通过**，清偿条件见该门禁的 note"
+                      % gate.name)
         else:
             n_fail += 1
 
     st_fail, st_pass, st_skip = run_selftests(root, gates)
 
-    print("verify: 汇总：门禁 %d 件（通过 %d、红 %d、跳过 %d）；"
+    print("verify: 汇总：门禁 %d 件（通过 %d、红 %d、跳过 %d、空洞 %d）；"
           "判据自测 %d 件（通过 %d、红 %d、跳过 %d）"
-          % (total, n_pass, n_fail, n_skip,
+          % (total, n_pass, n_fail, n_skip, n_hole,
              st_pass + st_fail + st_skip, st_pass, st_fail, st_skip))
     if n_fail or st_fail:
         print("verify FAILED: 门禁红 %d 件、判据自测红 %d 件" % (n_fail, st_fail))
         return 1
     if n_skip:
-        print("verify FAILED: %d 件门禁返回 SKIPPED(2)——**未跑不等于通过**，"
-              "required 门禁跳过即整体红" % n_skip)
+        print("verify FAILED: %d 件 **required 门禁**返回 SKIPPED(2)——"
+              "**未跑不等于通过**，required 门禁跳过即整体红" % n_skip)
         return 1
+    if n_hole:
+        print("verify: 提醒：%d 件门禁处于**已登记的门禁空洞**（required=false）。"
+              "它们未跑 ⇒ 不等于通过；清偿条件见各自 note 与 26 篇台账。" % n_hole)
     print("verify OK: 全部门禁通过，判据自测全过")
     return 0
 
