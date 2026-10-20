@@ -132,13 +132,14 @@ GATES: Tuple[Gate, ...] = (
         name="abi",
         script="gates/abi.py",
         args=("--root", "."),
-        required=False,
+        required=True,
         note="G5 ABI 快照冻结（23 篇 §5）：宏常量/枚举值/结构体字段名与顺序/"
-             "**offsetof+sizeof+alignof**/**alignas**/函数签名/**constexpr 常量的"
-             "十六进制位模式**；注释不进快照；排序输出可逐字节 diff；"
-             "基线 docs/ABI/XMath_<版本>-abi.txt 默认只读（缺失且未 --write ⇒ 3）；"
-             "退出码 0/1/2/3。**当前 required=false：ABI 基线尚未生成 ⇒ 空洞**；"
-             "翻转条件 = 基线生成并入库后改 true",
+             "**offsetof+sizeof+alignof**/**alignas**/#pragma pack/函数签名(含 noexcept)/"
+             "**constexpr 常量的十六进制位模式**；注释不进快照；排序输出可逐字节 diff；"
+             "基线 docs/ABI/XMath_<版本>-abi.txt（版本由 XM_VERSION_* 宏推导）默认只读"
+             "（缺失且未 --write ⇒ 2）；另有定义集基线 docs/ABI/XMath_<版本>-defs.txt "
+             "钉住「已冻结 API 的定义不得消失」（⇒ 3）；退出码 0/1/2/3。"
+             "**基线再生时机：每次集成点由负责人统一 --write**（01 篇 §2.1）",
         overrides={},
     ),
     Gate(
