@@ -39,10 +39,10 @@
 #ifndef XMATH_CORE_DIAG_H
 #define XMATH_CORE_DIAG_H
 
+#include "XMath/Core/Status.h"
+
 #include <stdbool.h>
 #include <stdint.h>
-
-#include "XMath/Core/Status.h"
 
 #ifdef __cplusplus
 extern "C" {

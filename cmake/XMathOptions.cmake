@@ -52,6 +52,24 @@ option(XM_WITH_LAPACK  "链接 LAPACK/BLAS（稠密分解）"     OFF)
 option(XM_WITH_CUDA    "构建 GPU 后端（CUDA）"            OFF)
 option(XM_WITH_MKL     "链接 Intel MKL（稠密分解）"       OFF)
 
+# ── LAPACK 探测：选项**不得撒谎** ──────────────────────────────────────────────
+# ⚠ R2 修正：此前 `XM_WITH_LAPACK=ON` 直接把 `XM_HAVE_LAPACK` 置 1，而顶层
+#   **没有** find_package(LAPACK) 探测 ⇒ "开了选项但库不存在"会变成**链接期硬错误**
+#   （而不是降级）。这违反 03 篇 §7「后端缺失不得改变语义，只允许改变性能与误差界」
+#   的前提：缺后端时应当**降级并说清楚**，而不是炸在链接期。
+#   ⇒ 探测不到就**把选项降回 OFF**并明确告知，绝不谎报能力。
+if(XM_WITH_LAPACK)
+    find_package(LAPACK QUIET)
+    if(LAPACK_FOUND)
+        message(STATUS "XMath: 找到 LAPACK ${LAPACK_VERSION}（稠密分解走后端）")
+    else()
+        message(WARNING "XMath: 请求了 XM_WITH_LAPACK=ON，但未找到 LAPACK —— "
+                        "**已降级为 OFF**（使用内置稠密实现）。这不是错误，"
+                        "但意味着性能基线不来自 LAPACK。")
+        set(XM_WITH_LAPACK OFF CACHE BOOL "链接 LAPACK/BLAS（稠密分解）" FORCE)
+    endif()
+endif()
+
 set(XM_BACKEND_LIST "")
 # ⚠ 每条 if 单独一行：CMake 的命令分隔符是换行或 `;`，
 # 把 `if(...) list(...) endif()` 写在同一行是**解析错误**（R2 实测：

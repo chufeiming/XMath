@@ -1,0 +1,119 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Randomized.h
+ *  模块:   linalg（L3 稠密线性代数） / randomized（随机化 SVD）
+ *  职责:   随机化 SVD（range finder + 幂迭代）、概率界专有出参与种子复现
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **R1 概率界**不**进 `XmErrBound`**：03 篇 §3.1 规定 `XmErrBound` 是
+ *      worst-case 上界，而随机化算法给出的是"以概率 1−δ 成立"的界——把概率性
+ *      说成上界是撒谎（28 篇 D-05）。故本路径 `err.abs` **恒为 +inf**（"误差界
+ *      未知"的诚实出口），`cert` **恒为 `XM_CERT_UNVERIFIED`**，概率界另设
+ *      `XmRandomBound`（07 篇 §4.7 的三分路径裁定）。
+ *
+ *      **R2 bound 与 delta 不可分离**：研究取舍明确"随机化算法必须把误差界与成功率
+ *      一起返回，不能只返回值"⇒ `XmRandomBound` 的 `bound` 与 `delta` 必须同时给出，
+ *      缺一即违约。
+ *
+ *      **R3 随机源层内自持、且不对外暴露**：L8（随机数）在 L3 之后，层号即依赖序
+ *      ⇒ L3 不得依赖 L8（28 篇 D-15）。本层使用**层内私有的 counter-based 生成器**
+ *      （实现细节，不进公共 ABI），仅供可复现抽样；**不得**把它当作通用随机数能力
+ *      对外提供。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts、linalg/status
+ *  导出:   XmRandomBound、XmLinalgRandSvdResult、XmLinalg_RandSvdQuery、
+ *          XmLinalg_RandSvdFactor
+ *  不变量: 成功时 result->prob.delta 落在 [0,1)；result->err.abs 恒为 +inf；
+ *          result->cert 恒为 XM_CERT_UNVERIFIED
+ *  线程:   reentrant（生成器无全局状态，由种子完全确定）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
+ *============================================================================*/
+#ifndef XMATH_LINALG_RANDOMIZED_H
+#define XMATH_LINALG_RANDOMIZED_H
+
+#include "XMath/Core/Precision.h"
+#include "XMath/Core/Status.h"
+#include "XMath/Linalg/Matrix.h"
+#include "XMath/Linalg/Opts.h"
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief 随机化路径的**概率界**专有出参（不与 `XmErrBound` 混用）。[STABLE]
+ * @note 语义：概率界数值，含义为"以概率 `1 - delta` 成立"——**不是**上界。
+ */
+typedef struct XmRandomBound {
+    double   bound;       ///< 概率界数值；含义：以概率 1 - delta 成立
+    double   delta;       ///< 失败概率上界 δ；>= 0 且 < 1
+    uint64_t seed;        ///< 生成 Ω 所用的种子（用于复现）
+    uint8_t  reserved[8]; ///< 保留；必须置 0
+} XmRandomBound;
+
+/**
+ * @brief 随机化 SVD 的结果。[STABLE]
+ * @note 分解关系：`A ≈ U · diag(σ) · Vᵀ`，其中 U 为 m×k、V 为 k×n、k = rankGuess。
+ */
+typedef struct XmLinalgRandSvdResult {
+    XmMatrixView u;          ///< 左奇异向量估计（m×k）
+    XmMatrixView v;          ///< 右奇异向量估计（k×n）
+    double* singularValues;  ///< 奇异值估计（k 个，降序）；**调用方拥有**
+    int64_t singularCount;   ///< 奇异值个数（= k）
+    int64_t rankGuess;       ///< 本次请求的秩
+    XmRandomBound prob;      ///< **概率界**（与误差界分离）
+    XmErrBound err;          ///< **恒为 abs = +inf**（概率界不得塞进误差界）
+    XmCert cert;             ///< **恒为 XM_CERT_UNVERIFIED**
+} XmLinalgRandSvdResult;
+
+/**
+ * @brief 查询随机化 SVD 所需的工作区与结果尺寸（两段式第一步）。[STABLE]
+ * @param[in]  a          输入矩阵视图（只读）
+ * @param[in]  rankGuess  目标秩 k；必须 >= 1 且 <= min(rows, cols)
+ * @param[in]  oversample 过采样数 ℓ；< 0 ⇒ 实现默认（10）
+ * @param[in]  opts       选项；可为 NULL（等价全默认）
+ * @param[out] q          容量查询结果（失败时不写）
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a 或 q 为空，视图非法，rankGuess 越界，或 opts 不合规。
+ * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
+ * @see XmLinalg_RandSvdFactor
+ */
+XmStatus XmLinalg_RandSvdQuery(const XmMatrixView* a, int64_t rankGuess, int64_t oversample,
+                                const XmLinalgOpts* opts, XmLinalgQuery* q);
+
+/**
+ * @brief 执行随机化 SVD（range finder + 幂迭代；两段式第二步）。[STABLE]
+ * @param[in]  a          输入矩阵视图（只读）
+ * @param[in]  rankGuess  目标秩 k；必须 >= 1 且 <= min(rows, cols)
+ * @param[in]  oversample 过采样数 ℓ；< 0 ⇒ 实现默认（10）
+ * @param[in]  seed       抽样种子；同一 (A, k, ℓ, seed) ⇒ **逐位相同**的结果
+ * @param[in]  delta      失败概率上界 δ；落在 [0, 1)
+ * @param[in]  opts       选项；可为 NULL（等价全默认）
+ * @param[in]  work       工作区缓冲；可为 NULL（实现内部分配并在返回前释放）
+ * @param[out] result     结果（失败时不写）
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM a / result 为空，视图非法，rankGuess 越界，delta 越界，
+ *                     或工作区容量不足。
+ * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
+ * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @note **概率界与误差界分离**：`err.abs` 恒为 +inf、`cert` 恒为 `XM_CERT_UNVERIFIED`；
+ *       概率界走 `result->prob`（`bound` 与 `delta` 同时给出）。
+ * @note 概率界中的常数取自 HMT 形式的**工程选择**，未直接核对论文原文（标 📚）；
+ *       其口径是"以概率 >= 1-delta 成立的界"，**不是**最坏情形上界。
+ * @see XmLinalg_RandSvdQuery
+ */
+XmStatus XmLinalg_RandSvdFactor(const XmMatrixView* a, int64_t rankGuess, int64_t oversample,
+                                 uint64_t seed, double delta, const XmLinalgOpts* opts, void* work,
+                                 XmLinalgRandSvdResult* result);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XMATH_LINALG_RANDOMIZED_H */

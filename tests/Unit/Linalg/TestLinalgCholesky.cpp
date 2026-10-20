@@ -1,0 +1,246 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestLinalgCholesky.cpp
+ *  模块:   tests/Unit/Linalg（分解正确性）
+ *  职责:   Cholesky 三形态的验收锚点 6–7：LLT 残差、Bunch–Kaufman 块枢轴、
+ *          非对称/非正定的失败语义可区分
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **三种形态的因子布局不同，测试必须分别重建**（见 Cholesky.h）：
+ *      LLT 的 L 对角线存实际的 `sqrt(枢轴)`；LDLT / Bunch–Kaufman 的 L 是
+ *      **单位**下三角（对角线约定为 1、存储中不写）、D 另存。
+ *
+ *      **锚点 7 的"路径标志"用 `twoByTwoBlocks > 0` 判定**：这是头文件公开的
+ *      块枢轴可见标志（07 篇 §4.3）。
+ *
+ *      **失败语义必须可区分**：非对称（不在定义域内）⇒ XM_DOMAIN；参数错 ⇒
+ *      XM_BAD_PARAM。两者混用会让调用方无法区分"数据不对"与"用法不对"。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Assert.h、Framework/Case.h、Unit/Linalg/LinalgTestUtil.h、
+ *          Linalg 公共头
+ *  导出:   XmTest_LinalgCholesky_Run
+ *  不变量: 本套件全绿 ⇒ LLT 残差在界内、LDLT/BK 满足 A = L·D·Lᵀ、BK 确实用了
+ *          2×2 块枢轴、非对称与非正定的失败码可区分
+ *  线程:   单线程
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
+ *============================================================================*/
+
+#include "XMath/Linalg/Cholesky.h"
+#include "XMath/Linalg/Matrix.h"
+#include "XMath/Linalg/Opts.h"
+
+#include <cmath>
+#include <cstdint>
+
+#include "Framework/Assert.h"
+#include "Framework/Case.h"
+#include "Unit/Linalg/LinalgTestUtil.h"
+
+namespace {
+
+/// 由 LLT 的 L 重建 L·Lᵀ（L 的对角线存实际值，不是 1）
+void ReconstructLlt(const double* l, int64_t n, double* out)
+{
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
+            const int64_t pmax = (i < j) ? i : j;
+            double sum = 0.0;
+            for (int64_t p = 0; p <= pmax; ++p) {
+                sum += l[(i * n) + p] * l[(j * n) + p];
+            }
+            out[(i * n) + j] = sum;
+        }
+    }
+}
+
+/// 由 LDLT / Bunch–Kaufman 的 L（单位下三角）与 D 重建 L·D·Lᵀ
+void ReconstructLdl(const double* l, const double* d, int64_t n, double* out)
+{
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
+            double sum = 0.0;
+            for (int64_t p = 0; p < n; ++p) {
+                const double lip = (p == i) ? 1.0 : ((p < i) ? l[(i * n) + p] : 0.0);
+                if (lip == 0.0) {
+                    continue;
+                }
+                for (int64_t q = 0; q < n; ++q) {
+                    const double ljq = (q == j) ? 1.0 : ((q < j) ? l[(j * n) + q] : 0.0);
+                    if (ljq == 0.0) {
+                        continue;
+                    }
+                    sum += lip * d[(p * n) + q] * ljq;
+                }
+            }
+            out[(i * n) + j] = sum;
+        }
+    }
+}
+
+/// 逐元素最大偏差
+double MaxAbsDiff(const double* a, const double* b, int64_t count)
+{
+    double worst = 0.0;
+    for (int64_t i = 0; i < count; ++i) {
+        const double d = std::fabs(a[i] - b[i]);
+        if (d > worst) {
+            worst = d;
+        }
+    }
+    return worst;
+}
+
+} /* namespace */
+
+int XmTest_LinalgCholesky_Run(void)
+{
+    xmt::Case c;
+    c.Reset();
+
+    const int64_t n = 4;
+    XmLinalgOpts opts = {};
+    XmLinalg_OptsInit(&opts);
+
+    /* ── 锚点 6：LLT 在对称正定样本上的残差 ── */
+    {
+        double spd[16] = {4.0, 1.0, 0.5, 0.25, 1.0, 3.0, 0.75, 0.5,
+                          0.5, 0.75, 2.5, 0.5, 0.25, 0.5, 0.5, 2.0};
+        double lBuf[16];
+        XmMatrixView spdv;
+        XmLinalg_MakeRowMajorView(spd, n, n, &spdv);
+        XmMatrixView lv;
+        XmLinalg_MakeRowMajorView(lBuf, n, n, &lv);
+        XmLinalgCholResult res = {};
+        res.l = lv;
+        /* LLT 路径的 D 可为空视图 */
+        double work[1024];
+        const XmStatus st = XmLinalg_CholLlt(&spdv, &opts, work, &res);
+        c.Status(st, XM_OK, "对称正定样本的 LLT 分解");
+
+        double rec[16];
+        ReconstructLlt(lBuf, n, rec);
+        const double tol = 64.0 * XM_REAL_EPSILON * lt::NormFrob(spd, n, n);
+        c.Near("锚点 6：‖A − L·Lᵀ‖_F <= 64·eps·‖A‖_F", MaxAbsDiff(spd, rec, n * n), 0.0, tol,
+               "Cholesky 后向稳定界（常数取 64）");
+        c.Check(res.cert == XM_CERT_BOUNDED, "锚点 6：成功路径的 cert = BOUNDED");
+    }
+
+    /* ── LDLT：A = L·D·Lᵀ（L 单位下三角） ── */
+    {
+        double spd[16] = {4.0, 1.0, 0.5, 0.25, 1.0, 3.0, 0.75, 0.5,
+                          0.5, 0.75, 2.5, 0.5, 0.25, 0.5, 0.5, 2.0};
+        double lBuf[16];
+        double dBuf[16];
+        XmMatrixView spdv;
+        XmLinalg_MakeRowMajorView(spd, n, n, &spdv);
+        XmMatrixView lv;
+        XmLinalg_MakeRowMajorView(lBuf, n, n, &lv);
+        XmMatrixView dv;
+        XmLinalg_MakeRowMajorView(dBuf, n, n, &dv);
+        XmLinalgCholResult res = {};
+        res.l = lv;
+        res.d = dv;
+        double work[1024];
+        const XmStatus st = XmLinalg_CholLdl(&spdv, &opts, work, &res);
+        c.Status(st, XM_OK, "对称正定样本的 LDLT 分解");
+
+        double rec[16];
+        ReconstructLdl(lBuf, dBuf, n, rec);
+        const double tol = 64.0 * XM_REAL_EPSILON * lt::NormFrob(spd, n, n);
+        c.Near("LDLT：‖A − L·D·Lᵀ‖_F <= 64·eps·‖A‖_F", MaxAbsDiff(spd, rec, n * n), 0.0, tol,
+               "LDLᵀ 分解的后向稳定界（常数取 64）");
+    }
+
+    /* ── 锚点 7：Bunch–Kaufman 在对称不定样本上走 2×2 块枢轴并成功返回 ── */
+    {
+        /* 2×2 样本：首个 1×1 主元为零 ⇒ 必须由 2×2 块兜住（否则会被误判奇异） */
+        double ind2[4] = {0.0, 1.0, 1.0, 1.0};
+        double l2[4];
+        double d2[4];
+        XmMatrixView v2;
+        XmLinalg_MakeRowMajorView(ind2, 2, 2, &v2);
+        XmMatrixView lv2;
+        XmLinalg_MakeRowMajorView(l2, 2, 2, &lv2);
+        XmMatrixView dv2;
+        XmLinalg_MakeRowMajorView(d2, 2, 2, &dv2);
+        XmLinalgCholResult res2 = {};
+        res2.l = lv2;
+        res2.d = dv2;
+        double work2[1024];
+        const XmStatus st2 = XmLinalg_CholBunchKaufman(&v2, &opts, work2, &res2);
+        c.Status(st2, XM_OK, "对称不定 2×2 样本的 Bunch–Kaufman 分解");
+        c.Check(res2.twoByTwoBlocks > 0, "锚点 7：走了 2×2 块枢轴路径（路径标志）");
+        double rec2[4];
+        ReconstructLdl(l2, d2, 2, rec2);
+        c.Near("锚点 7：‖A − L·D·Lᵀ‖_F 在界内（2×2 块样本）", MaxAbsDiff(ind2, rec2, 4), 0.0,
+               64.0 * XM_REAL_EPSILON * lt::NormFrob(ind2, 2, 2), "块 LDLᵀ 的后向稳定界（常数取 64）");
+    }
+    {
+        /* 4×4 对称不定样本：2×2 块之后还有行 ⇒ 检验块贡献是否正确闭合 */
+        double ind4[16] = {0.0, 1.0, 0.0, 0.0, 1.0, 2.0, 1.0, 0.0,
+                                 0.0, 1.0, 2.0, 1.0, 0.0, 0.0, 1.0, 3.0};
+        double l4[16];
+        double d4[16];
+        XmMatrixView v4;
+        XmLinalg_MakeRowMajorView(ind4, 4, 4, &v4);
+        XmMatrixView lv4;
+        XmLinalg_MakeRowMajorView(l4, 4, 4, &lv4);
+        XmMatrixView dv4;
+        XmLinalg_MakeRowMajorView(d4, 4, 4, &dv4);
+        XmLinalgCholResult res4 = {};
+        res4.l = lv4;
+        res4.d = dv4;
+        double work4[1024];
+        const XmStatus st4 = XmLinalg_CholBunchKaufman(&v4, &opts, work4, &res4);
+        c.Status(st4, XM_OK, "对称不定 4×4 样本的 Bunch–Kaufman 分解");
+        c.Check(res4.twoByTwoBlocks > 0, "锚点 7：4×4 样本走了 2×2 块枢轴路径");
+        double rec4[16];
+        ReconstructLdl(l4, d4, 4, rec4);
+        c.Near("锚点 7：‖A − L·D·Lᵀ‖_F 在界内（2×2 块之后仍有行）",
+               MaxAbsDiff(ind4, rec4, 16), 0.0, 64.0 * XM_REAL_EPSILON * lt::NormFrob(ind4, 4, 4),
+               "块 LDLᵀ 的后向稳定界（常数取 64）");
+    }
+
+    /* ── 锚点 7：非对称 ⇒ XM_DOMAIN（不是 XM_BAD_PARAM） ── */
+    {
+        double asym[9] = {4.0, 1.0, 0.5, 1.2, 3.0, 0.75, 0.5, 0.9, 2.5};
+        double lBuf[9];
+        double dBuf[9];
+        XmMatrixView av;
+        XmLinalg_MakeRowMajorView(asym, 3, 3, &av);
+        XmMatrixView lv;
+        XmLinalg_MakeRowMajorView(lBuf, 3, 3, &lv);
+        XmMatrixView dv;
+        XmLinalg_MakeRowMajorView(dBuf, 3, 3, &dv);
+        XmLinalgCholResult res = {};
+        res.l = lv;
+        res.d = dv;
+        double work[1024];
+        const XmStatus st = XmLinalg_CholLlt(&av, &opts, work, &res);
+        c.Status(st, XM_DOMAIN, "锚点 7：非对称矩阵的 LLT 返回 XM_DOMAIN");
+        c.Check(st != XM_BAD_PARAM, "锚点 7：非对称与参数错的失败码可区分");
+        const XmStatus stBk = XmLinalg_CholBunchKaufman(&av, &opts, work, &res);
+        c.Status(stBk, XM_DOMAIN, "锚点 7：非对称矩阵的 Bunch–Kaufman 返回 XM_DOMAIN");
+    }
+
+    /* ── 非正定（对称但不定）⇒ LLT 返回 XM_DOMAIN ── */
+    {
+        double neg[4] = {1.0, 2.0, 2.0, 1.0}; /* 特征值 3 与 -1 */
+        double lBuf[4];
+        XmMatrixView nv;
+        XmLinalg_MakeRowMajorView(neg, 2, 2, &nv);
+        XmMatrixView lv;
+        XmLinalg_MakeRowMajorView(lBuf, 2, 2, &lv);
+        XmLinalgCholResult res = {};
+        res.l = lv;
+        double work[1024];
+        const XmStatus st = XmLinalg_CholLlt(&nv, &opts, work, &res);
+        c.Status(st, XM_DOMAIN, "非正定矩阵的 LLT 返回 XM_DOMAIN（不是奇异类失败码）");
+    }
+
+    return c.Report("LinalgCholesky");
+}

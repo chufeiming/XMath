@@ -68,13 +68,13 @@
 #ifndef XMATH_CORE_PRECISION_H
 #define XMATH_CORE_PRECISION_H
 
+#include "XMath/Core/Status.h"
+
 #include <bit>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <limits>
-
-#include "XMath/Core/Status.h"
 
 #ifdef __cplusplus
 extern "C" {

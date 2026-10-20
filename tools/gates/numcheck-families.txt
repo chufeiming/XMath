@@ -39,7 +39,7 @@ L0Core | PLANNED | XmCore_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 状
 L1NumberTheory | PLANNED | XmNumberTheory_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 数论·多项式·有限域（05 篇）；结果多为精确型，不带误差界
 L2Symbolic | PLANNED | XmSymbolic_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 符号代数对接（06 篇）
 # ── L3 / L4 / L5 ──────────────────────────────────────────────────────────────
-L3Linalg | SKELETON | XmLinalg_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 稠密线性代数（07 篇）；公共头已声明（XmLinalg_Condition2Norm / XmLinalg_TriSolve / XmLinalg_BandLuSolve），src/ 下尚无定义 ⇒ 骨架期，未进动态对账；主 oracle 仍应为 MPFR/Arb（21 篇 §4.1）
+L3Linalg | SKELETON | XmLinalg_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 稠密线性代数（07 篇）；**src/ 下已有真实实现（LU/QR/Cholesky/SVD/秩判定/带状 LU，14 TU）**，但**探针形态尚不支持矩阵型入参**（现有探针绑定的是标量 x/y + 标量出参，够不着 XmLinalg_* 的矩阵形 API）⇒ **仍不进动态对账**；⚠ 按本门禁自己的规矩「探针形态够不着时不要标 IMPLEMENTED」，本族保持 SKELETON 而不是假绿；矩阵型探针形态待补（台账 A-018）；主 oracle 仍应为 MPFR/Arb（21 篇 §4.1）
 L4Sparse | PLANNED | XmSparse_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 稀疏与图（08 篇）
 L5Optim | PLANNED | XmOptim_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 优化算法（09 篇）；注意残差型诊断量不得塞进误差界（03 篇 §3.4）
 # ── L6 数值方法 ───────────────────────────────────────────────────────────────

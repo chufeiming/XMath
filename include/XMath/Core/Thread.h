@@ -40,9 +40,9 @@
 #ifndef XMATH_CORE_THREAD_H
 #define XMATH_CORE_THREAD_H
 
-#include <stdint.h>
-
 #include "XMath/Core/Status.h"
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {

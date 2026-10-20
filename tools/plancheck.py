@@ -522,6 +522,39 @@ def check_doc_index(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
 RE_DEF = r"\b%s\s*\([^;{]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{"
 
 
+def check_build_dirs(root: str) -> Tuple[List[Issue], List[Issue]]:
+    """L015：仓库根不得出现 `build-*` 目录；所有构建产物收敛到 `build/` 之下。
+
+    **为什么需要这条**：构建目录散落在仓库根时，目录数会随"每换一个预设/
+    每换一个组员隔离目录"无限增长，仓库根的不变式（只留规范文件）被破坏，
+    且残留目录会被误当作源码资产。01 篇 §1.1 已把它定为必须级。
+
+    **判据**：仓库根下一层目录名匹配 `build*`（大小写不敏感）⇒ 判红。
+    `build` 本身**允许**（它是收敛点），只拦 `build-xxx` 这类散落形态。
+    """
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError as exc:
+        warns.append(Issue(root, 0, "L015", "WARN",
+                            "读仓库根失败，跳过构建目录检查：%s" % exc))
+        return errors, warns
+    for name in entries:
+        if not name.lower().startswith("build"):
+            continue
+        if name.lower() == "build":
+            continue
+        path = os.path.join(root, name)
+        if not os.path.isdir(path):
+            continue
+        errors.append(Issue(name, 0, "L015", "ERROR",
+                            "仓库根出现散落的构建目录 `%s/`：所有构建产物一律收敛到 "
+                            "`build/` 之下（01 篇 §1.1），预设的 binaryDir 必须是 "
+                            "`${sourceDir}/build/<预设名>`" % name))
+    return errors, warns
+
+
 def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
     """公共头的每个公开函数声明，必须在 src/<模块>/ 有定义（或头里标注"未实现"）。
 
@@ -1062,6 +1095,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     errors += exc_err
     warns += exc_warn
     notes += exc_notes
+    bld_err, bld_warn = check_build_dirs(root)
+    errors += bld_err
+    warns += bld_warn
 
     for e in errors:
         print("ERROR %s:%d %s: %s" % (e.rel, e.line, e.rule, e.detail))

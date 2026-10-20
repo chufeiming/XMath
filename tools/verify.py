@@ -281,6 +281,23 @@ def existing_gates(root: str) -> List[Gate]:
     return [g for g in GATES if script_exists(root, g)]
 
 
+def _strip_yaml_comment(line: str) -> str:
+    """剥掉 YAML/shell 的注释，只留命令部分。
+
+    规则：① 整行注释（首个非空白字符是 `#`）⇒ 返回空；② 行内注释 ⇒ 从**前有空白、
+    后有非空白**的 `#` 处截断（`#` 紧跟非空白时视为字符串的一部分，不截断）。
+    """
+    s = line.strip()
+    if not s or s.startswith("#"):
+        return ""
+    out = []
+    for i, ch in enumerate(line):
+        if ch == "#" and i > 0 and line[i - 1] in " \t" and (i + 1 >= len(line) or line[i + 1] not in " \t"):
+            break
+        out.append(ch)
+    return "".join(out).strip()
+
+
 def check_manifest_unique(root: str) -> Tuple[int, List[str]]:
     """前置检查：CI 工作流里不得再出现清单中任一件的脚本路径（防两份清单复活）。
 
@@ -288,6 +305,9 @@ def check_manifest_unique(root: str) -> Tuple[int, List[str]]:
     `tools/lint.py` 之类，说明有人把命令列表抄了回去（或新加了一道门禁却只改了
     CI）——那正是要当场判红的事，而不是等人从 CI 日志里发现。
     workflow 不存在时跳过（不是每个检出都有它），跳过要说出来而不是静默。
+
+    ⚠ **只匹配命令，不匹配注释**（R2 修正）：注释里提到某脚本路径是正常的说明性
+    文档行为；早期实现按整行子串匹配，导致**说明性注释自己把门禁判红**。
     """
     wf_dir = os.path.join(root, WORKFLOW_DIR.replace("/", os.sep))
     if not os.path.isdir(wf_dir):
@@ -302,10 +322,18 @@ def check_manifest_unique(root: str) -> Tuple[int, List[str]]:
         with open(full, "r", encoding="utf-8", errors="replace") as f:
             lines = f.read().split("\n")
         for i, line in enumerate(lines, 1):
+            # ⚠ **只扫描命令，不扫注释**（R2 修正）：本检查的目的是"发现有人把门禁
+            #   命令抄回 CI"，而**注释里提到某个脚本路径是正常的文档行为**
+            #   （例如"该判据由 tools/plancheck.py 负责"）。早期实现按整行子串匹配，
+            #   结果**说明性注释自己把门禁判红了**——一次"越查越堵"的自我阻塞。
+            #   ⇒ 跳过整行注释，并剥掉行内注释后再匹配。
+            code = _strip_yaml_comment(line)
+            if not code:
+                continue
             for gate in GATES:
                 variants = (script_path(root, gate),
                             script_path(root, gate).replace("/", "\\"))
-                if any(v in line for v in variants):
+                if any(v in code for v in variants):
                     hits.append("  %s:%d: %s（门禁 %s）" % (rel, i, variants[0], gate.name))
     if hits:
         return 1, hits

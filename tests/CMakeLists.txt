@@ -21,8 +21,8 @@ add_executable(xmath_tests
     Unit/Linalg/TestLinalgSvd.cpp
     Unit/Linalg/TestLinalgRank.cpp
     Unit/Linalg/TestLinalgRandomized.cpp
-    Unit/Linalg/TestLinalgContract.cpp
-    Unit/Linalg/TestLinalgStructure.cpp
+    Unit/Linalg/Contract/TestLinalgContract.cpp
+    Unit/Linalg/Contract/TestLinalgStructure.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用

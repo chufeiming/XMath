@@ -10,7 +10,7 @@
       "name": "base",
       "hidden": true,
       "generator": "Unix Makefiles",
-      "binaryDir": "${sourceDir}/build",
+      "binaryDir": "${sourceDir}/build/base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Dev",
         "XM_WITH_GTEST": "OFF"
@@ -20,7 +20,7 @@
       "name": "gtest",
       "displayName": "接入 GoogleTest 副运行器（需联网拉取）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-gtest",
+      "binaryDir": "${sourceDir}/build/gtest",
       "cacheVariables": {
         "XM_WITH_GTEST": "ON"
       }
@@ -29,7 +29,7 @@
       "name": "dev",
       "displayName": "日常开发（门禁主构型）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-dev",
+      "binaryDir": "${sourceDir}/build/dev",
       "cacheVariables": {
         "XM_SANITIZE": "",
         "XM_WERROR": "ON"
@@ -39,7 +39,7 @@
       "name": "asan",
       "displayName": "地址消毒（ASan）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-asan",
+      "binaryDir": "${sourceDir}/build/asan",
       "cacheVariables": {
         "XM_SANITIZE": "address"
       }
@@ -48,7 +48,7 @@
       "name": "ubsan",
       "displayName": "未定义行为消毒（UBSan）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-ubsan",
+      "binaryDir": "${sourceDir}/build/ubsan",
       "cacheVariables": {
         "XM_SANITIZE": "undefined"
       }
@@ -57,7 +57,7 @@
       "name": "tsan",
       "displayName": "线程消毒（TSan）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-tsan",
+      "binaryDir": "${sourceDir}/build/tsan",
       "cacheVariables": {
         "XM_SANITIZE": "thread"
       }
@@ -66,7 +66,7 @@
       "name": "debug",
       "displayName": "调试（-O0 -g 断言全开）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-debug",
+      "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "XM_SANITIZE": ""
@@ -76,7 +76,7 @@
       "name": "release",
       "displayName": "发布（-O3 + LTO，性能门禁唯一有效构型）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-release",
+      "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "XM_SANITIZE": "",
@@ -89,7 +89,7 @@
       "name": "fuzz",
       "displayName": "模糊测试（libFuzzer + ASan，仅 Clang）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-fuzz",
+      "binaryDir": "${sourceDir}/build/fuzz",
       "cacheVariables": {
         "XM_SANITIZE": "fuzz",
         "XM_WITH_GTEST": "OFF"
@@ -99,7 +99,7 @@
       "name": "nobackend",
       "displayName": "零外部后端（门禁 G3 必跑构型）",
       "inherits": "base",
-      "binaryDir": "${sourceDir}/build-nobackend",
+      "binaryDir": "${sourceDir}/build/nobackend",
       "cacheVariables": {
         "XM_WITH_GMP": "OFF",
         "XM_WITH_MPFR": "OFF",

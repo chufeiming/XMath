@@ -33,10 +33,10 @@
 #ifndef XMATH_CORE_CLASS_H
 #define XMATH_CORE_CLASS_H
 
+#include "XMath/Core/Status.h"
+
 #include <stdbool.h>
 #include <stdint.h>
-
-#include "XMath/Core/Status.h"
 
 #ifdef __cplusplus
 extern "C" {

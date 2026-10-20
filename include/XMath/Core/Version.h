@@ -33,10 +33,10 @@
 #ifndef XMATH_CORE_VERSION_H
 #define XMATH_CORE_VERSION_H
 
-#include <stdint.h>
-
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {

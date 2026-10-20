@@ -1,0 +1,514 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestLinalgContract.cpp
+ *  模块:   tests/Unit/Linalg/Contract（契约与失败语义）
+ *  职责:   精度与契约的验收锚点 19–23、24、25、26：必填出参、选项版本化、精度档、
+ *          NaN/Inf 的可区分、特征值留桩、跨构型逐位一致与误差界口径、超范围拒绝
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **锚点 19 的"不写出参"用哨兵值观察**：把出参缓冲预填成不可能自然出现的
+ *      有限值，失败后逐个比对 ⇒ "失败不写出参"从约定变成可判定事实。
+ *
+ *      **锚点 20 的"更大的 structSize"用可观察后果验证**：实现不因更大的
+ *      structSize 拒绝（不返回坏参数）、结果与标准尺寸逐位相同、保留字节不被
+ *      写 ⇒ 三者合起来说明"按已知字段读取、忽略尾部未知字段"。
+ *
+ *      **锚点 22 的两种失败必须可区分**：入参含 NaN ⇒ 坏参数（调用方的数据
+ *      坏了）；运算中产生非有限值 ⇒ 数值失效（03 篇 §5.1）。
+ *
+ *      **锚点 23：特征值入口恒留桩** ⇒ 不得返回成功、不得用实对称路径冒充。
+ *
+ *      **锚点 24/25 的跨构型比对用"位级摘要 + 记录文件"**：两种构型的可执行文件
+ *      各算一份分解结果的位级摘要（FNV-1a，喂入的是 double 的**原始位**）与两个
+ *      误差界的位模式，写进记录文件；后跑的构型读入先跑的构型的记录 ⇒ 逐位相同
+ *      落成"摘要相等"的可判定断言。角色（OFF/ON）随记录与结果一同传递 ⇒ 锚点 25
+ *      的方向（OFF 的口径不宽于 ON）不会因执行顺序而反转。未设置参照记录时只跑
+ *      本构型的自洽检查并打印 SKIPPED，**不冒充**跨构型结论。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Assert.h、Framework/Case.h、Unit/Linalg/LinalgTestUtil.h、
+ *          Linalg 公共头
+ *  导出:   XmTest_LinalgContract_Run
+ *  不变量: 本套件全绿 ⇒ 契约类失败语义全部可区分、选项版本化生效、
+ *          留桩入口恒返回未实现、超范围请求恒被拒
+ *  线程:   单线程
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
+ *      2026-10-20  rev2  追加锚点 24/25：跨构型逐位一致与误差界口径的判定机制
+ *                      （位级摘要 + 记录文件 + 角色标记）
+ *============================================================================*/
+
+#include "XMath/Linalg/Backend.h"
+#include "XMath/Linalg/Cholesky.h"
+#include "XMath/Linalg/Condition.h"
+#include "XMath/Linalg/Eigen.h"
+#include "XMath/Linalg/LU.h"
+#include "XMath/Linalg/Matrix.h"
+#include "XMath/Linalg/Opts.h"
+#include "XMath/Linalg/QR.h"
+#include "XMath/Linalg/Rank.h"
+#include "XMath/Linalg/SVD.h"
+#include "XMath/Linalg/TriSolve.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+#include "Framework/Assert.h"
+#include "Framework/Case.h"
+#include "Unit/Linalg/LinalgTestUtil.h"
+
+namespace {
+
+/// 3×3 的良态矩阵（对角占优）
+void FillWellConditioned(double* a, int64_t n)
+{
+    for (int64_t i = 0; i < n * n; ++i) {
+        a[i] = 0.0;
+    }
+    for (int64_t i = 0; i < n; ++i) {
+        a[(i * n) + i] = 4.0;
+        if (i + 1 < n) {
+            a[(i * n) + (i + 1)] = 1.0;
+            a[((i + 1) * n) + i] = 1.0;
+        }
+    }
+}
+
+/* ── 跨构型比对的载体：位级摘要 + 摘要记录文件（锚点 24/25） ────────────── */
+
+static_assert(sizeof(double) == sizeof(uint64_t), "双精度与 64 位无符号整数宽度须一致");
+
+/// FNV-1a 64 位摘要的初值与质数
+const uint64_t kFnvOffsetBasis = 1469598103934665603ull;
+const uint64_t kFnvPrime = 1099511628211ull;
+
+/// 把 double 的**原始位**按小端序喂进摘要（不依赖主机字节序）
+uint64_t DigestDoubles(uint64_t h, const double* data, int64_t count)
+{
+    for (int64_t i = 0; i < count; ++i) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &data[i], sizeof bits);
+        for (int k = 0; k < 8; ++k) {
+            h ^= (bits >> (8 * k)) & 0xFFu;
+            h *= kFnvPrime;
+        }
+    }
+    return h;
+}
+
+/// 把 int64 的**原始位**按小端序喂进摘要
+uint64_t DigestInt64s(uint64_t h, const int64_t* data, int64_t count)
+{
+    for (int64_t i = 0; i < count; ++i) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &data[i], sizeof bits);
+        for (int k = 0; k < 8; ++k) {
+            h ^= (bits >> (8 * k)) & 0xFFu;
+            h *= kFnvPrime;
+        }
+    }
+    return h;
+}
+
+/// 写出跨构型摘要记录（位级摘要 + 两个误差界的位模式 + 后端 + 角色）
+bool WriteParityRecord(const char* path, uint64_t digest, double luErrAbs, double svdErrAbs,
+                       int backend, const char* role)
+{
+    std::FILE* fp = std::fopen(path, "wb");
+    if (fp == nullptr) {
+        return false;
+    }
+    uint64_t luBits = 0;
+    uint64_t svdBits = 0;
+    std::memcpy(&luBits, &luErrAbs, sizeof luBits);
+    std::memcpy(&svdBits, &svdErrAbs, sizeof svdBits);
+    std::fprintf(fp, "digest %016llx\n", static_cast<unsigned long long>(digest));
+    std::fprintf(fp, "luerr %016llx\n", static_cast<unsigned long long>(luBits));
+    std::fprintf(fp, "svderr %016llx\n", static_cast<unsigned long long>(svdBits));
+    std::fprintf(fp, "backend %d\n", backend);
+    std::fprintf(fp, "role %s\n", role);
+    std::fclose(fp);
+    return true;
+}
+
+/// 读入跨构型摘要记录
+bool ReadParityRecord(const char* path, uint64_t* digest, double* luErrAbs, double* svdErrAbs,
+                      int* backend, char* role, size_t roleCap)
+{
+    std::FILE* fp = std::fopen(path, "rb");
+    if (fp == nullptr) {
+        return false;
+    }
+    char buf[256] = {0};
+    const size_t got = std::fread(buf, 1, sizeof buf - 1, fp);
+    std::fclose(fp);
+    if (got == 0) {
+        return false;
+    }
+    unsigned long long d = 0;
+    unsigned long long lu = 0;
+    unsigned long long sv = 0;
+    int b = 0;
+    char roleText[16] = {0};
+    if (std::sscanf(buf, "digest %llx luerr %llx svderr %llx backend %d role %15s", &d, &lu, &sv, &b,
+                    roleText) != 5) {
+        return false;
+    }
+    uint64_t luBits = static_cast<uint64_t>(lu);
+    uint64_t svBits = static_cast<uint64_t>(sv);
+    *digest = static_cast<uint64_t>(d);
+    std::memcpy(luErrAbs, &luBits, sizeof luBits);
+    std::memcpy(svdErrAbs, &svBits, sizeof svBits);
+    *backend = b;
+    if (roleCap > 0) {
+        role[0] = '\0';
+        std::strncpy(role, roleText, roleCap - 1);
+    }
+    return true;
+}
+
+} /* namespace */
+
+int XmTest_LinalgContract_Run(void)
+{
+    xmt::Case c;
+    c.Reset();
+
+    const int64_t n = 3;
+    double a[9];
+    FillWellConditioned(a, n);
+    XmMatrixView av;
+    c.Status(XmLinalg_MakeRowMajorView(a, n, n, &av), XM_OK, "输入视图构造");
+
+    XmLinalgOpts opts = {};
+    XmLinalg_OptsInit(&opts);
+
+    /* ── 锚点 19：必填出参为空 ⇒ 坏参数，且不写其它出参 ── */
+    {
+        double b[3] = {1.0, 2.0, 3.0};
+        double x[3] = {lt::kSentinel, lt::kSentinel, lt::kSentinel};
+        XmMatrixView bv;
+        XmLinalg_MakeRowMajorView(b, n, 1, &bv);
+        XmMatrixView xv;
+        XmLinalg_MakeRowMajorView(x, n, 1, &xv);
+        const XmStatus st = XmLinalg_TriSolve(&av, &opts, 0, 0, nullptr, 0, &bv, &xv, nullptr,
+                                             nullptr);
+        c.Status(st, XM_BAD_PARAM, "锚点 19：三角求解的 err 为空 ⇒ 坏参数");
+        c.Check(x[0] == lt::kSentinel, "锚点 19：失败不写出参（解向量保持哨兵值）");
+    }
+    {
+        double value = lt::kSentinel;
+        const XmStatus st = XmLinalg_Condition2Norm(&av, &opts, nullptr, &value, nullptr);
+        c.Status(st, XM_BAD_PARAM, "锚点 19：2-范数条件数入口的 err 为空 ⇒ 坏参数");
+        c.Check(value == lt::kSentinel, "锚点 19：失败不写出参（value 保持哨兵值）");
+        XmErrBound err2 = {};
+        const XmStatus st2 = XmLinalg_Condition2Norm(&av, &opts, nullptr, &value, &err2);
+        c.Status(st2, XM_UNSUPPORTED, "锚点 19：出参齐备时 2-范数条件数显式拒绝（不冒充）");
+    }
+
+    /* ── 锚点 20：structSize 版本化 ── */
+    {
+        XmLinalgOpts small = {};
+        XmLinalg_OptsInit(&small);
+        small.structSize = static_cast<uint32_t>(sizeof(XmLinalgOpts) - 1);
+        double luBuf[9];
+        XmMatrixView luView;
+        XmLinalg_MakeRowMajorView(luBuf, n, n, &luView);
+        int64_t pivot[3];
+        XmLinalgLuResult res = {};
+        res.lu = luView;
+        res.pivot = pivot;
+        double work[1024];
+        const XmStatus st = XmLinalg_LuFactor(&av, &small, work, &res);
+        c.Status(st, XM_BAD_PARAM, "锚点 20：structSize 小于当前尺寸 ⇒ 坏参数");
+
+        XmLinalgOpts big = {};
+        XmLinalg_OptsInit(&big);
+        big.structSize = static_cast<uint32_t>(sizeof(XmLinalgOpts) + 64);
+        for (int i = 0; i < 5; ++i) {
+            big.reserved[i] = 0xA5; /* 保留字节的非零图案：用来观察"不被写" */
+        }
+        double luBase[9];
+        XmMatrixView luBaseView;
+        XmLinalg_MakeRowMajorView(luBase, n, n, &luBaseView);
+        int64_t pivotBase[3];
+        XmLinalgLuResult baseRes = {};
+        baseRes.lu = luBaseView;
+        baseRes.pivot = pivotBase;
+        double workBase[1024];
+        c.Status(XmLinalg_LuFactor(&av, &opts, workBase, &baseRes), XM_OK,
+                 "锚点 20：标准 structSize 的基准分解");
+        double luBuf2[9];
+        XmMatrixView luView2;
+        XmLinalg_MakeRowMajorView(luBuf2, n, n, &luView2);
+        int64_t pivot2[3];
+        XmLinalgLuResult res2 = {};
+        res2.lu = luView2;
+        res2.pivot = pivot2;
+        double work2[1024];
+        const XmStatus st2 = XmLinalg_LuFactor(&av, &big, work2, &res2);
+        c.Status(st2, XM_OK, "锚点 20：更大的 structSize 被接受（旧调用方兼容）");
+        for (int i = 0; i < 5; ++i) {
+            c.Check(big.reserved[i] == 0xA5, "锚点 20：保留字节不被写（只按已知字段读取）");
+        }
+        /* 与标准尺寸的结果逐位相同 ⇒ 尾部未知字段确实被忽略 */
+        bool same = true;
+        for (int64_t i = 0; i < n * n; ++i) {
+            if (luBase[i] != luBuf2[i]) {
+                same = false;
+            }
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            if (pivotBase[i] != pivot2[i]) {
+                same = false;
+            }
+        }
+        c.Check(same, "锚点 20：更大 structSize 与标准尺寸的分解结果逐位相同");
+    }
+
+    /* ── 锚点 21：精度档镜像与入口精度档不符 ⇒ 坏参数 ── */
+    {
+        XmLinalgOpts wrongTier = {};
+        XmLinalg_OptsInit(&wrongTier);
+        wrongTier.precisionTier = XM_LINALG_TIER_F32;
+        double luBuf[9];
+        XmMatrixView luView;
+        XmLinalg_MakeRowMajorView(luBuf, n, n, &luView);
+        int64_t pivot[3];
+        XmLinalgLuResult res = {};
+        res.lu = luView;
+        res.pivot = pivot;
+        double work[1024];
+        const XmStatus st = XmLinalg_LuFactor(&av, &wrongTier, work, &res);
+        c.Status(st, XM_BAD_PARAM, "锚点 21：precisionTier 与入口精度档不符 ⇒ 坏参数");
+    }
+
+    /* ── 锚点 22：NaN 入参 ⇒ 坏参数；运算中产生非有限值 ⇒ 数值失效 ── */
+    {
+        double withNan[4] = {1.0, 0.0, 0.0, 1.0};
+        withNan[1] = std::nan("");
+        XmMatrixView nv;
+        XmLinalg_MakeRowMajorView(withNan, 2, 2, &nv);
+        double luBuf[4];
+        XmMatrixView luView;
+        XmLinalg_MakeRowMajorView(luBuf, 2, 2, &luView);
+        int64_t pivot[2];
+        XmLinalgLuResult res = {};
+        res.lu = luView;
+        res.pivot = pivot;
+        double work[256];
+        const XmStatus st = XmLinalg_LuFactor(&nv, &opts, work, &res);
+        c.Status(st, XM_BAD_PARAM, "锚点 22：入参含 NaN ⇒ 坏参数");
+
+        /* 运算中产生非有限值：输入含 ±Inf（放行），迭代里算出 NaN ⇒ 数值失效 */
+        double withInf[4] = {0.0, 0.0, 0.0, 1.0};
+        withInf[0] = std::numeric_limits<double>::infinity();
+        XmMatrixView iv;
+        XmLinalg_MakeRowMajorView(withInf, 2, 2, &iv);
+        double uBuf[4];
+        double vBuf[4];
+        double sigma[2];
+        XmMatrixView uv;
+        XmLinalg_MakeRowMajorView(uBuf, 2, 2, &uv);
+        XmMatrixView vv;
+        XmLinalg_MakeRowMajorView(vBuf, 2, 2, &vv);
+        XmLinalgSvdResult sres = {};
+        sres.u = uv;
+        sres.v = vv;
+        sres.singularValues = sigma;
+        double swork[1024];
+        const XmStatus sst = XmLinalg_SvdFactor(&iv, &opts, swork, &sres);
+        c.Status(sst, XM_NUMERIC, "锚点 22：运算中产生非有限值 ⇒ 数值失效（与坏参数可区分）");
+    }
+
+    /* ── 锚点 23：特征值入口恒留桩 ── */
+    {
+        XmLinalgQuery q = {};
+        c.Status(XmLinalg_EigenQuery(&av, &opts, &q), XM_NOT_IMPLEMENTED,
+                 "锚点 23：特征值容量查询恒返回未实现");
+        XmLinalgEigenResult eres = {};
+        double work[1024];
+        c.Status(XmLinalg_SymEigen(&av, &opts, work, &eres), XM_NOT_IMPLEMENTED,
+                 "锚点 23：实对称特征值入口恒返回未实现");
+        c.Status(XmLinalg_NonsymEigen(&av, &opts, work, &eres), XM_NOT_IMPLEMENTED,
+                 "锚点 23：非对称特征值入口恒返回未实现（不得用实对称路径冒充）");
+    }
+
+    /* ── 锚点 26：n = 1024 超出内置覆盖范围 ⇒ 显式拒绝 ── */
+    {
+        double dummy[1] = {0.0};
+        XmMatrixView bigv;
+        XmLinalg_MakeRowMajorView(dummy, 1024, 1024, &bigv);
+        XmLinalgQuery q = {};
+        c.Status(XmLinalg_SvdQuery(&bigv, &opts, &q), XM_UNSUPPORTED,
+                 "锚点 26：n = 1024 的 SVD 容量查询 ⇒ 不支持");
+        double uBuf[1];
+        double vBuf[1];
+        double sigma[1];
+        XmMatrixView uv;
+        XmLinalg_MakeRowMajorView(uBuf, 1, 1, &uv);
+        XmMatrixView vv;
+        XmLinalg_MakeRowMajorView(vBuf, 1, 1, &vv);
+        XmLinalgSvdResult res = {};
+        res.u = uv;
+        res.v = vv;
+        res.singularValues = sigma;
+        double work[1024];
+        const XmStatus st = XmLinalg_SvdFactor(&bigv, &opts, work, &res);
+        c.Check(st != XM_OK, "锚点 26：n = 1024 的 SVD 分解不得返回成功");
+        c.Status(st, XM_UNSUPPORTED, "锚点 26：n = 1024 的 SVD 分解 ⇒ 不支持");
+    }
+
+    /* ── 位级可复现：同一输入两次调用逐位相同（03 篇 §6） ── */
+    {
+        double luBuf[9];
+        double luBuf2[9];
+        XmMatrixView luView;
+        XmMatrixView luView2;
+        XmLinalg_MakeRowMajorView(luBuf, n, n, &luView);
+        XmLinalg_MakeRowMajorView(luBuf2, n, n, &luView2);
+        int64_t pivot[3];
+        int64_t pivot2[3];
+        XmLinalgLuResult res = {};
+        res.lu = luView;
+        res.pivot = pivot;
+        XmLinalgLuResult res2 = {};
+        res2.lu = luView2;
+        res2.pivot = pivot2;
+        double work[1024];
+        double work2[1024];
+        c.Status(XmLinalg_LuFactor(&av, &opts, work, &res), XM_OK, "LU 分解（第一次）");
+        c.Status(XmLinalg_LuFactor(&av, &opts, work2, &res2), XM_OK, "LU 分解（第二次）");
+        bool same = true;
+        for (int64_t i = 0; i < n * n; ++i) {
+            if (luBuf[i] != luBuf2[i]) {
+                same = false;
+            }
+        }
+        c.Check(same, "位级可复现：同一输入两次 LU 分解逐位相同");
+        c.Check(res.growthUpper == res2.growthUpper, "位级可复现：增长因子逐位相同");
+        c.Check(res.rcond == res2.rcond, "位级可复现：rcond 逐位相同");
+    }
+
+    /* ── 选项默认值与查询结构默认值（契约冻结面） ── */
+    {
+        XmLinalgOpts def = {};
+        XmLinalg_OptsInit(&def);
+        c.Check(def.structSize == sizeof(XmLinalgOpts), "选项默认值：structSize = sizeof");
+        c.Check(def.version == XM_LINALG_OPTS_VERSION, "选项默认值：version = 当前版本");
+        c.Check(def.blockSize == 0, "选项默认值：blockSize = 0（按缓存启发式选取）");
+        c.Check(def.precisionTier == XM_LINALG_TIER_F64, "选项默认值：precisionTier = f64");
+        c.Check(def.pivotMode == 0, "选项默认值：pivotMode = 部分主元");
+        XmLinalgQuery q = {};
+        XmLinalg_QueryInit(&q);
+        c.Check(q.structSize == sizeof(XmLinalgQuery), "查询默认值：structSize = sizeof");
+        c.Check(q.workspaceWords == 0, "查询默认值：工作区需求清零");
+    }
+
+    /* ── 锚点 24/25：跨构型（外部后端选项关/开）的逐位一致性与误差界口径 ── */
+    {
+        const int64_t pn = 8;
+        double pa[64];
+        uint64_t seed = 0x5EED1234ull;
+        lt::FillRandom(pa, pn * pn, seed, -1.0, 1.0);
+        for (int64_t i = 0; i < pn; ++i) {
+            pa[(i * pn) + i] += 4.0; /* 对角占优：远离奇异，摘要不被病态放大 */
+        }
+        XmMatrixView pav;
+        c.Status(XmLinalg_MakeRowMajorView(pa, pn, pn, &pav), XM_OK, "锚点 24：构造 8×8 输入视图");
+
+        double luBuf[64];
+        XmMatrixView luView;
+        c.Status(XmLinalg_MakeRowMajorView(luBuf, pn, pn, &luView), XM_OK, "锚点 24：LU 结果视图");
+        int64_t pivot[8];
+        XmLinalgLuResult lures = {};
+        lures.lu = luView;
+        lures.pivot = pivot;
+        c.Status(XmLinalg_LuFactor(&pav, &opts, nullptr, &lures), XM_OK, "锚点 24：LU 分解");
+
+        double uBuf[64];
+        double vBuf[64];
+        double sigma[8];
+        XmMatrixView uv;
+        XmMatrixView vv;
+        c.Status(XmLinalg_MakeRowMajorView(uBuf, pn, pn, &uv), XM_OK, "锚点 24：SVD 左奇异向量视图");
+        c.Status(XmLinalg_MakeRowMajorView(vBuf, pn, pn, &vv), XM_OK, "锚点 24：SVD 右奇异向量视图");
+        XmLinalgSvdResult svdres = {};
+        svdres.u = uv;
+        svdres.v = vv;
+        svdres.singularValues = sigma;
+        c.Status(XmLinalg_SvdFactor(&pav, &opts, nullptr, &svdres), XM_OK, "锚点 24：SVD 分解");
+
+        /* 位级摘要：把分解结果的**原始位**喂进 FNV-1a（跨构型逐位比对的载体） */
+        uint64_t digest = kFnvOffsetBasis;
+        digest = DigestDoubles(digest, luBuf, pn * pn);
+        digest = DigestInt64s(digest, pivot, pn);
+        digest = DigestDoubles(digest, sigma, pn);
+        digest = DigestDoubles(digest, uBuf, pn * pn);
+        digest = DigestDoubles(digest, vBuf, pn * pn);
+        digest = DigestDoubles(digest, &lures.rcond, 1);
+        digest = DigestDoubles(digest, &lures.growthUpper, 1);
+
+        /* 后端查询必须报告**实际路径**：外部适配留桩 ⇒ 恒为内置（不虚报） */
+        c.Check(XmLinalg_CurrentBackend() == XM_LINALG_BACKEND_BUILTIN,
+                "锚点 24：后端查询报告实际路径（外部适配留桩 ⇒ 恒为内置）");
+        XmLinalgBackend backend = XM_LINALG_BACKEND_EXTERNAL;
+        int64_t maxDim = 0;
+        c.Status(XmLinalg_BackendQuery(&backend, &maxDim), XM_OK, "锚点 24：后端查询入口");
+        c.Check(backend == XmLinalg_CurrentBackend(), "锚点 24：两个后端查询口径一致");
+        c.Check(maxDim == XM_LINALG_MAX_DIM_F64, "锚点 24：内置覆盖维数 = XM_LINALG_MAX_DIM_F64");
+
+        const char* outPath = std::getenv("XM_LINALG_PARITY_OUT");
+        const char* refPath = std::getenv("XM_LINALG_PARITY_REF");
+        const char* roleEnv = std::getenv("XM_LINALG_PARITY_ROLE");
+        const bool selfIsOn = (roleEnv != nullptr) && (std::strcmp(roleEnv, "on") == 0);
+        if (outPath != nullptr) {
+            c.Check(WriteParityRecord(outPath, digest, lures.err.abs, svdres.err.abs,
+                                      static_cast<int>(backend), selfIsOn ? "on" : "off"),
+                    "锚点 24/25：写出跨构型摘要记录");
+        }
+        if (refPath == nullptr) {
+            std::printf("PARITY-CROSS-CONFIG: SKIPPED（未设置 XM_LINALG_PARITY_REF）\n");
+        } else {
+            uint64_t refDigest = 0;
+            double refLuErr = 0.0;
+            double refSvdErr = 0.0;
+            int refBackend = -1;
+            char refRole[16] = {0};
+            const bool readOk = ReadParityRecord(refPath, &refDigest, &refLuErr, &refSvdErr, &refBackend,
+                                                 refRole, sizeof refRole);
+            c.Check(readOk, "锚点 24/25：读入参照构型的摘要记录");
+            if (readOk) {
+                c.Check(digest == refDigest, "锚点 24：两种构型的分解结果逐位相同（摘要相等）");
+                c.Check(refBackend == static_cast<int>(backend),
+                        "锚点 24：两种构型报告的后端一致（语义不随后端变化）");
+                /* 锚点 25 的方向：OFF 构型的误差界口径**不宽于** ON 构型 */
+                const bool refIsOff = (std::strcmp(refRole, "off") == 0);
+                const double minDen = std::numeric_limits<double>::min();
+                if (refIsOff && selfIsOn) {
+                    const double luLimit = lures.err.abs * (1.0 + 1e-12) + minDen;
+                    c.Check(refLuErr <= luLimit, "锚点 25：OFF 构型的 LU 误差界口径不宽于 ON 构型");
+                    const double svdLimit = svdres.err.abs * (1.0 + 1e-12) + minDen;
+                    c.Check(refSvdErr <= svdLimit, "锚点 25：OFF 构型的 SVD 误差界口径不宽于 ON 构型");
+                } else if (!refIsOff && !selfIsOn) {
+                    const double luLimit = refLuErr * (1.0 + 1e-12) + minDen;
+                    c.Check(lures.err.abs <= luLimit, "锚点 25：OFF 构型的 LU 误差界口径不宽于 ON 构型");
+                    const double svdLimit = refSvdErr * (1.0 + 1e-12) + minDen;
+                    c.Check(svdres.err.abs <= svdLimit, "锚点 25：OFF 构型的 SVD 误差界口径不宽于 ON 构型");
+                } else {
+                    c.Check(false, "锚点 25：两侧构型角色必须分别是 OFF 与 ON");
+                }
+                std::printf("PARITY-CROSS-CONFIG: PASS digest=%016llx\n",
+                            static_cast<unsigned long long>(digest));
+            }
+        }
+    }
+
+    return c.Report("LinalgContract");
+}

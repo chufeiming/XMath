@@ -37,18 +37,21 @@ L2 符号代数(占位) │ L1 数论·多项式·有限域 │ L0-Arith 精确�
 ## 构建
 
 ```bash
-# 日常开发（门禁主构型）
-cmake --preset dev && cmake --build build -j
+# 日常开发（门禁主构型）⇒ 构建目录 build/dev
+cmake --preset dev && cmake --build build/dev -j
 
 # 测试
-ctest --test-dir build --output-on-failure
+ctest --test-dir build/dev --output-on-failure
 
-# 性能门禁（唯一有效构型）
-cmake --preset release && cmake --build build-release -j
+# 性能门禁（唯一有效构型）⇒ 构建目录 build/release
+cmake --preset release && cmake --build build/release -j
 
-# 零外部后端（语义门禁构型）
-cmake --preset nobackend && cmake --build build -j
+# 零外部后端（语义门禁构型）⇒ 构建目录 build/nobackend
+cmake --preset nobackend && cmake --build build/nobackend -j
 ```
+
+> ⚠ **所有构建目录一律在仓库根的 `build/` 之下**（`build/dev`、`build/asan`、`build/release`…）。
+> 仓库根**不得**出现 `build-*` 目录——由 `tools/plancheck.py` 的 L015 机械强制（`txt/XMath/01_工程与代码规范.md §1.1`）。
 
 | 预设 | 用途 |
 |---|---|

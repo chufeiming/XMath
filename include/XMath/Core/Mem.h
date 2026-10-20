@@ -38,9 +38,9 @@
 #ifndef XMATH_CORE_MEM_H
 #define XMATH_CORE_MEM_H
 
-#include <stddef.h>
-
 #include "XMath/Core/Status.h"
+
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
