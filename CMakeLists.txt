@@ -96,6 +96,7 @@ if(XM_WITH_GTEST)
     #   ⇒ 拉不到 GTest **不得阻断构建**（R3 实测：此前默认 ON 会在离线时直接失败）。
     find_package(GTest QUIET)
     if(NOT GTest_FOUND)
+        message(STATUS "XMath: 系统未找到 GoogleTest ⇒ 尝试联网拉取 v1.15.2（本次构建需要网络）")
         include(FetchContent)
         set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
         set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)

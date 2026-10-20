@@ -29,6 +29,7 @@
       "name": "dev",
       "displayName": "日常开发（门禁主构型）",
       "inherits": "base",
+      "binaryDir": "${sourceDir}/build-dev",
       "cacheVariables": {
         "XM_SANITIZE": "",
         "XM_WERROR": "ON"
@@ -38,6 +39,7 @@
       "name": "asan",
       "displayName": "地址消毒（ASan）",
       "inherits": "base",
+      "binaryDir": "${sourceDir}/build-asan",
       "cacheVariables": {
         "XM_SANITIZE": "address"
       }
@@ -46,6 +48,7 @@
       "name": "ubsan",
       "displayName": "未定义行为消毒（UBSan）",
       "inherits": "base",
+      "binaryDir": "${sourceDir}/build-ubsan",
       "cacheVariables": {
         "XM_SANITIZE": "undefined"
       }
@@ -54,6 +57,7 @@
       "name": "tsan",
       "displayName": "线程消毒（TSan）",
       "inherits": "base",
+      "binaryDir": "${sourceDir}/build-tsan",
       "cacheVariables": {
         "XM_SANITIZE": "thread"
       }
