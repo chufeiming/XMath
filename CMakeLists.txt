@@ -1,0 +1,157 @@
+# ╔══════════════════════════════════════════════════════════════════════════╗
+# ║  XMath — 工业级数学库内核引擎                                                ║
+# ║  文件:   CMakeLists.txt                                                   ║
+# ║  职责:   顶层构建：选项、浮点确定性硬前置、12 层库目标、门禁注册          ║
+# ║  说明:   源文件清单按层分册于 cmake/layers/*.cmake（每层一册），           ║
+# ║          以实现"层间互斥路权"——并行开发时各层只动自己那册                ║
+# ║  变更:   2026-10-20  rev1  初版：骨架期，12 层目标占位 + 门禁注册框架     ║
+# ╚══════════════════════════════════════════════════════════════════════════╝
+cmake_minimum_required(VERSION 3.20)
+
+# 版本号对齐 include/XMath/XMath.h 的 XM_VERSION_MAJOR/MINOR/PATCH = 0/1/0。
+project(XMath VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Dev CACHE STRING "" FORCE)
+endif()
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(XMathOptions)
+
+# ── 确定性硬前置：关闭 FMA 收缩（-ffp-contract=off / MSVC /fp:strict）────────
+# 为什么**必须在本仓**加：本仓是**独立静态库** —— 它的 .o 在**本仓**用本仓的旗编好，
+# **下游项目管不到这里的 TU**（下游的 add_compile_options 只作用于它自己的目标，
+# 而 target_compile_options 也只能作用于本项目编译的目标 ⇒ 补救不了本仓的 TU）。
+# 不加 ⇒ 本仓内部的浮点归约（如 Kahan 补偿求和的末位补偿项）在启用 FMA 的目标机上
+# 被收缩成 FMA，尾数与「串行 / 无 FMA 机」不同 ⇒ 违背 03 篇 §6 的位级可复现承诺。
+# 放在**全局**（目录级 add_compile_options，且位于**第一个** add_library 之前）
+# ⇒ 覆盖本仓**每一个** TU：全部层库 + 测试 + 基准可执行。
+# 验收口径：装好后查 compile_commands.json，.cpp 条目数 == 带该旗的条目数。
+#
+# ⚠ 例外通道：XM_FP_FAST=ON 时本旗被撤销（见 cmake/XMathOptions.cmake）。
+#   该开关**以牺牲位级可复现为代价**换取 FMA 吞吐，属显式取舍，不得默认开启。
+if(NOT XM_FP_FAST)
+    if(MSVC)
+        add_compile_options(/fp:strict)          # MSVC 等价旗（关闭 FMA 收缩）
+    else()
+        add_compile_options(-ffp-contract=off)
+    endif()
+endif()
+
+# ── 浮点环境纪律：禁快速数学、禁 x87 扩展精度、禁不安全重排 ──────────────────
+# -ffast-math 会改变 NaN/Inf 语义（关掉 isNan 检查）并允许重排加法，
+# 对一个**数值契约库**是致命的：03 篇 §4 的 NaN/Inf 策略依赖标准语义。
+# -mfpmath=387 在 x86 上启用 80 位扩展精度中间值 ⇒ 同一表达式在不同优化级别下
+# 结果不同 ⇒ 破坏位级可复现。x86-64 默认 SSE 已是双精度，此旗只作显式声明。
+if(NOT MSVC)
+    add_compile_options(-fno-fast-math)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(i.86|x86|AMD64)$")
+        add_compile_options(-msse2 -mfpmath=sse)
+    endif()
+endif()
+
+# ── 警告集：零警告是门禁 G1 的一部分 ─────────────────────────────────────────
+if(MSVC)
+    add_compile_options(/W4 /permissive- /Zc:__cplusplus /utf-8)
+    if(XM_WERROR)
+        add_compile_options(/WX)
+    endif()
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion
+                        -Wsign-conversion -Wold-style-cast -Wnon-virtual-dtor)
+    if(XM_WERROR)
+        add_compile_options(-Werror)
+    endif()
+endif()
+
+# ── 语言特性纪律：内核禁异常、禁 RTTI、禁静态可变状态 ─────────────────────────
+# 这些不是"风格偏好"而是**安全契约**：03 篇 §5 的错误处理完全建立在
+# "所有可失败路径都经 XmStatus 返回"之上；一旦开启异常，一个被忘掉的 throw
+# 就会跨越 C ABI 边界 ⇒ 未定义行为。RTTI 关闭则杜绝 dynamic_cast 依赖，
+# 保证 ABI 面稳定（公共头不含 vtable）。
+set(XM_NO_EXCEPTIONS 1)
+set(XM_NO_RTTI 1)
+if(MSVC)
+    add_compile_options(/EHs-c- /GR-)
+else()
+    add_compile_options(-fno-exceptions -fno-rtti)
+endif()
+
+# ── 可见性：默认隐藏，只导出带 XM_API 标注的符号 ──────────────────────────────
+if(NOT MSVC)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+endif()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# ── GoogleTest 集成（T1 断言层第二运行器；离线时可 -DXM_WITH_GTEST=OFF） ─────
+option(XM_WITH_GTEST "集成 GoogleTest（FetchContent 自动拉取）" ON)
+if(XM_WITH_GTEST)
+    include(FetchContent)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(gtest_build_tests OFF CACHE BOOL "" FORCE)
+    set(gtest_build_samples OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(googletest
+        URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip)
+    FetchContent_MakeAvailable(googletest)
+endif()
+
+# ── 12 层库目标（逐层册 cmake/layers/*.cmake）────────────────────────────────
+# 层序与 00 篇 §2 的 12 层堆栈一一对应；依赖只向下，由 tools/depscan.py 强制。
+include(XMathLayers)
+
+# ── 测试与基准 ───────────────────────────────────────────────────────────────
+if(XM_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+if(XM_BUILD_BENCH)
+    add_subdirectory(bench)
+endif()
+
+# ── 安装与导出（可被下游 find_package(XMath CONFIG) 消费）────────────────────
+include(GNUInstallDirs)
+install(TARGETS ${XM_EXPORT_TARGETS}
+        EXPORT XMathTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY include/XMath DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT XMathTargets
+        FILE XMathTargets.cmake
+        NAMESPACE XMath::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XMath)
+
+include(CMakePackageConfigHelpers)
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/XMathConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/XMathConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/XMathConfig.cmake"
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XMath)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/XMathConfig.cmake"
+              "${CMAKE_CURRENT_BINARY_DIR}/XMathConfigVersion.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XMath)
+
+# ── 消毒器旗下发（必须放在**目标定义之后**）──────────────────────────────────
+# ⚠ 位置纪律（R1 登记）：旗串在文件头部算出（须在 add_library 之前），
+# 但**下发**必须放在目标存在之后。早期版本把下发写在文件头部、`if(TARGET)` 恒假，
+# 导致 asan/ubsan/tsan 预设全部**静默失效**（CI 的 asan job 长期假绿）。
+# 本仓在文件末尾统一下发，并在 tools/verify.py 中加"旗串落地"自检。
+if(XM_SAN_FLAGS)
+    foreach(_tgt ${XM_EXPORT_TARGETS} xmath_tests xmath_bench)
+        if(TARGET ${_tgt})
+            target_compile_options(${_tgt} PRIVATE ${XM_SAN_FLAGS})
+            target_link_options(${_tgt} PRIVATE ${XM_SAN_FLAGS})
+        endif()
+    endforeach()
+    message(STATUS "XMath: 消毒器旗串已下发 → ${XM_SAN_FLAGS}")
+endif()

@@ -1,0 +1,145 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dev",
+        "XM_WITH_GTEST": "ON"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "日常开发（门禁主构型）",
+      "inherits": "base",
+      "cacheVariables": {
+        "XM_SANITIZE": "",
+        "XM_WERROR": "ON"
+      }
+    },
+    {
+      "name": "asan",
+      "displayName": "地址消毒（ASan）",
+      "inherits": "base",
+      "cacheVariables": {
+        "XM_SANITIZE": "address"
+      }
+    },
+    {
+      "name": "ubsan",
+      "displayName": "未定义行为消毒（UBSan）",
+      "inherits": "base",
+      "cacheVariables": {
+        "XM_SANITIZE": "undefined"
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "线程消毒（TSan）",
+      "inherits": "base",
+      "cacheVariables": {
+        "XM_SANITIZE": "thread"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "调试（-O0 -g 断言全开）",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "XM_SANITIZE": ""
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "发布（-O3 + LTO，性能门禁唯一有效构型）",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "XM_SANITIZE": "",
+        "XM_WITH_GTEST": "OFF",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "模糊测试（libFuzzer + ASan，仅 Clang）",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build-fuzz",
+      "cacheVariables": {
+        "XM_SANITIZE": "fuzz",
+        "XM_WITH_GTEST": "OFF"
+      }
+    },
+    {
+      "name": "nobackend",
+      "displayName": "零外部后端（门禁 G3 必跑构型）",
+      "inherits": "base",
+      "binaryVariables": {
+        "XM_WITH_GMP": "OFF",
+        "XM_WITH_MPFR": "OFF",
+        "XM_WITH_FLINT": "OFF",
+        "XM_WITH_LAPACK": "OFF",
+        "XM_WITH_MKL": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "ubsan", "configurePreset": "ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "fuzz", "configurePreset": "fuzz" },
+    { "name": "nobackend", "configurePreset": "nobackend" }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "outputOnFailure": true
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "outputOnFailure": true
+    },
+    {
+      "name": "ubsan",
+      "configurePreset": "ubsan",
+      "outputOnFailure": true
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "outputOnFailure": true
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "outputOnFailure": true
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "outputOnFailure": true
+    },
+    {
+      "name": "nobackend",
+      "configurePreset": "nobackend",
+      "outputOnFailure": true
+    }
+  ]
+}
