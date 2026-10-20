@@ -22,6 +22,8 @@ XMath — 工业级数学库内核引擎
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
+   2026-10-20  rev2  白名单新增「L8 统计检验用 Γ/erf」（Stats → Special）：
+                       24 篇 §3 同步登记（负责人裁定），两处条数仍相等。
 ==============================================================================*/
 """
 
@@ -128,6 +130,11 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
     CrossLayerEntry(
         "allow", "Numeric", "Numeric/Interpolation",
         "ODE 的稠密输出用插值：同层内自由（24 篇 §3）"),
+    CrossLayerEntry(
+        "allow", "Stats", "Special",
+        "L8 的统计检验用 Γ/erf（24 篇 §3；负责人裁定新增 2026-10-20）："
+        "KS 检验的 p 值需正则化不完全 Γ、正态 CDF 需 erf ⇒ L8 实际依赖 L7 "
+        "⇒ 依赖方向向下（层号大 = 依赖小，8 > 7），合法"),
 )
 
 # 24 篇 §3 在册例外表的位置（两处一致的核对基准）。
@@ -543,6 +550,16 @@ def selftest() -> int:
         if not any(e.rule == "DEP007" for e in errs):
             failures += 1
             print("selftest FAILED DEP007-P1：登记为「不依赖」的模块对应判红")
+
+    # 正例 8：负责人裁定新增的「L8 统计检验用 Γ/erf」（Stats → Special）已登记，
+    # 且**只**放行这一对——白名单不得因此放宽任何向上依赖。
+    total += 1
+    if cross_layer_match("Stats", "Special/ErrorFunction.h") is None:
+        failures += 1
+        print("selftest FAILED EXC-P1：Stats → Special 的在册例外未登记")
+    if cross_layer_match("Stats", "Autodiff/Auto.cpp") is not None:
+        failures += 1
+        print("selftest FAILED EXC-P2：白名单不得因新增例外而放行 Stats 的向上依赖")
 
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
