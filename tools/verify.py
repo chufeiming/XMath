@@ -27,6 +27,9 @@ XMath — 工业级数学库内核引擎
         4) 脚本不存在的**后续批次**门禁一律跳过并明确报 SKIPPED。
 线程:   单线程（离线工具）
 变更:
+   2026-10-20  rev2  门禁第二批登记：abi / headercheck / numcheck / bitwise 四件
+                        脚本已落地，摘掉「后续批次」预留标记；其中 3 件标
+                        required=false 并写明**空洞原因与翻转条件**（不是"不重要"）
    2026-10-20  rev1  初版（门禁体系第一批骨架）：4 件已落地 + 7 件后续批次预留。
 ==============================================================================*/
 """
@@ -115,15 +118,65 @@ GATES: Tuple[Gate, ...] = (
              "报告为空）；规避手段：用 \\u 转义或把 stdout 钉成 UTF-8",
         overrides={},
     ),
-    # ── 后续批次预留（脚本未落地时跳过并报 SKIPPED，不进 --list）────────────
+    # ── 门禁第二批（脚本已落地）──────────────────────────────────────────────
+    # ⚠ **required=false 的含义**：不是"这条门禁不重要"，而是
+    #   **"这条门禁当前跑不出结论（扫描面为空 / 基线未生成 / 族表待更新）"**。
+    #   按 01 篇 §9 第 11 条「门禁跑不了 ≠ 通过」，这类门禁**必须**：
+    #   ① 照常执行、照常报 SKIPPED/判红（不隐藏）；
+    #   ② 在 26 篇台账的「已登记的门禁空洞」小节登记；
+    #   ③ 写明**翻转条件**（满足什么后改为 required=true）。
+    #   ⇒ 空洞期间它**不阻断**提交，但**绝不被当作通过**。
     Gate(
         name="abi",
         script="gates/abi.py",
         args=("--root", "."),
-        required=True,
-        note="后续批次：G5 ABI 快照冻结（公共头契约与快照逐条比对）",
+        required=False,
+        note="G5 ABI 快照冻结（23 篇 §5）：宏常量/枚举值/结构体字段名与顺序/"
+             "**offsetof+sizeof+alignof**/**alignas**/函数签名/**constexpr 常量的"
+             "十六进制位模式**；注释不进快照；排序输出可逐字节 diff；"
+             "基线 docs/ABI/XMath_<版本>-abi.txt 默认只读（缺失且未 --write ⇒ 3）；"
+             "退出码 0/1/2/3。**当前 required=false：ABI 基线尚未生成 ⇒ 空洞**；"
+             "翻转条件 = 基线生成并入库后改 true",
         overrides={},
     ),
+    Gate(
+        name="headercheck",
+        script="gates/headercheck.py",
+        args=("--root", "."),
+        required=True,
+        note="G4 公共头自足性（02 篇 O-105）：逐公共头单独编译 —— HC001 不自足 / "
+             "HC002 include 私有头 / HC003 using namespace / HC004 守卫名路径派生 / "
+             "HC005 伞头被 include / HC006 include 顺序（22 篇 §1 契约）；"
+             "退出码 2 = 扫描面为空或找不到编译器",
+        overrides={},
+    ),
+    Gate(
+        name="numcheck",
+        script="gates/numcheck.py",
+        args=("--root", "."),
+        required=False,
+        note="G7 数值正确性（21 篇 §4）：静态覆盖面（新增数值函数必须登记进族表，"
+             "否则逃过审计）+ oracle 交叉校验（双阈值判据）+ ULP 分档 + 收敛阶检验；"
+             "退出码 2 = SKIPPED（无可测数值函数/无编译器/扫描面为空）。"
+             "**当前 required=false：族表待随各层实现更新 ⇒ 空洞**；"
+             "翻转条件 = 族表与已实现函数对齐后改 true",
+        overrides={},
+    ),
+    Gate(
+        name="bitwise",
+        script="gates/bitwise.py",
+        args=("--root", "."),
+        required=False,
+        note="G8 一致性（03 篇 §6）：固定输入集探针（常量+定种子伪随机，位模式 "
+             "memcpy→uint64→%016llx）对两个 -ffp-contract=off、不同优化级别的构型"
+             "（-O1 vs -O3）逐字节 diff；-ffp-contract=on 构型仅作对照（FMA 因果链），"
+             "不作合规判据；旗串落地自证（旗串+目标码必须真的不同，否则比对恒等=假绿）；"
+             "基线 docs/BITWISE/<config>.txt 默认只读（缺失且未 --write ⇒ 3）；"
+             "退出码 0/1/2/3。**当前 required=false：尚无已实现数值函数 ⇒ 空洞**；"
+             "翻转条件 = 数值函数落地且基线生成后改 true",
+        overrides={},
+    ),
+    # ── 后续批次预留（脚本未落地时跳过并报 SKIPPED，不进 --list）────────────
     Gate(
         name="ghostapi",
         script="gates/ghostapi.py",
@@ -138,22 +191,6 @@ GATES: Tuple[Gate, ...] = (
         args=("--root", "."),
         required=True,
         note="后续批次：死选项（调用方设了却从未被消费的公共头结构体字段）",
-        overrides={},
-    ),
-    Gate(
-        name="numcheck",
-        script="gates/numcheck.py",
-        args=("--root", "."),
-        required=True,
-        note="后续批次：G7 数值正确性（oracle 交叉校验 + ULP 误差上界 + 收敛阶检验）",
-        overrides={},
-    ),
-    Gate(
-        name="bitwise",
-        script="gates/bitwise.py",
-        args=("--root", "."),
-        required=True,
-        note="后续批次：G8 一致性（跨编译器/跨优化级别的位级可复现比对）",
         overrides={},
     ),
     Gate(
