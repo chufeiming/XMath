@@ -26,7 +26,7 @@ target_sources(xmath_core PRIVATE ${XM_SRC_L0_CORE})
 # 为什么必须在本层下发（而不是只写在顶层）：
 #   ① 浮点策略宏 XM_FP_FAST 是**公共契约**的一部分——include/XMath/Core/
 #      Precision.h 用它把"可声明的最强认证级别"封顶（严格模式可给 BOUNDED，
-#      快速模式只能给 EXACT/UNCERTIFIED）。若头里恒为 0，快速构型下契约会
+#      快速模式只能给 EXACT/UNVERIFIED）。若头里恒为 0，快速构型下契约会
 #      虚报能力。顶层 CMakeLists 只按缓存变量决定是否加 -ffp-contract=off，
 #      **不会**下发 -DXM_FP_FAST=1，故此处补齐。
 #   ② xmath_core 是全部 12 层的公共依赖，PUBLIC 编译定义随 target_link_libraries

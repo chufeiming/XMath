@@ -1,0 +1,1082 @@
+#!/usr/bin/env python3
+r"""
+XMath — 工业级数学库内核引擎
+文件:   tools/plancheck.py
+模块:   门禁 G4（结构检查）
+职责:   L007 盒式头 / L014 守卫名三轮 / 目录扇出 / 文档索引一致性 / 公共头↔实现镜像
+版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+说明:
+   本门禁管**结构**，不管代码风格（那是 lint.py 的事）。
+   五件判据：
+     ① L007 盒式头七字段 + 识别串（与 lint.py 同一实现，不复制第二份）；
+     ② L014 守卫名三轮判定（形态 → 唯一性 → 路径派生）；
+     ③ 目录扇出阈值（src 软 8/硬 12、include 软 12/硬 20、tests+tools 软 8/硬 12）；
+     ④ **文档索引一致性**（XMath 专属，XK 没有）：txt/XMath/00 总纲 §7 的索引表
+        与 txt/XMath/ 实际 .md 文件逐一对齐；
+     ⑤ **公共头 ↔ 实现镜像（函数级）**（XMath 专属）：公共头的每个公开函数声明
+        必须在 src/ 有定义，或在头里被显式标注"未实现"。
+   ①②③ 是"结构债"的三种经典形态；④⑤ 是**文档与代码互相钉死**的两道——
+   XK 的 plancheck 只做结构检查，文档索引表与实际文件可以长期对不上而不被发现。
+依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile + 同目录 lint.py）
+导出:   CLI：plancheck.py --root <源码根> [--selftest]
+不变量: 1) 扫描面为空时退出码 2（未跑不等于通过）；2) 扇出豁免只做减法，
+        资格由四条硬核对判定，核对不过照样计入；3) 镜像判据在公共头尚未落地
+        时整体 SKIPPED，不得误判为红（并行期不许假红）。
+线程:   单线程（离线工具）
+变更:
+   2026-10-20  rev1  初版（门禁体系第一批骨架）。
+==============================================================================*/
+"""
+
+import argparse
+import os
+import re
+import sys
+import tempfile
+from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+
+# 同目录的 lint.py 是**唯一一份**盒式头/声明识别实现，import 复用而不是复制。
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lint  # noqa: E402  (路径已就位)
+import depscan  # noqa: E402  (白名单是唯一一份，plancheck 只核对不复制)
+
+# ── 常量 ───────────────────────────────────────────────────────────────────
+
+# 扇出阈值（软阈 = 登记台账，硬阈 = 必须建聚合子目录）。
+FANOUT_SRC_SOFT = 8
+FANOUT_SRC_HARD = 12
+FANOUT_INC_SOFT = 12
+FANOUT_INC_HARD = 20
+FANOUT_TOOL_SOFT = 8
+FANOUT_TOOL_HARD = 12
+FANOUT_HEADROOM = 2        # 距硬阈不足这么多名额时额外告警（悬崖要提前出声）
+
+CPP_EXTS = (".h", ".hpp", ".hh", ".cpp", ".cc", ".cxx")
+
+# ── 目录扇出豁免台账 ───────────────────────────────────────────────────────
+# 键 = 相对仓库根的路径，值 = **非空**的登记理由。
+# 本表**不是额度**：每条都要过四条硬核对，且每次运行复现一行 WARN。
+#
+# **当前为空，且这是对的**：硬核对第④条要求"扣除豁免后仍超软阈"，否则条目判红。
+# tools/ 根当前只有 5 个 .py（4 件门禁 + 1 个编排器），扣除豁免后 4 件，
+# 远在软阈 8 以内 ⇒ 任何登记在此时都是**无必要的额度**。
+# 什么时候该登记：tools/ 扇出真的逼近软阈时（例如批次 2 的门禁落进 tools/gates/
+# 后 tools/ 根仍只有 5 件，但若再把门禁放回 tools/ 根），再按下面的口径登记：
+#   "tools/verify.py": "门禁清单的唯一真值源（编排入口，不是门禁本体）"
+# 登记前先确认①理由非空 ②文件存在 ③不是门禁本体 ④扣除后仍超软阈。
+FANOUT_EXEMPT: Dict[str, str] = {}
+
+RE_IFNDEF = re.compile(r"^\s*#\s*ifndef\s+([A-Za-z_]\w*)")
+RE_DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)")
+RE_PRAGMA_ONCE = re.compile(r"^\s*#\s*pragma\s+once")
+
+# verify.py 的 GATES 数据表里每件门禁的 `script="xxx.py"` 字段。
+# 字符类含路径分隔符：门禁进子目录（tools/gates/）后原正则匹配不到它，
+# 下方"豁免不得指向门禁本体"的反向判据会静默漏掉这一件。
+RE_GATE_SCRIPT = re.compile(r'script\s*=\s*"([A-Za-z_][\w./\\]*\.py)"')
+
+# 文档索引节标题（00 篇 §7）。标题可能带后缀（如「## 7. 文档索引（唯一）」），
+# 故只匹配前缀，不锚定行尾。
+RE_DOC_SECTION = re.compile(r"^##\s*7[.、]?\s*文档索引", re.M)
+RE_NEXT_SECTION = re.compile(r"^##\s", re.M)
+
+
+class Issue(NamedTuple):
+    rel: str
+    line: int
+    rule: str
+    level: str          # "ERROR" | "WARN"
+    detail: str
+
+    def text(self) -> str:
+        return "%s:%d %s %s" % (self.rel, self.line, self.rule, self.detail)
+
+
+def read_text(path: str) -> str:
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def rel_of(root: str, path: str) -> str:
+    return os.path.relpath(path, root).replace("\\", "/")
+
+
+def list_headers(root: str) -> List[Tuple[str, str]]:
+    """列出全部 .h/.hpp：(相对路径, 绝对路径)。"""
+    out: List[Tuple[str, str]] = []
+    for base in ("include", "src", "tests", "tools"):
+        base_dir = os.path.join(root, base)
+        if not os.path.isdir(base_dir):
+            continue
+        for dirpath, dirs, files in os.walk(base_dir):
+            dirs.sort()
+            for name in sorted(files):
+                if not name.endswith((".h", ".hpp")):
+                    continue
+                full = os.path.join(dirpath, name)
+                out.append((rel_of(root, full), full))
+    return out
+
+
+# ── ① L007 盒式头 ─────────────────────────────────────────────────────────
+
+def check_box_headers(root: str) -> Tuple[List[Issue], List[Issue]]:
+    """盒式头七字段 + 识别串（复用 lint.py 的唯一实现）。"""
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    for rel, full in list_headers(root):
+        for v in lint.check_box_header(rel, read_text(full)):
+            errors.append(Issue(v.rel, v.line, v.rule, "ERROR", v.detail))
+    for base in ("src", "tests", "tools"):
+        base_dir = os.path.join(root, base)
+        if not os.path.isdir(base_dir):
+            continue
+        for dirpath, dirs, files in os.walk(base_dir):
+            dirs.sort()
+            for name in sorted(files):
+                if not name.endswith((".cpp", ".cc", ".cxx", ".py")):
+                    continue
+                full = os.path.join(dirpath, name)
+                rel = rel_of(root, full)
+                for v in lint.check_box_header(rel, read_text(full)):
+                    errors.append(Issue(v.rel, v.line, v.rule, "ERROR", v.detail))
+    return errors, warns
+
+
+# ── ② L014 守卫名三轮判定 ─────────────────────────────────────────────────
+
+def guard_for(rel: str) -> str:
+    """L014：守卫名 = `XMATH_` + 头相对其**模块根**的路径（分隔符换 _、大写、缀 _H）。
+
+    include/XMath/A/B.h → XMATH_A_B_H   （舍掉 include/XMath/ 前缀）
+    src/A/B.h            → XMATH_A_B_H   （舍掉 src/ 前缀）
+    tests/A/B.h          → XMATH_TESTS_A_B_H
+    tools/A/B.h          → XMATH_TOOLS_A_B_H
+    """
+    parts = rel.replace("\\", "/").split("/")
+    if parts[0] == "include":
+        if len(parts) > 2 and parts[1] == "XMath":
+            parts = ["XMATH"] + parts[2:]
+        else:
+            parts = ["XMATH"] + parts[1:]
+    elif parts[0] in ("tests", "tools"):
+        parts = ["XMATH", parts[0].upper()] + parts[1:]
+    else:
+        parts = ["XMATH"] + parts[1:]
+    stem = parts[-1]
+    for ext in (".hpp", ".hh", ".h"):
+        if stem.endswith(ext):
+            stem = stem[:-len(ext)]
+            break
+    segs = [p.upper() for p in parts[:-1]] + [stem.upper()]
+    return "_".join(segs) + "_H"
+
+
+def check_guards(root: str) -> Tuple[List[Issue], List[Issue]]:
+    """L014：每个 .h 恰有一种守卫形态，且守卫名由路径派生、跨头唯一。
+
+    **三轮的顺序是纪律**：
+      第一轮 形态（并存 / 皆无 / #define 未配对 / 纯 #pragma once）；
+      第二轮 唯一性（**必须独立于路径判定先做**——若在"与路径不符"处就
+                continue，两个不合规但撞名的头只会各报一次路径问题，重名
+                这一事实反被淹没，而重名才是真正会静默吞掉内容的那个后果）；
+      第三轮 路径派生。
+    本仓**禁纯 `#pragma once`**：守卫名要能当契约被静态校验，
+    `#pragma once` 没有宏名，无从校验、无从比对唯一性。
+    """
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    found: List[Tuple[str, str]] = []          # (rel, 守卫名)
+
+    # 第一轮：形态
+    for rel, full in list_headers(root):
+        lines = read_text(full).split("\n")
+        guard = None
+        paired = False
+        for i, ln in enumerate(lines):
+            m = RE_IFNDEF.match(ln)
+            if not m:
+                continue
+            guard = m.group(1)
+            paired = any(RE_DEFINE.match(x) and RE_DEFINE.match(x).group(1) == guard
+                         for x in lines[i + 1:])
+            break
+        has_pragma = any(RE_PRAGMA_ONCE.match(ln) for ln in lines)
+        if guard and has_pragma:
+            errors.append(Issue(rel, 1, "L014", "ERROR",
+                                "`#pragma once` 与 `#ifndef` 守卫并存（二者择一，"
+                                "否则等于没有守卫）"))
+            continue
+        if has_pragma:
+            errors.append(Issue(rel, 1, "L014", "ERROR",
+                                "本仓禁用纯 `#pragma once`，须用 `#ifndef`/`#define` "
+                                "路径派生守卫（00 篇 ADR-11：守卫名须可被工具静态推导）"))
+            continue
+        if not guard:
+            errors.append(Issue(rel, 1, "L014", "ERROR",
+                                "缺少 include guard（须 `#ifndef`/`#define` 路径派生守卫）"))
+            continue
+        if not paired:
+            errors.append(Issue(rel, 1, "L014", "ERROR",
+                                "`%s` 无配对的 `#define`" % guard))
+            continue
+        found.append((rel, guard))
+
+    # 第二轮：唯一性（与路径判定相互独立）
+    owners: Dict[str, str] = {}
+    for rel, guard in found:
+        if guard in owners:
+            errors.append(Issue(rel, 1, "L014", "ERROR",
+                                "守卫 `%s` 与 %s 重名（同名守卫会静默吞掉其一首："
+                                "后者的 #ifndef 恒假）" % (guard, owners[guard])))
+            continue
+        owners[guard] = rel
+
+    # 第三轮：路径派生
+    for rel, guard in found:
+        want = guard_for(rel)
+        if guard != want:
+            errors.append(Issue(rel, 1, "L014", "ERROR",
+                                "守卫 `%s` 与路径不符，应为 `%s`（守卫名须由完整路径派生）"
+                                % (guard, want)))
+    return errors, warns
+
+
+# ── ③ 目录扇出 ────────────────────────────────────────────────────────────
+
+def fanout_thresholds(tree: str) -> Tuple[int, int]:
+    """按**树**选（软阈, 硬阈）。计数与豁免自检共用这一处口径。
+
+    入参是树的**首段**（include/src/tests/tools），不是目录路径：目录路径在
+    顶层树下没有尾斜杠（"tools" 而非 "tools/"），按前缀匹配会全部落空——
+    那正是"tools/ 扇出根本没被计数"这类静默失效的来源。
+    """
+    if tree == "include":
+        return FANOUT_INC_SOFT, FANOUT_INC_HARD
+    if tree in ("tests", "tools"):
+        return FANOUT_TOOL_SOFT, FANOUT_TOOL_HARD
+    return FANOUT_SRC_SOFT, FANOUT_SRC_HARD
+
+
+def countable_exts(tree: str) -> Tuple[str, ...]:
+    """该树里计入扇出的同类文件后缀。"""
+    if tree == "include":
+        return (".h", ".hpp")
+    if tree == "tools":
+        return (".py",)
+    return CPP_EXTS
+
+
+def tree_of(rel: str) -> str:
+    """目录相对路径所属的树（首段）。"""
+    return rel.replace("\\", "/").split("/")[0]
+
+
+def check_fanout(root: str, exempt: Optional[Dict[str, str]] = None) -> Tuple[List[Issue], List[Issue]]:
+    """目录扇出（软阈告警 / 硬阈判红 / 余量 ≤2 悬崖告警）。
+
+    豁免只在这里**做减法**，不做"谁有资格豁免"的判断：资格由
+    check_fanout_exempt 逐条核对，核对不过的那条照样计入。
+    减法与核对分开，是为了让"少算一个文件"必须先在台账里留下可核对的理由。
+    """
+    if exempt is None:
+        exempt = FANOUT_EXEMPT
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    for base in ("include", "src", "tests", "tools"):
+        base_dir = os.path.join(root, base)
+        if not os.path.isdir(base_dir):
+            continue
+        for dirpath, dirs, files in os.walk(base_dir):
+            dirs.sort()
+            rel = rel_of(root, dirpath)
+            if rel == ".":
+                continue
+            tree = tree_of(rel)
+            exts = countable_exts(tree)
+            names = sorted(f for f in files if f.endswith(exts))
+            if not names:
+                continue
+            soft, hard = fanout_thresholds(tree)
+            exempted = sorted(f for f in names if "%s/%s" % (rel, f) in exempt)
+            count = len(names) - len(exempted)
+            label = rel
+            if exempted:
+                label = "%s（已登记豁免 %d 件：%s）" % (rel, len(exempted), "、".join(exempted))
+            if count > hard:
+                errors.append(Issue(rel, 1, "FANOUT", "ERROR",
+                                    "%s: 同类文件 %d > 硬阈 %d，必须建聚合子目录"
+                                    % (label, count, hard)))
+            elif count > soft:
+                warns.append(Issue(rel, 1, "FANOUT", "WARN",
+                                   "%s: 同类文件 %d > 软阈 %d（登记台账）" % (label, count, soft)))
+            left = hard - count
+            if left <= FANOUT_HEADROOM:
+                if left <= 0:
+                    warns.append(Issue(rel, 1, "FANOUT", "WARN",
+                                       "%s: 已达硬阈 %d——再加 1 个同类文件即判红。"
+                                       "请先建聚合子目录，别等它翻红" % (rel, hard)))
+                else:
+                    warns.append(Issue(rel, 1, "FANOUT", "WARN",
+                                       "%s: 距硬阈 %d 仅剩 %d 个名额——再加 %d 个同类文件"
+                                       "即判红。请先建聚合子目录，别等它翻红"
+                                       % (rel, hard, left, left)))
+    return errors, warns
+
+
+def gate_scripts(root: str) -> Optional[Set[str]]:
+    """从 tools/verify.py 的 GATES 数据表取全部门禁脚本的文件名。
+
+    为什么读它：豁免的**反向**判据必须是机械的——"门禁本体不得被豁免"。
+    若这条靠自觉，登记一行 tools/lint.py 就能把一道门禁从扇出里抹掉且不留痕迹。
+    取不到（文件不在 / 读失败 / 表被改写）时返回 None，调用方**只告警、不豁免**：
+    判据失效时的默认方向必须是保守的一侧，否则"解析失败"会退化成"全部豁免"。
+    """
+    path = os.path.join(root, "tools", "verify.py")
+    try:
+        text = read_text(path)
+    except OSError:
+        return None
+    names = set(os.path.basename(p.replace("\\", "/")) for p in RE_GATE_SCRIPT.findall(text))
+    return names or None
+
+
+def check_fanout_exempt(root: str, exempt: Optional[Dict[str, str]] = None
+                        ) -> Tuple[List[Issue], List[Issue]]:
+    """扇出豁免台账的**四条硬核对**，外加每次运行复现一行登记。
+
+    豁免最常见的死法不是"登记得不合理"，而是"当初有理由、后来理由没了、
+    条目还留着"——那等于把硬阈悄悄挪成 13、14、15，而门禁看起来一直绿。故每条
+    每次都核对，核对不过即判红：
+      ① 理由非空     —— 空理由的豁免是额度，不是登记；
+      ② 文件真实存在 —— 改名/删除后条目必须跟着删；
+      ③ 不是门禁本体 —— 门禁必须计入扇出（机械取自 tools/verify.py 的 GATES 表）；
+      ④ 仍然必要     —— 所在目录扣除豁免后若已回到软阈以内，条目判红要求删除。
+    """
+    if exempt is None:
+        exempt = FANOUT_EXEMPT
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    if not exempt:
+        return errors, warns
+    gates = gate_scripts(root)
+    if gates is None:
+        warns.append(Issue("tools/verify.py", 1, "FANOUT_EXEMPT", "WARN",
+                           "读不到 tools/verify.py 的 GATES 表：本次跳过"
+                           "「豁免不得指向门禁本体」核对（判据失效一律按未豁免处理，"
+                           "宁可误红不误赦）"))
+    for rel_f in sorted(exempt):
+        reason = exempt[rel_f]
+        if not reason.strip():
+            errors.append(Issue("tools/plancheck.py", 1, "FANOUT_EXEMPT", "ERROR",
+                                "豁免 %s: 理由为空（豁免是登记，不是额度）" % rel_f))
+        parent = os.path.dirname(rel_f)
+        if not parent:
+            errors.append(Issue("tools/plancheck.py", 1, "FANOUT_EXEMPT", "ERROR",
+                                "豁免 %s: 键必须是目录相对路径（如 tools/verify.py）" % rel_f))
+            continue
+        full = os.path.join(root, rel_f.replace("/", os.sep))
+        if not os.path.isfile(full):
+            errors.append(Issue("tools/plancheck.py", 1, "FANOUT_EXEMPT", "ERROR",
+                                "豁免 %s: 指向不存在的文件（豁免已失效，请删除该条）" % rel_f))
+            continue
+        if gates is not None and os.path.basename(rel_f) in gates:
+            errors.append(Issue("tools/plancheck.py", 1, "FANOUT_EXEMPT", "ERROR",
+                                "豁免 %s: 指向门禁本体（tools/verify.py 的 GATES 表里有它）"
+                                "——门禁必须计入扇出" % rel_f))
+        warns.append(Issue(rel_f, 1, "FANOUT_EXEMPT", "WARN",
+                           "已登记豁免，不计入扇出 —— %s" % reason))
+        soft, _hard = fanout_thresholds(tree_of(parent))
+        try:
+            names = [f for f in os.listdir(os.path.join(root, parent.replace("/", os.sep)))
+                     if f.endswith(countable_exts(tree_of(parent)))]
+        except OSError:
+            continue
+        left = len([f for f in names if "%s/%s" % (parent, f) in exempt])
+        if len(names) - left <= soft:
+            errors.append(Issue("tools/plancheck.py", 1, "FANOUT_EXEMPT", "ERROR",
+                                "豁免 %s: 已无必要（%s 扣除豁免后 %d 件，已回到软阈 %d "
+                                "以内）——请删除该条，否则它会变成永不回收的额度"
+                                % (rel_f, parent, len(names) - left, soft)))
+    return errors, warns
+
+
+# ── ④ 文档索引一致性（XMath 专属） ────────────────────────────────────────
+
+DOC_INDEX_REL = "txt/XMath/00_总纲与架构设计.md"
+
+
+def norm_title(s: str) -> str:
+    """归一文档标题：去强调标记、去括号内限定语、去一切非字母数字字符。"""
+    s = s.replace("**", "").replace("`", "").replace("*", "")
+    s = re.sub(r"[（(][^）)]*[）)]", "", s)
+    return "".join(ch for ch in s if ch.isalnum())
+
+
+def _is_subseq(short: str, long: str) -> bool:
+    """short 是否是 long 的子序列。"""
+    it = iter(long)
+    return all(ch in it for ch in short)
+
+
+def title_compatible(a: str, b: str) -> bool:
+    """两个文档标题是否"相符"。
+
+    归一后**互为子序列**即算相符：文件名与索引标题常差一个连接词
+    （索引写「L1 数论·多项式·有限域设计」，文件名写「L1数论多项式与有限域设计」），
+    要求逐字相等会把这类差异判成假红；而完全不同的标题互不为子序列，仍然判红。
+    编号的严格相等由另一把尺子（编号集合相等）保证。
+    """
+    na, nb = norm_title(a), norm_title(b)
+    if not na or not nb:
+        return False
+    return _is_subseq(na, nb) or _is_subseq(nb, na)
+
+
+def parse_doc_index(root: str) -> Tuple[Optional[List[Tuple[str, str]]], List[str]]:
+    """解析 00 篇 §7 的索引表。返回 (条目列表, 说明)。条目 = (编号, 标题)。"""
+    path = os.path.join(root, DOC_INDEX_REL.replace("/", os.sep))
+    if not os.path.isfile(path):
+        return None, ["未找到 %s，文档索引一致性判据无扫描面" % DOC_INDEX_REL]
+    text = read_text(path)
+    m = RE_DOC_SECTION.search(text)
+    if not m:
+        return None, ["%s 未找到 §7 文档索引节，文档索引一致性判据无扫描面" % DOC_INDEX_REL]
+    rest = text[m.end():]
+    nxt = RE_NEXT_SECTION.search(rest)
+    section = rest[:nxt.start()] if nxt else rest
+    entries: List[Tuple[str, str]] = []
+    for line in section.split("\n"):
+        s = line.strip()
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        num = cells[0].strip()
+        title = cells[1].strip()
+        if not re.match(r"^\d{2}$", num):
+            continue                      # 表头行（| # | 文档 | ...）与分隔行
+        entries.append((num, title))
+    if not entries:
+        return None, ["%s 的 §7 索引表未解析出任何条目" % DOC_INDEX_REL]
+    return entries, []
+
+
+def check_doc_index(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
+    """文档索引一致性：§7 索引表与 txt/XMath/ 实际 .md 文件逐一对齐。
+
+    对齐口径（两把尺子，缺一不可）：
+      ① **编号集合相等**：索引登记的每个编号都要有文件，实际每个文件都要在
+         索引里登记。多一个/少一个/编号错位 ⇒ 判红。
+      ② **标题相符**：文件的标题部分与索引标题归一后相等（去掉强调标记与
+         括号内限定语——索引标题里带"（进度唯一事实源）"这类限定语，
+         而文件名不带）。
+    """
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    notes: List[str] = []
+    entries, parse_notes = parse_doc_index(root)
+    notes += parse_notes
+    if entries is None:
+        return errors, warns, notes
+
+    doc_dir = os.path.join(root, "txt", "XMath")
+    actual: Dict[str, List[str]] = {}
+    if os.path.isdir(doc_dir):
+        for name in sorted(os.listdir(doc_dir)):
+            if not name.endswith(".md"):
+                continue
+            num = name[:2]
+            actual.setdefault(num, []).append(name)
+
+    index_map = dict(entries)
+    for num, title in entries:
+        if num not in actual:
+            errors.append(Issue(DOC_INDEX_REL, 1, "DOCIDX", "ERROR",
+                                "索引登记了 %s《%s》但 txt/XMath/ 下无对应文件"
+                                % (num, title)))
+            continue
+        want = norm_title(title)
+        hit = [f for f in actual[num] if title_compatible(title, f[3:-3])]
+        if not hit:
+            errors.append(Issue(DOC_INDEX_REL, 1, "DOCIDX", "ERROR",
+                                "索引 %s《%s》与实际文件名不符（实际：%s）"
+                                % (num, title, "、".join(actual[num]))))
+    for num in sorted(actual):
+        if num not in index_map:
+            errors.append(Issue(DOC_INDEX_REL, 1, "DOCIDX", "ERROR",
+                                "txt/XMath/%s 未登记进 §7 索引表（多出来的文件）"
+                                % actual[num][0]))
+    missing = len([n for n in index_map if n not in actual])
+    extra = len([n for n in actual if n not in index_map])
+    notes.append("文档索引：登记 %d 篇、实际 %d 篇（缺 %d、多 %d）"
+                 % (len(index_map), len(actual), missing, extra))
+    return errors, warns, notes
+
+
+# ── ⑤ 公共头 ↔ 实现镜像（函数级，XMath 专属） ─────────────────────────────
+
+RE_DEF = r"\b%s\s*\([^;{]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{"
+
+
+def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
+    """公共头的每个公开函数声明，必须在 src/<模块>/ 有定义（或头里标注"未实现"）。
+
+    XK 的对应判据只到**目录级**且只**告警**（"src/<Mod> 尚无实现目录"），
+    目录存在不等于函数有定义——骨架期目录建好、函数没写，照样全绿。
+    XMath 升级为**函数级 + ERROR**。
+
+    **并行期不许假红**：公共头尚未落地时（include/XMath/ 下无任何 .h），
+    本判据整体返回 SKIPPED 语义（第三个返回值里有说明），不判红。
+    """
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    notes: List[str] = []
+    inc_root = os.path.join(root, "include", "XMath")
+    headers: List[Tuple[str, str]] = []
+    if os.path.isdir(inc_root):
+        for dirpath, dirs, files in os.walk(inc_root):
+            dirs.sort()
+            for name in sorted(files):
+                if not name.endswith((".h", ".hpp")):
+                    continue
+                full = os.path.join(dirpath, name)
+                headers.append((rel_of(root, full), full))
+    if not headers:
+        notes.append("公共头↔实现镜像：include/XMath/ 下暂无 .h，本判据跳过"
+                     "（无扫描面，不是通过）")
+        return errors, warns, notes
+
+    # 模块目录 -> 该模块的实现源文件文本
+    impl_text: Dict[str, List[str]] = {}
+    src_root = os.path.join(root, "src")
+    if os.path.isdir(src_root):
+        for dirpath, dirs, files in os.walk(src_root):
+            dirs.sort()
+            mod = os.path.relpath(dirpath, src_root).replace("\\", "/").split("/")[0]
+            for name in sorted(files):
+                if not name.endswith((".cpp", ".cc", ".cxx")):
+                    continue
+                full = os.path.join(dirpath, name)
+                impl_text.setdefault(mod, []).append(read_text(full))
+
+    checked = 0
+    missing = 0
+    for rel, full in headers:
+        parts = rel.split("/")
+        mod = parts[2] if len(parts) > 3 else ""
+        raw = read_text(full)
+        code, _comments = lint.scan_source(raw)
+        lines = raw.split("\n")
+        decls = [(ln, nm) for ln, nm in lint.iter_fn_declarations(code)
+                 if nm.startswith("Xm")]
+        for lineno, name in decls:
+            checked += 1
+            pat = re.compile(RE_DEF % re.escape(name))
+            if pat.search(code):
+                continue                        # 头内 inline 定义
+            block = lint.find_doc_block_above(lines, lineno) or ""
+            if "未实现" in block or "NOT_IMPLEMENTED" in block:
+                continue                        # 头里显式标注"未实现"
+            found = False
+            for text in impl_text.get(mod, []):
+                icode, _c = lint.scan_source(text)
+                if re.search(RE_DEF % re.escape(name), icode):
+                    found = True
+                    break
+            if not found:
+                missing += 1
+                errors.append(Issue(rel, lineno, "MIRROR", "ERROR",
+                                    "公开函数 `%s` 在 src/%s/ 下无定义"
+                                    "（须有实现，或在头里显式标注「未实现」）"
+                                    % (name, mod if mod else "?")))
+    notes.append("公共头↔实现镜像：检查 %d 个公开声明，缺定义 %d 个" % (checked, missing))
+    return errors, warns, notes
+
+
+# ── ⑥ 跨层例外两处一致（24 篇 §3 ↔ depscan 白名单） ──────────────────────
+
+RE_BACKTICK = re.compile(r"`([^`]*)`")
+
+
+def _norm_ref(s: str) -> str:
+    """归一引用：`Stats/` → Stats；`Special/Gamma` → Special/Gamma。"""
+    s = s.strip()
+    m = RE_BACKTICK.search(s)
+    if m:
+        s = m.group(1).strip()
+    return s.rstrip("/")
+
+
+def parse_cross_layer_doc(root: str) -> Tuple[Optional[List[Tuple[str, str, str]]], List[str]]:
+    """解析 24 篇 §3 的在册例外表，返回 [(kind, 从, 到), ...]。
+
+    **kind 的机械判据**：§3 表的「到」列**带反引号**者 = `allow`
+    （允许的向下跨层依赖，"到"是模块或模块内路径）；**不带反引号**者 = `deny`
+    （登记为"不依赖/不跨层"的禁止对，"到"是括注说明，目标模块只在代码侧登记）。
+    """
+    rel = depscan.CROSS_LAYER_DOC_REL
+    path = os.path.join(root, rel.replace("/", os.sep))
+    if not os.path.isfile(path):
+        return None, ["未找到 %s，跨层例外两处一致性判据无扫描面" % rel]
+    text = read_text(path)
+    m = re.search(r"^##\s*3[.、]\s", text, re.M)
+    if not m:
+        return None, ["%s 未找到 §3 例外表，跨层例外两处一致性判据无扫描面" % rel]
+    rest = text[m.end():]
+    nxt = RE_NEXT_SECTION.search(rest)
+    section = rest[:nxt.start()] if nxt else rest
+    rows: List[Tuple[str, str, str]] = []
+    for line in section.split("\n"):
+        s = line.strip()
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if len(cells) < 5:
+            continue
+        if "已登记" not in cells[4]:
+            continue                      # 只认状态为"已登记"的行
+        frm = _norm_ref(cells[1])
+        to_cell = cells[2]
+        if not frm:
+            continue
+        if "`" in to_cell:
+            kind = "allow"
+            to = _norm_ref(to_cell)
+            if not to:
+                continue
+        else:
+            kind = "deny"
+            to = ""
+        rows.append((kind, frm, to))
+    if not rows:
+        return None, ["%s 的 §3 例外表未解析出任何在册行" % rel]
+    return rows, []
+
+
+def check_cross_layer_allow(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
+    """跨层例外**两处一致**（24 篇 §3 在册表 ↔ tools/depscan.py 白名单）。
+
+    24 篇 §3 明文：例外必须**在 24 篇登记**与**在 depscan.py 白名单**两处一致，
+    "两处不一致 ⇒ plancheck 判红"；§6 验收锚点："两处数量相等，plancheck 校验"。
+
+    判据五条：
+      ① 24 篇登记的每条 allow（向下跨层依赖），白名单里都要有对应条目；
+      ② 白名单里的每条 allow，24 篇都要有登记（不许代码里单方面多一条）；
+      ③ 24 篇登记的每条 deny（登记为"不依赖"的禁止对），白名单里都要有；
+      ④ 白名单里的每条 deny，24 篇都要有登记；
+      ⑤ 数量相等（重复登记也算不一致）。
+    另：白名单条目的理由不得为空（例外是登记，不是额度）。
+    """
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    notes: List[str] = []
+    rel = depscan.CROSS_LAYER_DOC_REL
+    doc_rows, parse_notes = parse_cross_layer_doc(root)
+    notes += parse_notes
+    if doc_rows is None:
+        return errors, warns, notes
+    code_rows = [(e.kind, e.frm, e.to) for e in depscan.CROSS_LAYER_REGISTER]
+    doc_allow = {(frm, to) for kind, frm, to in doc_rows if kind == "allow"}
+    doc_deny = {frm for kind, frm, _to in doc_rows if kind == "deny"}
+    code_allow = {(e.frm, e.to) for e in depscan.CROSS_LAYER_REGISTER if e.kind == "allow"}
+    code_deny = {e.frm for e in depscan.CROSS_LAYER_REGISTER if e.kind == "deny"}
+    for frm, to in sorted(doc_allow - code_allow):
+        errors.append(Issue(rel, 1, "EXC", "ERROR",
+                            "24 篇 §3 登记了例外 `%s` → `%s`，但 tools/depscan.py 的"
+                            "白名单里没有对应条目（两处不一致 ⇒ 判红；请同步白名单）"
+                            % (frm, to)))
+    for frm, to in sorted(code_allow - doc_allow):
+        errors.append(Issue(rel, 1, "EXC", "ERROR",
+                            "tools/depscan.py 白名单里有 `%s` → `%s`，但 24 篇 §3 的"
+                            "在册例外表里没有登记（两处不一致 ⇒ 判红；"
+                            "请先在 24 篇 §3 登记理由）" % (frm, to)))
+    for frm in sorted(doc_deny - code_deny):
+        errors.append(Issue(rel, 1, "EXC", "ERROR",
+                            "24 篇 §3 登记了「`%s` 不依赖某层」的禁止对，"
+                            "但 tools/depscan.py 的白名单里没有对应条目"
+                            "（两处不一致 ⇒ 判红；请同步白名单）" % frm))
+    for frm in sorted(code_deny - doc_deny):
+        errors.append(Issue(rel, 1, "EXC", "ERROR",
+                            "tools/depscan.py 白名单里有「`%s` 不依赖某层」的禁止对，"
+                            "但 24 篇 §3 的在册例外表里没有登记（两处不一致 ⇒ 判红）" % frm))
+    if len(doc_rows) != len(code_rows):
+        errors.append(Issue(rel, 1, "EXC", "ERROR",
+                            "在册例外数量不一致：24 篇 §3 %d 条 vs depscan 白名单 %d 条"
+                            % (len(doc_rows), len(code_rows))))
+    for e in depscan.CROSS_LAYER_REGISTER:
+        if not e.reason.strip():
+            errors.append(Issue("tools/depscan.py", 1, "EXC", "ERROR",
+                                "白名单条目 `%s` → `%s` 理由为空"
+                                "（例外是登记，不是额度）" % (e.frm, e.to)))
+    notes.append("跨层例外两处一致：24 篇 §3 在册 %d 条（allow %d / deny %d）"
+                 " / depscan 白名单 %d 条"
+                 % (len(doc_rows), len(doc_allow), len(doc_deny), len(code_rows)))
+    return errors, warns, notes
+
+
+# ── 自测 ───────────────────────────────────────────────────────────────────
+
+BOX = ("XMath — 工业级数学库内核引擎\n"
+       "文件:   %s\n职责:   做事\n依赖:   无\n导出:   无\n"
+       "不变量: 无\n线程:   单线程\n变更:   2026-10-20  rev1  初版\n")
+
+
+def _write(path: str, content: str) -> None:
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+
+
+def selftest() -> int:
+    """判据自测：正例必须命中、反例必须不命中，且调用**真实的检查函数**。
+
+    为何不复制判定逻辑：判据有两份实现时，改一份不改另一份就是恒绿断言的温床。
+    """
+    failures = 0
+    total = 0
+
+    def expect(cond: bool, msg: str) -> None:
+        nonlocal failures, total
+        total += 1
+        if not cond:
+            failures += 1
+            print("selftest FAILED %s" % msg)
+
+    # ── L014 守卫 ─────────────────────────────────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_guard_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Core", "A.h"),
+               BOX % "A.h" + "#ifndef XMATH_CORE_A_H\n#define XMATH_CORE_A_H\n#endif\n")
+        errors, _w = check_guards(tmp)
+        expect(not any(e.rule == "L014" for e in errors),
+               "L014-N1：守卫名与路径一致时不应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_guard2_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Core", "A.h"),
+               BOX % "A.h" + "#pragma once\n#ifndef XMATH_CORE_A_H\n"
+                            "#define XMATH_CORE_A_H\n#endif\n")
+        errors, _w = check_guards(tmp)
+        expect(any("并存" in e.detail for e in errors),
+               "L014-P1：#pragma once 与 #ifndef 并存应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_guard3_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Core", "A.h"),
+               BOX % "A.h" + "#pragma once\n")
+        errors, _w = check_guards(tmp)
+        expect(any("禁用纯" in e.detail for e in errors),
+               "L014-P2：纯 #pragma once 应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_guard4_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Core", "A.h"),
+               BOX % "A.h" + "#ifndef XMATH_WRONG_H\n#define XMATH_WRONG_H\n#endif\n")
+        errors, _w = check_guards(tmp)
+        expect(any("与路径不符" in e.detail for e in errors),
+               "L014-P3：守卫名与路径不符应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_guard5_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Core", "A.h"),
+               BOX % "A.h" + "#ifndef XMATH_SAME_H\n#define XMATH_SAME_H\n#endif\n")
+        _write(os.path.join(tmp, "include", "XMath", "Core", "B.h"),
+               BOX % "B.h" + "#ifndef XMATH_SAME_H\n#define XMATH_SAME_H\n#endif\n")
+        errors, _w = check_guards(tmp)
+        expect(any("重名" in e.detail for e in errors),
+               "L014-P4：跨头重名应判红（且须独立于路径判定）")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_guard6_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Core", "A.h"),
+               BOX % "A.h" + "#ifndef XMATH_CORE_A_H\n")
+        errors, _w = check_guards(tmp)
+        expect(any("无配对" in e.detail for e in errors),
+               "L014-P5：#ifndef 无配对 #define 应判红")
+
+    # ── 目录扇出 ──────────────────────────────────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_fan_") as tmp:
+        d = os.path.join(tmp, "src", "Core")
+        os.makedirs(d)
+        for i in range(13):
+            _write(os.path.join(d, "F%02d.cpp" % i), "int a;\n")
+        errors, warns = check_fanout(tmp)
+        expect(any(e.rule == "FANOUT" and e.level == "ERROR" for e in errors),
+               "FANOUT-P1：13 件超过硬阈 12 应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_fan2_") as tmp:
+        d = os.path.join(tmp, "src", "Core")
+        os.makedirs(d)
+        for i in range(9):
+            _write(os.path.join(d, "F%02d.cpp" % i), "int a;\n")
+        errors, warns = check_fanout(tmp)
+        expect(not any(e.rule == "FANOUT" and e.level == "ERROR" for e in errors),
+               "FANOUT-N1：9 件只超软阈不应判红")
+        expect(any(e.rule == "FANOUT" and e.level == "WARN" for e in warns),
+               "FANOUT-P2：9 件应产生软阈告警")
+
+    # ── 文档索引一致性 ────────────────────────────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_doc_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n## 7. 文档索引\n\n"
+               "| # | 文档 | 职责 | 类型 |\n|---|---|---|---|\n"
+               "| 00 | 总纲与架构设计 | 全局 | 全局 |\n"
+               "| 01 | 工程与代码规范 | 工程 | 工程 |\n\n## 8. 其他\n")
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n## 7. 文档索引\n\n"
+               "| # | 文档 | 职责 | 类型 |\n|---|---|---|---|\n"
+               "| 00 | 总纲与架构设计 | 全局 | 全局 |\n"
+               "| 01 | 工程与代码规范 | 工程 | 工程 |\n\n## 8. 其他\n")
+        _write(os.path.join(d, "01_工程与代码规范.md"), "# 01\n")
+        errors, _w, _n = check_doc_index(tmp)
+        expect(not any(e.rule == "DOCIDX" for e in errors),
+               "DOCIDX-N1：索引与实际文件一致时不应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_doc2_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n## 7. 文档索引\n\n"
+               "| # | 文档 | 职责 | 类型 |\n|---|---|---|---|\n"
+               "| 00 | 总纲与架构设计 | 全局 | 全局 |\n"
+               "| 01 | 工程与代码规范 | 工程 | 工程 |\n\n## 8. 其他\n")
+        _write(os.path.join(d, "01_工程与代码规范.md"), "# 01\n")
+        _write(os.path.join(d, "02_多出来的.md"), "# 02\n")
+        errors, _w, _n = check_doc_index(tmp)
+        expect(any(e.rule == "DOCIDX" for e in errors),
+               "DOCIDX-P1：多出来的文件应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_doc3_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n## 7. 文档索引\n\n"
+               "| # | 文档 | 职责 | 类型 |\n|---|---|---|---|\n"
+               "| 00 | 总纲与架构设计 | 全局 | 全局 |\n"
+               "| 01 | 工程与代码规范 | 工程 | 工程 |\n"
+               "| 02 | 全景交付规划 | 计划 | 计划 |\n\n## 8. 其他\n")
+        _write(os.path.join(d, "01_工程与代码规范.md"), "# 01\n")
+        errors, _w, _n = check_doc_index(tmp)
+        expect(any("无对应文件" in e.detail for e in errors),
+               "DOCIDX-P2：索引登记但文件缺失应判红")
+
+    # ── 公共头 ↔ 实现镜像（函数级） ───────────────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        src = os.path.join(tmp, "src", "Core")
+        os.makedirs(src)
+        _write(os.path.join(inc, "A.h"), BOX % "A.h" +
+               "int32_t XmCore_One(int32_t x);\nint32_t XmCore_Two(int32_t x);\n")
+        _write(os.path.join(src, "A.cpp"),
+               "int32_t XmCore_One(int32_t x) { return x; }\n")
+        errors, _w, _n = check_mirror(tmp)
+        expect(any(e.rule == "MIRROR" and "XmCore_Two" in e.detail for e in errors),
+               "MIRROR-P1：公开声明无定义应判红（函数级）")
+        expect(not any(e.rule == "MIRROR" and "XmCore_One" in e.detail for e in errors),
+               "MIRROR-N1：有定义的公开声明不应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror2_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        _write(os.path.join(inc, "A.h"), BOX % "A.h" +
+               "/**\n * @brief 还没写。\n * @note 尚未实现。\n */\n"
+               "int32_t XmCore_Three(int32_t x);\n")
+        errors, _w, _n = check_mirror(tmp)
+        expect(not any(e.rule == "MIRROR" for e in errors),
+               "MIRROR-N2：头里标注「未实现」不应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror3_") as tmp:
+        errors, _w, notes = check_mirror(tmp)
+        expect(not any(e.rule == "MIRROR" for e in errors),
+               "MIRROR-N3：公共头尚未落地时不应判红（并行期）")
+        expect(any("跳过" in n for n in notes),
+               "MIRROR-N3b：公共头尚未落地时应明确输出跳过说明")
+
+    # ── 扇出豁免四条硬核对 ────────────────────────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_exempt_") as tmp:
+        d = os.path.join(tmp, "tools")
+        os.makedirs(d)
+        _write(os.path.join(d, "verify.py"), 'script="lint.py"\n')
+        _write(os.path.join(d, "lint.py"), "x = 1\n")
+        # ① 理由为空 ⇒ 红
+        errors, warns = check_fanout_exempt(tmp, {"tools/lint.py": "   "})
+        expect(any("理由为空" in e.detail for e in errors),
+               "FANOUT_EXEMPT-P1：空理由应判红")
+        # ③ 豁免指向门禁本体 ⇒ 红（GATES 表机械取自 verify.py）
+        errors, warns = check_fanout_exempt(tmp, {"tools/lint.py": "随便一个理由"})
+        expect(any("指向门禁本体" in e.detail for e in errors),
+               "FANOUT_EXEMPT-P2：豁免指向门禁本体应判红")
+        # ② 文件不存在 ⇒ 红
+        errors, warns = check_fanout_exempt(tmp, {"tools/nope.py": "理由"})
+        expect(any("指向不存在的文件" in e.detail for e in errors),
+               "FANOUT_EXEMPT-P3：悬空豁免应判红")
+        # ④ 扣除豁免后仍在软阈以内 ⇒ 红（豁免已无必要）
+        errors, warns = check_fanout_exempt(tmp, {"tools/verify.py": "理由"})
+        expect(any("已无必要" in e.detail for e in errors),
+               "FANOUT_EXEMPT-P4：豁免已无必要应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_exempt2_") as tmp:
+        d = os.path.join(tmp, "tools")
+        os.makedirs(d)
+        _write(os.path.join(d, "verify.py"), 'script="other.py"\n')
+        for i in range(10):
+            _write(os.path.join(d, "g%02d.py" % i), "x = 1\n")
+        # 合法豁免：扣除后仍超软阈 ⇒ 不判红，且每次运行以 WARN 复现
+        errors, warns = check_fanout_exempt(tmp, {"tools/verify.py": "编排入口，不是门禁本体"})
+        expect(not any(e.level == "ERROR" for e in errors),
+               "FANOUT_EXEMPT-N1：合法豁免不应判红")
+        expect(any(w.rule == "FANOUT_EXEMPT" for w in warns),
+               "FANOUT_EXEMPT-N2：合法豁免每次运行仍应以 WARN 复现")
+
+    # ── 跨层例外两处一致（24 篇 §3 ↔ depscan 白名单） ──────────────────────
+    def _exc_doc(register) -> str:
+        """按在册表生成一份"与代码一致"的 24 篇 §3 表（仅供自测用）。"""
+        allow = [e for e in register if e.kind == "allow"]
+        deny = [e for e in register if e.kind == "deny"]
+        lines = ["| 例外%d | `%s/` | `%s` | 理由 | 已登记 |" % (i, e.frm, e.to)
+                 for i, e in enumerate(allow, 1)]
+        lines += ["| 例外D%d | `%s/` | （不依赖某层） | 理由 | 已登记 |" % (i, e.frm)
+                  for i, e in enumerate(deny, 1)]
+        return ("# 24\n\n## 3. 允许的\"向下但跨层\"例外\n\n"
+                "| 例外 | 从 | 到 | 理由 | 状态 |\n|---|---|---|---|---|\n"
+                + "\n".join(lines) + "\n\n## 4. 禁止的依赖\n")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_exc_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "24_内核边界评审与模块归属.md"),
+               _exc_doc(depscan.CROSS_LAYER_REGISTER))
+        errors, _w, _n = check_cross_layer_allow(tmp)
+        expect(not any(e.rule == "EXC" for e in errors),
+               "EXC-N1：两处一致时不应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_exc2_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        doc = _exc_doc(depscan.CROSS_LAYER_REGISTER)
+        doc = doc.replace("\n## 4. 禁止的依赖\n",
+                          "\n| 例外X | `Fake/` | `Core` | 理由 | 已登记 |\n"
+                          "\n## 4. 禁止的依赖\n")
+        _write(os.path.join(d, "24_内核边界评审与模块归属.md"), doc)
+        errors, _w, _n = check_cross_layer_allow(tmp)
+        expect(any("白名单里没有对应条目" in e.detail for e in errors),
+               "EXC-P1：24 篇多登记一条而白名单没有 ⇒ 判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_exc3_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "24_内核边界评审与模块归属.md"),
+               _exc_doc(depscan.CROSS_LAYER_REGISTER))
+        saved = depscan.CROSS_LAYER_REGISTER
+        try:
+            depscan.CROSS_LAYER_REGISTER = saved + (
+                depscan.CrossLayerEntry("allow", "Fake", "Core", "理由"),)
+            errors, _w, _n = check_cross_layer_allow(tmp)
+            expect(any("白名单里有" in e.detail for e in errors),
+                   "EXC-P2：白名单多出一条未在 24 篇登记 ⇒ 判红")
+        finally:
+            depscan.CROSS_LAYER_REGISTER = saved
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_exc4_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        doc = _exc_doc(depscan.CROSS_LAYER_REGISTER)
+        doc = doc.replace("| 例外D1 | `Linalg/` | （不依赖某层） | 理由 | 已登记 |", "")
+        _write(os.path.join(d, "24_内核边界评审与模块归属.md"), doc)
+        errors, _w, _n = check_cross_layer_allow(tmp)
+        expect(any("不依赖某层" in e.detail for e in errors),
+               "EXC-P3：24 篇少登记一条 deny ⇒ 判红")
+
+    if failures:
+        print("selftest FAILED: %d/%d 例失败" % (failures, total))
+        return 1
+    print("selftest OK: %d 例全部符合预期（正例必须命中 / 反例必须不命中）" % total)
+    return 0
+
+
+# ── 入口 ───────────────────────────────────────────────────────────────────
+
+def _fix_stdio() -> None:
+    """把 stdout/stderr 钉成 UTF-8（管道场景），控制台保留本机编码。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="XMath 结构门禁（盒式头 / 守卫名 / 扇出 / 文档索引 / 镜像）")
+    ap.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
+    ap.add_argument("--selftest", action="store_true",
+                    help="只跑判据自测（正反例），不扫描源码树")
+    args = ap.parse_args(list(argv) if argv is not None else None)
+
+    if args.selftest:
+        return selftest()
+
+    root = os.path.abspath(args.root)
+    if not os.path.isdir(root):
+        print("ERROR: 仓库根不存在: %s" % root)
+        return 3
+
+    has_surface = any(os.path.isdir(os.path.join(root, d))
+                      for d in ("include", "src", "tests", "tools", "txt"))
+    if not has_surface:
+        print("plancheck SKIPPED: 扫描面为空（include/src/tests/tools/txt 均不存在）")
+        print("              未跑不等于通过：本门禁当前什么都没检查")
+        return 2
+
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    notes: List[str] = []
+
+    box_err, box_warn = check_box_headers(root)
+    errors += box_err
+    warns += box_warn
+    guard_err, guard_warn = check_guards(root)
+    errors += guard_err
+    warns += guard_warn
+    fan_err, fan_warn = check_fanout(root)
+    errors += fan_err
+    warns += fan_warn
+    ex_err, ex_warn = check_fanout_exempt(root)
+    errors += ex_err
+    warns += ex_warn
+    doc_err, doc_warn, doc_notes = check_doc_index(root)
+    errors += doc_err
+    warns += doc_warn
+    notes += doc_notes
+    mir_err, mir_warn, mir_notes = check_mirror(root)
+    errors += mir_err
+    warns += mir_warn
+    notes += mir_notes
+    exc_err, exc_warn, exc_notes = check_cross_layer_allow(root)
+    errors += exc_err
+    warns += exc_warn
+    notes += exc_notes
+
+    for e in errors:
+        print("ERROR %s:%d %s: %s" % (e.rel, e.line, e.rule, e.detail))
+    for w in warns:
+        print("WARN  %s:%d %s: %s" % (w.rel, w.line, w.rule, w.detail))
+    for n in notes:
+        print("plancheck: %s" % n)
+    print("plancheck: ERROR %d 条、WARN %d 条" % (len(errors), len(warns)))
+    if errors:
+        print("plancheck FAILED: %d 条 ERROR 级违例" % len(errors))
+        return 1
+    print("plancheck OK: ERROR 0 条")
+    return 0
+
+
+if __name__ == "__main__":
+    _fix_stdio()
+    sys.exit(main())

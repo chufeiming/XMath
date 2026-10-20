@@ -1,0 +1,43 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Main.cpp
+ *  模块:   tests（T1 断言层） / runner 入口
+ *  职责:   套件中心登记表 + xmt::RunAll 执行
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **单一 main**：多 .cpp 各带 main 会在链接期冲突；套件以中心登记表注册
+ *      （表驱动），新增套件只改一处。
+ *
+ *      **支持子串过滤与列表**：
+ *          xmath_tests                全量
+ *          xmath_tests --filter Pre   子串过滤
+ *          xmath_tests --list         列表
+ *      过滤命中 0 个套件时 Runner 返回 2（空跑判红，见 Framework/Runner.h）。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Runner.h + 各套件 Run 入口
+ *  导出:   main
+ *  不变量: 任一套件失败 ⇒ 退出码非 0；无套件被执行 ⇒ 退出码 2
+ *  线程:   单线程（单元层）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L0-T1：L0 Core 契约底座）
+ *============================================================================*/
+
+#include "Framework/Runner.h"
+
+int XmTest_Headers_Run(void);
+int XmTest_NegPath_Run(void);
+int XmTest_Precision_Run(void);
+
+int main(int argc, char** argv)
+{
+    static const xmt::Suite kSuites[] = {
+        {"Headers",   XmTest_Headers_Run},
+        {"NegPath",   XmTest_NegPath_Run},
+        {"Precision", XmTest_Precision_Run},
+    };
+    return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
+                       argv);
+}

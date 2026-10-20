@@ -1,0 +1,568 @@
+#!/usr/bin/env python3
+r"""
+XMath — 工业级数学库内核引擎
+文件:   tools/verify.py
+模块:   门禁编排器（唯一真值源）
+职责:   以 GATES 表为唯一真值源，编排执行全部门禁 + 判据自测聚合
+版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+说明:
+   **唯一真值源 = 本文件的 GATES 表**。CMake 在配置期执行 `verify.py --list`
+   解析出门禁名并逐件 add_test；CI 只调用 `verify.py` 一次。
+     ⚠ `--list` 的输出格式 `[i/n] name required cmd` 是**被 CMake 正则依赖的契约**，
+       改动即破；`required` 只能是 `true` / `false`。
+     ⚠ `--list` **只输出当前实际存在的门禁**：CMake 会逐条注册 ctest，指向不存在
+       的脚本会失败。"后续批次"的预留只体现在 GATES 表的 note 与 README 里。
+   **每件门禁只调一次**：判定权落在那一次的退出码上，禁 `A || B` 回退——
+   回退会把"两件里有一件绿"读成"通过"，那是把判定权从门禁手里拿走。
+   **前置检查 = 漂移本身的门禁**：若 GATES 表中任一件的脚本路径重新出现在
+   .github/workflows/*.yml 里 ⇒ 直接判红（有人把命令列表抄回了 CI）。
+   **判据自测聚合**：逐件跑 `<门禁命令行> --selftest`；用 `--help` **机械探测**
+   `--selftest` 是否暴露（不靠源码文本匹配）；探测失败按**保守的一侧**记为失败，
+   不按"没跑"赦免。
+   **SKIPPED 必须打出来**：零与没跑必须可分（本仓铁律：跑不了 ≠ 通过）。
+依赖:   Python 3.8+（仅标准库 argparse/locale/os/subprocess/sys/time）
+导出:   CLI：verify.py [--root <目录>] [--list] [--only NAME ...] [--selftest]
+不变量: 1) `--list` 只列存在的门禁且格式为 `[i/n] name required cmd`；
+        2) 每件门禁只执行一次；3) rc != 0 且 required ⇒ 整体红（含 rc=2 的跳过）；
+        4) 脚本不存在的**后续批次**门禁一律跳过并明确报 SKIPPED。
+线程:   单线程（离线工具）
+变更:
+   2026-10-20  rev1  初版（门禁体系第一批骨架）：4 件已落地 + 7 件后续批次预留。
+==============================================================================*/
+"""
+
+import argparse
+import locale
+import os
+import subprocess
+import sys
+import time
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+TOOLS_DIR = "tools"
+# CI 工作流目录：GATES 表的脚本路径不得出现在其中（漂移本身的门禁）。
+WORKFLOW_DIR = ".github/workflows"
+WORKFLOW_EXTS = (".yml", ".yaml")
+
+# 平台键（overrides 的索引）。当前无平台差异项，机制先立住。
+PLATFORMS = ("windows", "posix")
+
+
+class Gate(NamedTuple):
+    """门禁清单的一条条目（唯一真值源）。
+
+    args 里只放该门禁自己的参数；脚本路径与解释器由 build_argv 统一拼接，
+    这样表里不会出现"python3"这种只在某个 runner 上成立的名字。
+    """
+
+    name: str                       # 门禁名（--only 用它选择）
+    script: str                     # tools/ 下的脚本路径（相对 tools/）
+    args: Tuple[str, ...]           # 基线参数
+    required: bool                  # 非 0 是否判整体红
+    note: str                       # 这件门禁在管什么（why）
+    overrides: Dict[str, Tuple[str, ...]]   # 按平台追加的参数（覆盖同名参数）
+
+
+# ── 门禁清单（唯一真值源）──────────────────────────────────────────────────
+# 执行顺序：**结构类 → 契约类 → 运行期类**。
+#   结构类：能在"文件还没写完"时就判出问题（扇出、守卫名、文档索引）；
+#   契约类：契约文本与契约代码的一致性（命名、盒式头、注释里的符号）；
+#   运行期类：要真跑才有结论（数值 oracle、消毒器、性能基线）——本批尚未落地。
+# note 标"后续批次"的条目是**预留位**：脚本不存在时一律跳过并报 SKIPPED，
+# 且不进 --list（CMake 会按 --list 逐条注册 ctest，指向不存在的脚本会失败）。
+GATES: Tuple[Gate, ...] = (
+    Gate(
+        name="plancheck",
+        script="plancheck.py",
+        args=("--root", "."),
+        required=True,
+        note="G4 结构检查：L007 盒式头七字段与识别串、L014 守卫名三轮判定"
+             "（形态→唯一性→路径派生）、目录扇出阈值（src 软 8/硬 12、"
+             "include 软 12/硬 20、tests+tools 软 8/硬 12）、"
+             "**文档索引一致性**（00 篇 §7 索引表与 txt/XMath/ 实际文件逐一对齐）、"
+             "**公共头↔实现镜像**（函数级：每个公开声明须有定义或标注未实现）",
+        overrides={},
+    ),
+    Gate(
+        name="depscan",
+        script="depscan.py",
+        args=("--root", "."),
+        required=True,
+        note="G3 依赖方向：模块名 = 目录名，层号表按 00 篇 §3.1 的 12 层 + 2 横切层，"
+             "依赖只向下、同层自由；**私有头纳入同一套裁定**（XK 那个洞不复制）；"
+             "未登记的模块目录判红；伞头 XMath.h 只许被实现文件包含",
+        overrides={},
+    ),
+    Gate(
+        name="lint",
+        script="lint.py",
+        args=("--root", "."),
+        required=True,
+        note="G3 静态规范：L002 公共头自由函数命名、L003 行宽≤120+禁 Tab、"
+             "L004 禁裸 new/delete、L005 禁异常与 RTTI、L006 Doxygen 覆盖、"
+             "L007 盒式头七字段、L008 空断言、L010 块注释中途闭合、"
+             "L011 注释里的 XM_* 标识符必须真实存在、L012 禁文件作用域可变变量、"
+             "L013 版本化结构局部裸声明未初始化；豁免台账 tools/lint-bless.txt",
+        overrides={},
+    ),
+    Gate(
+        name="gbkscan",
+        script="gbkscan.py",
+        args=("--root", "."),
+        required=True,
+        note="门禁工具自身的编码可打印性：print 字面量含 GBK 不可编码字符即红"
+             "（ctest 以管道跑门禁，区域编码下一个坏字符就把整个门禁崩掉，"
+             "报告为空）；规避手段：用 \\u 转义或把 stdout 钉成 UTF-8",
+        overrides={},
+    ),
+    # ── 后续批次预留（脚本未落地时跳过并报 SKIPPED，不进 --list）────────────
+    Gate(
+        name="abi",
+        script="gates/abi.py",
+        args=("--root", "."),
+        required=True,
+        note="后续批次：G5 ABI 快照冻结（公共头契约与快照逐条比对）",
+        overrides={},
+    ),
+    Gate(
+        name="ghostapi",
+        script="gates/ghostapi.py",
+        args=("--root", "."),
+        required=True,
+        note="后续批次：幽灵 API（公共头声明了却无定义的核心层函数，调用即链接失败）",
+        overrides={},
+    ),
+    Gate(
+        name="deadopts",
+        script="gates/deadopts.py",
+        args=("--root", "."),
+        required=True,
+        note="后续批次：死选项（调用方设了却从未被消费的公共头结构体字段）",
+        overrides={},
+    ),
+    Gate(
+        name="numcheck",
+        script="gates/numcheck.py",
+        args=("--root", "."),
+        required=True,
+        note="后续批次：G7 数值正确性（oracle 交叉校验 + ULP 误差上界 + 收敛阶检验）",
+        overrides={},
+    ),
+    Gate(
+        name="bitwise",
+        script="gates/bitwise.py",
+        args=("--root", "."),
+        required=True,
+        note="后续批次：G8 一致性（跨编译器/跨优化级别的位级可复现比对）",
+        overrides={},
+    ),
+    Gate(
+        name="asan",
+        script="gates/asan_gate.py",
+        args=("--root", "."),
+        required=True,
+        note="后续批次：G2 消毒器（ASan/UBSan/TSan 三构型全绿 + 旗串落地自证）",
+        overrides={},
+    ),
+    Gate(
+        name="bench",
+        script="gates/benchgate.py",
+        args=("--root", "."),
+        required=True,
+        note="后续批次：G6 性能（Release 黄金基准集，回归 >15% 即失败）",
+        overrides={},
+    ),
+)
+
+# 预留批次的门禁脚本一律落在 tools/gates/ 子目录：XK 的 tools/ 扇出已顶到硬阈 12，
+# 新增门禁必须另起子目录；XMath 从一开始就这么排，避免重蹈。
+RESERVED_MARK = "后续批次"
+
+
+def is_reserved(gate: Gate) -> bool:
+    """该条目是否"后续批次"的预留位。"""
+    return RESERVED_MARK in gate.note
+
+
+def platform_key() -> str:
+    """当前平台键（overrides 的索引）。"""
+    return "windows" if sys.platform.startswith("win") else "posix"
+
+
+def script_path(root: str, gate: Gate) -> str:
+    """门禁脚本的仓内相对路径（正斜杠，平台无关）。"""
+    return "%s/%s" % (TOOLS_DIR, gate.script.replace("\\", "/"))
+
+
+def script_exists(root: str, gate: Gate) -> bool:
+    """门禁脚本是否已落地（脚本路径相对 tools/）。"""
+    return os.path.isfile(os.path.join(root, TOOLS_DIR,
+                                       gate.script.replace("/", os.sep)))
+
+
+def build_argv(gate: Gate, root: str) -> List[str]:
+    """把一条清单条目解析成真正要执行的 argv（解释器 + 脚本 + 参数 + 平台覆盖）。"""
+    argv = [sys.executable, script_path(root, gate)]
+    argv.extend(gate.args)
+    argv.extend(gate.overrides.get(platform_key(), ()))
+    return argv
+
+
+def quote(argv: Sequence[str]) -> str:
+    """把 argv 显示成一行命令（Windows 用 list2cmdline，POSIX 用 shlex.join）。"""
+    if os.name == "nt":
+        return subprocess.list2cmdline(list(argv))
+    try:
+        import shlex
+        return shlex.join(list(argv))
+    except AttributeError:                      # Python 3.7 及更早
+        return " ".join(argv)
+
+
+def decode_line(raw: bytes) -> str:
+    """子进程输出的解码阶梯。
+
+    管道下子进程用**区域编码**写 stdout（本机 Windows 为 gbk），两种都可能遇到，
+    故按 utf-8 -> 区域编码 -> gbk 逐个试，最后 replace 兜底：解码失败不该把门禁
+    崩掉，崩掉的是"报告哪件红"这件事本身。
+    """
+    for enc in ("utf-8", locale.getpreferredencoding(False), "gbk"):
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def existing_gates(root: str) -> List[Gate]:
+    """当前实际存在的门禁（脚本在盘上）。"""
+    return [g for g in GATES if script_exists(root, g)]
+
+
+def check_manifest_unique(root: str) -> Tuple[int, List[str]]:
+    """前置检查：CI 工作流里不得再出现清单中任一件的脚本路径（防两份清单复活）。
+
+    这是"漂移"本身的门禁：清单已经收进本文件，若 workflow 里又出现
+    `tools/lint.py` 之类，说明有人把命令列表抄了回去（或新加了一道门禁却只改了
+    CI）——那正是要当场判红的事，而不是等人从 CI 日志里发现。
+    workflow 不存在时跳过（不是每个检出都有它），跳过要说出来而不是静默。
+    """
+    wf_dir = os.path.join(root, WORKFLOW_DIR.replace("/", os.sep))
+    if not os.path.isdir(wf_dir):
+        return 0, ["未找到 %s，跳过清单唯一性检查（不是每个检出都有它）" % WORKFLOW_DIR]
+    hits: List[str] = []
+    names = sorted(os.listdir(wf_dir))
+    for name in names:
+        if not name.endswith(WORKFLOW_EXTS):
+            continue
+        full = os.path.join(wf_dir, name)
+        rel = "%s/%s" % (WORKFLOW_DIR, name)
+        with open(full, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().split("\n")
+        for i, line in enumerate(lines, 1):
+            for gate in GATES:
+                variants = (script_path(root, gate),
+                            script_path(root, gate).replace("/", "\\"))
+                if any(v in line for v in variants):
+                    hits.append("  %s:%d: %s（门禁 %s）" % (rel, i, variants[0], gate.name))
+    if hits:
+        return 1, hits
+    return 0, ["%s 未内嵌门禁命令（清单 %d 件只在本文件一处）"
+               % (WORKFLOW_DIR, len(GATES))]
+
+
+def list_lines(root: str, gates: Sequence[Gate]) -> List[str]:
+    """`--list` 的机器可读行：格式 `[i/n] name required cmd`（CMake 正则依赖）。"""
+    total = len(gates)
+    out: List[str] = []
+    for i, gate in enumerate(gates, 1):
+        out.append("[%d/%d] %s %s %s"
+                   % (i, total, gate.name,
+                      "true" if gate.required else "false",
+                      quote(build_argv(gate, root))))
+    return out
+
+
+def print_list(root: str) -> None:
+    """打印清单全貌：已落地门禁逐件一行（契约格式）+ 预留清单单列。"""
+    gates = existing_gates(root)
+    reserved = [g for g in GATES if not script_exists(root, g)]
+    print("门禁清单（唯一真值源 = %s/%s）：已落地 %d 件（required %d 件），"
+          "后续批次预留 %d 件"
+          % (TOOLS_DIR, os.path.basename(__file__), len(gates),
+             len([g for g in gates if g.required]), len(reserved)))
+    for line in list_lines(root, gates):
+        print(line)
+    if reserved:
+        print("预留（后续批次，脚本未落地：不进 --list、不注册 ctest）：")
+        for gate in reserved:
+            print("RESERVED %s %s" % (gate.name, gate.note))
+    print("解析: python=%s root=%s 平台=%s"
+          % (sys.executable, os.path.abspath(root), platform_key()))
+
+
+def run_gate(gate: Gate, root: str, index: int, total: int,
+             tail: int = 20) -> Tuple[int, float, List[str]]:
+    """跑一件门禁。返回 (退出码, 耗时秒, 尾部输出)。
+
+    退出码原样取回，不做任何替换或回退：判定权在这一行的返回值上。
+    """
+    argv = build_argv(gate, root)
+    print("[%d/%d] %s  %s" % (index, total, gate.name,
+                              "required" if gate.required else "advisory"))
+    print("  cmd: %s" % quote(argv))          # 自证：真正执行的就是这一行
+    t0 = time.time()
+    proc = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out: List[str] = []
+    while True:
+        raw = proc.stdout.readline()
+        if not raw:
+            break
+        out.append(decode_line(raw.rstrip(b"\r\n")))
+    proc.stdout.close()
+    rc = proc.wait()
+    dt = time.time() - t0
+    verdict = {0: "PASS", 1: "FAIL", 2: "SKIPPED", 3: "ERROR"}.get(rc, "FAIL")
+    print("  exit=%d  %s  %s  输出 %d 行，用时 %.1fs"
+          % (rc, verdict, gate.name, len(out), dt))
+    for line in out[-max(tail, 1):]:
+        print("  | %s" % line)
+    return rc, dt, out
+
+
+def probe_selftest(root: str, gate: Gate) -> Tuple[Optional[bool], int]:
+    """机械探测某脚本是否真的暴露 `--selftest`。返回 (是否暴露, --help 的退出码)。
+
+    **为什么用 `--help` 而不是数源码里出现了几次 `--selftest`**：源码文本匹配会被
+    注释、文档字符串和 help 文案里的同名字样骗到（"提到过"不等于"有"）。
+    `--help` 是 argparse 自己吐出来的清单，是定义而非提及。
+
+    **探测失败（--help 非 0）按"保守的一侧"处理**：返回 (None, 非 0)，调用方把
+    它记成判红而不是 SKIPPED——判据失效时的默认方向必须是不给赦免。
+    """
+    argv = [sys.executable, script_path(root, gate), "--help"]
+    try:
+        proc = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as exc:
+        return None, -1
+    chunks: List[str] = []
+    while True:
+        raw = proc.stdout.readline()
+        if not raw:
+            break
+        chunks.append(decode_line(raw.rstrip(b"\r\n")))
+    proc.stdout.close()
+    rc = proc.wait()
+    if rc != 0:
+        return None, rc
+    return any("--selftest" in line for line in chunks), rc
+
+
+def run_selftests(root: str, gates: Sequence[Gate], tail: int = 20) -> Tuple[int, int, int]:
+    """判据自测聚合：逐件跑 `--selftest`。返回 (失败数, 通过数, 跳过数)。
+
+    **参数继承而不是白手起一套**：argv = 门禁自己的命令行再追加 `--selftest`，
+    故自测跑的是**门禁自己在 CI 里跑的那条命令行**加上自测开关。
+
+    **`SKIPPED` 必须打出来，不许静默跳过**：一件门禁没有判据自测，是"这一族判据
+    的错没人被抓住"，与"跑过了且全对"是两件事；混进同一行汇总里会让人把 7/7
+    读成 14/14。
+
+    遍历的是**本次实际要跑的那批**（`--only` 选出的子集），不是恒定的全部。
+    """
+    print("verify: -- 判据自测聚合 -- 逐件跑 GATES 里各脚本暴露的 `--selftest`"
+          "（判据被改坏时这一节才会红；无此开关者明写 SKIPPED）")
+    failed = 0
+    n_pass = 0
+    n_skip = 0
+    total = len(gates)
+    for i, gate in enumerate(gates, 1):
+        head = "[S%d/%d] %s" % (i, total, gate.name)
+        has, probe_rc = probe_selftest(root, gate)
+        if has is None:
+            print("%s  FAIL  探测失败：--help rc=%d，无法确定该脚本是否暴露 "
+                  "--selftest（按保守的一侧判红，不按「没跑」赦免）" % (head, probe_rc))
+            failed += 1
+            continue
+        if not has:
+            print("%s  SKIPPED(无 --selftest)  -- 未跑，不是通过" % head)
+            n_skip += 1
+            continue
+        argv = build_argv(gate, root) + ["--selftest"]
+        print("%s  required" % head)
+        print("  cmd: %s" % quote(argv))        # 自证：跑的就是这一行
+        proc = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out: List[str] = []
+        while True:
+            raw = proc.stdout.readline()
+            if not raw:
+                break
+            out.append(decode_line(raw.rstrip(b"\r\n")))
+        proc.stdout.close()
+        rc = proc.wait()
+        ok = (rc == 0)
+        print("  exit=%d  %s  自测 %s  输出 %d 行"
+              % (rc, "PASS" if ok else "FAIL", gate.name, len(out)))
+        if ok:
+            n_pass += 1
+        else:
+            failed += 1
+        for line in out[-max(tail, 1):]:
+            print("  | %s" % line)
+    return failed, n_pass, n_skip
+
+
+def selftest(root: str) -> int:
+    """verify 自身的自测：清单的可核对性质（不执行任何门禁）。
+
+    断言的是"清单与现实一致"这一类硬事实：名字唯一、已落地门禁的脚本确实存在、
+    平台键合法、至少有一件 required 门禁、**--list 的输出格式仍符合契约**。
+    这几条一旦破了，verify.py 会安静地少跑一件或多跑一件。
+    """
+    errs: List[str] = []
+    seen: Dict[str, bool] = {}
+    for gate in GATES:
+        if gate.name in seen:
+            errs.append("门禁名重复: %s" % gate.name)
+        seen[gate.name] = True
+        for plat in gate.overrides:
+            if plat not in PLATFORMS:
+                errs.append("门禁 %s 的平台键非法: %s（合法 %s）"
+                            % (gate.name, plat, "/".join(PLATFORMS)))
+        if not script_exists(root, gate) and not is_reserved(gate):
+            errs.append("清单指向不存在的脚本: %s（门禁 %s）"
+                        % (script_path(root, gate), gate.name))
+        if is_reserved(gate) and script_exists(root, gate):
+            errs.append("门禁 %s 标注「后续批次」但脚本已存在：应摘掉预留标记" % gate.name)
+    if not any(g.required for g in GATES):
+        errs.append("没有任何 required 门禁：整体退出码将永远为 0")
+    # --list 契约：逐行匹配 `[i/n] name required cmd`
+    import re
+    contract = re.compile(r"^\[(\d+)/(\d+)\]\s+(\S+)\s+(true|false)\s+(.+)$")
+    gates = existing_gates(root)
+    for line in list_lines(root, gates):
+        m = contract.match(line)
+        if not m:
+            errs.append("--list 输出行不符合契约 `[i/n] name required cmd`: %s" % line)
+    # 预留门禁不得出现在 --list 里
+    listed = set(contract.match(l).group(3) for l in list_lines(root, gates)
+                 if contract.match(l))
+    for gate in GATES:
+        if not script_exists(root, gate) and gate.name in listed:
+            errs.append("预留门禁 %s 出现在 --list 里（CMake 会注册不存在的测试）" % gate.name)
+    print("verify selftest: 清单 %d 件（已落地 %d 件，后续批次预留 %d 件），自测 %s"
+          % (len(GATES), len(gates), len(GATES) - len(gates),
+             "FAILED" if errs else "OK"))
+    for e in errs:
+        print("ERROR: %s" % e)
+    return 1 if errs else 0
+
+
+def _fix_stdio() -> None:
+    """把 stdout/stderr 钉成 UTF-8（管道场景），控制台保留本机编码。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="XMath 门禁编排器（GATES 表为唯一真值源）")
+    ap.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
+    ap.add_argument("--list", action="store_true",
+                    help="只打印门禁清单（格式 `[i/n] name required cmd`，被 CMake 依赖）")
+    ap.add_argument("--only", action="append", default=[], metavar="NAME",
+                    help="只跑指定门禁（可重复）；未给则跑全部已落地门禁")
+    ap.add_argument("--selftest", action="store_true",
+                    help="只跑编排器自身的清单自测（不执行门禁）")
+    args = ap.parse_args(list(argv) if argv is not None else None)
+
+    root = os.path.abspath(args.root)
+    if not os.path.isdir(root):
+        print("ERROR: 仓库根不存在: %s" % root)
+        return 3
+
+    if args.selftest:
+        return selftest(root)
+
+    if args.list:
+        print_list(root)
+        return 0
+
+    gates = existing_gates(root)
+    if args.only:
+        wanted = set(args.only)
+        known = set(g.name for g in GATES)
+        unknown = sorted(wanted - known)
+        if unknown:
+            print("ERROR: 未知门禁名: %s（已知: %s）"
+                  % ("、".join(unknown), "、".join(sorted(known))))
+            return 3
+        gates = [g for g in gates if g.name in wanted]
+        if not gates:
+            print("ERROR: --only 指定的门禁全部尚未落地（脚本不存在）: %s"
+                  % "、".join(sorted(wanted)))
+            return 3
+
+    if not gates:
+        print("verify SKIPPED: 没有可执行的门禁（清单内脚本均未落地）")
+        print("           未跑不等于通过：本次什么门禁都没跑")
+        return 2
+
+    print("verify: 根目录 %s" % root)
+    print("verify: 解释器 %s" % sys.executable)
+    print("verify: -- 前置检查：清单唯一性（漂移本身的门禁）--")
+    pre_rc, pre_msgs = check_manifest_unique(root)
+    for m in pre_msgs:
+        print("  %s" % m)
+    if pre_rc != 0:
+        print("verify FAILED: 门禁清单在 CI 工作流里被复制了一份"
+              "（唯一真值源 = %s/%s）" % (TOOLS_DIR, os.path.basename(__file__)))
+        return 1
+
+    print("verify: -- 执行门禁（每件只调一次，判定权在那一次的退出码上）--")
+    n_fail = 0
+    n_skip = 0
+    n_pass = 0
+    total = len(gates)
+    for i, gate in enumerate(gates, 1):
+        rc, _dt, _out = run_gate(gate, root, i, total)
+        if rc == 0:
+            n_pass += 1
+        elif rc == 2:
+            n_skip += 1
+            print("  | 注意：门禁 %s 返回 2 = SKIPPED（跑不了/无扫描面）——"
+                  "**未跑不等于通过**" % gate.name)
+        else:
+            n_fail += 1
+
+    st_fail, st_pass, st_skip = run_selftests(root, gates)
+
+    print("verify: 汇总：门禁 %d 件（通过 %d、红 %d、跳过 %d）；"
+          "判据自测 %d 件（通过 %d、红 %d、跳过 %d）"
+          % (total, n_pass, n_fail, n_skip,
+             st_pass + st_fail + st_skip, st_pass, st_fail, st_skip))
+    if n_fail or st_fail:
+        print("verify FAILED: 门禁红 %d 件、判据自测红 %d 件" % (n_fail, st_fail))
+        return 1
+    if n_skip:
+        print("verify FAILED: %d 件门禁返回 SKIPPED(2)——**未跑不等于通过**，"
+              "required 门禁跳过即整体红" % n_skip)
+        return 1
+    print("verify OK: 全部门禁通过，判据自测全过")
+    return 0
+
+
+if __name__ == "__main__":
+    _fix_stdio()
+    sys.exit(main())

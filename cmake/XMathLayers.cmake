@@ -56,54 +56,67 @@ include(${CMAKE_SOURCE_DIR}/cmake/layers/L0_Core.cmake)
 # ── L0 精确算术 / L1 数论（可选后端 GMP/FLINT）───────────────────────────────
 xmath_add_layer(xmath_arith 0 "精确与任意精度算术")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L0_Arith.cmake)
+xmath_finalize_layer(xmath_arith)
 
 # ── L2 符号代数（占位与对接，不自研内核）────────────────────────────────────
 xmath_add_layer(xmath_symbolic 2 "符号代数对接层")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L2_Symbolic.cmake)
+xmath_finalize_layer(xmath_symbolic)
 
 # ── L3 稠密线性代数 ─────────────────────────────────────────────────────────
 xmath_add_layer(xmath_linalg 3 "稠密线性代数")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L3_Linalg.cmake)
+xmath_finalize_layer(xmath_linalg)
 
 # ── L4 稀疏与图 ─────────────────────────────────────────────────────────────
 xmath_add_layer(xmath_sparse 4 "稀疏与图算法")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L4_Sparse.cmake)
+xmath_finalize_layer(xmath_sparse)
 
 # ── L5 优化 ─────────────────────────────────────────────────────────────────
 xmath_add_layer(xmath_optim 5 "优化算法")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L5_Optim.cmake)
+xmath_finalize_layer(xmath_optim)
 
 # ── L6 数值方法（求积/插值/求根/ODE/数值微分）────────────────────────────────
 xmath_add_layer(xmath_numeric 6 "数值方法")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L6_Numeric.cmake)
+xmath_finalize_layer(xmath_numeric)
 
 # ── L7 特殊函数 ─────────────────────────────────────────────────────────────
 xmath_add_layer(xmath_special 7 "特殊函数")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L7_Special.cmake)
+xmath_finalize_layer(xmath_special)
 
 # ── L8 随机数/统计/分布 ─────────────────────────────────────────────────────
 xmath_add_layer(xmath_stats 8 "随机数与统计")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L8_Stats.cmake)
+xmath_finalize_layer(xmath_stats)
 
 # ── L9 自动微分 ─────────────────────────────────────────────────────────────
 xmath_add_layer(xmath_autodiff 9 "自动微分")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L9_Autodiff.cmake)
+xmath_finalize_layer(xmath_autodiff)
 
 # ── L10 计算几何 ────────────────────────────────────────────────────────────
 xmath_add_layer(xmath_geom 10 "计算几何")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L10_Geometry.cmake)
+xmath_finalize_layer(xmath_geom)
 
 # ── L11 数值平台与互操作 ────────────────────────────────────────────────────
 xmath_add_layer(xmath_platform 11 "数值平台与互操作")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L11_Platform.cmake)
+xmath_finalize_layer(xmath_platform)
 
 # ── 横切：可验证计算层（球算术/区间算术）────────────────────────────────────
 xmath_add_layer(xmath_verify 0 "可验证计算（横切）")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/LVerify.cmake)
+xmath_finalize_layer(xmath_verify)
 
 # ── 横切：GPU 加速层 ────────────────────────────────────────────────────────
 xmath_add_layer(xmath_gpu 0 "GPU 加速（横切）")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/LGPU.cmake)
+xmath_finalize_layer(xmath_gpu)
 
 # ── 层间依赖（只向下；由 tools/depscan.py 独立校验，此处为构建期真实约束）───
 # 依赖只向下：L(n) 可依赖 L(m)，m ≤ n。

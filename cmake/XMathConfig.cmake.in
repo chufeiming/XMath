@@ -1,0 +1,24 @@
+#===============================================================================
+#  XMath — 下游 find_package(XMath CONFIG) 的配置包模板
+#  文件:   cmake/XMathConfig.cmake.in
+#  职责:   被 configure_package_config_file 处理，产出 XMathConfig.cmake
+#  说明:   @PACKAGE_INIT@ 由 CMake 展开，负责 find_dependency 与路径前缀；
+#          本仓**零强制外部依赖**，故无需 find_dependency(任何东西)——
+#          可选后端全部是编译期开关，不是运行期依赖。
+#  变更:   2026-10-20  rev1  初版（可安装化：下游可 find_package 消费）
+#===============================================================================
+@PACKAGE_INIT@
+
+set(XMath_VERSION "@PROJECT_VERSION@")
+set(XMATH_VERSION "@PROJECT_VERSION@")
+set(PACKAGE_VERSION "@PROJECT_VERSION@")
+
+# 导入导出目标（XMath::xmath_core、XMath::xmath_linalg …）
+include("${CMAKE_CURRENT_LIST_DIR}/XMathTargets.cmake")
+
+# 记录本仓的**可选后端**配置，供下游在诊断与文档中如实展示。
+# ⚠ 这些是**构建期**事实，不是运行期能力；运行期能力请用 XmPlatform_Capability 查询。
+set(XMATH_ENABLED_BACKENDS "@XM_BACKEND_LIST@")
+set(XMATH_FP_FAST "@XM_FP_FAST@")
+
+check_required_components(XMath)

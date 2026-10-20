@@ -50,11 +50,24 @@ option(XM_WITH_CUDA    "构建 GPU 后端（CUDA）"            OFF)
 option(XM_WITH_MKL     "链接 Intel MKL（稠密分解）"       OFF)
 
 set(XM_BACKEND_LIST "")
-if(XM_WITH_GMP)    list(APPEND XM_BACKEND_LIST GMP)    endif()
-if(XM_WITH_MPFR)   list(APPEND XM_BACKEND_LIST MPFR)   endif()
-if(XM_WITH_FLINT)  list(APPEND XM_BACKEND_LIST FLINT)  endif()
-if(XM_WITH_LAPACK) list(APPEND XM_BACKEND_LIST LAPACK) endif()
-if(XM_WITH_MKL)    list(APPEND XM_BACKEND_LIST MKL)    endif()
+# ⚠ 每条 if 单独一行：CMake 的命令分隔符是换行或 `;`，
+# 把 `if(...) list(...) endif()` 写在同一行是**解析错误**（R2 实测：
+# "Parse error. Expected a newline, got identifier with text 'list'"）。
+if(XM_WITH_GMP)
+    list(APPEND XM_BACKEND_LIST GMP)
+endif()
+if(XM_WITH_MPFR)
+    list(APPEND XM_BACKEND_LIST MPFR)
+endif()
+if(XM_WITH_FLINT)
+    list(APPEND XM_BACKEND_LIST FLINT)
+endif()
+if(XM_WITH_LAPACK)
+    list(APPEND XM_BACKEND_LIST LAPACK)
+endif()
+if(XM_WITH_MKL)
+    list(APPEND XM_BACKEND_LIST MKL)
+endif()
 message(STATUS "XMath: 可选后端 = ${XM_BACKEND_LIST}")
 
 # ── 编译期能力宏（公共头据此切换实现分支）──────────────────────────────────
