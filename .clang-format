@@ -29,7 +29,7 @@ Cpp11BracedListStyle: true
 DerivePointerAlignment: false
 DisableFormat: false
 FixNamespaceComments: true
-IncludeBlocks: Regroup
+IncludeBlocks: Preserve
 IndentCaseLabels: true
 IndentPPDirectives: AfterHash
 IndentWidth: 4
@@ -38,7 +38,6 @@ KeepEmptyLinesAtTheStartOfBlocks: false
 MaxEmptyLinesToKeep: 1
 NamespaceIndentation: None
 PointerAlignment: Right
-SortIncludes: CaseSensitive
 SortUsingDeclarations: true
 SpaceAfterCStyleCast: false
 SpaceAfterTemplateKeyword: true
@@ -57,9 +56,13 @@ UseTab: Never
 #          （01 篇 §3.1 要求星号严格对齐），故禁止注释重排。
 ReflowComments: false
 #
-# 关键二：格式化器不得重排 include 顺序。XMath 的 include 顺序是**架构契约**
+# 关键二：格式化器**不得重排 include 顺序**。XMath 的 include 顺序是**架构契约**
 #          （本模块头 → XMath 内部头按层升序 → 标准库 → 其余），
 #          自动排序会破坏分层语义并让 depscan 的诊断位置失真。
+#          ⚠ 因此 `IncludeBlocks` 必须是 **Preserve**（不是 Regroup）：
+#          Regroup 会按 IncludeCategories 重新分组，而本仓**故意不定义**
+#          IncludeCategories（LLVM 默认分类会把 XMath 头排到标准库之前），
+#          两者合起来会让"跑一次 clang-format"直接摧毁契约。
 SortIncludes: Never
 #
 # 关键三：中文注释不做宽度折行——在中文与标识符之间插入空格会破坏可读性。
