@@ -207,9 +207,15 @@ GATES: Tuple[Gate, ...] = (
     Gate(
         name="bench",
         script="gates/benchgate.py",
-        args=("--root", "."),
+        args=("--root", ".",
+              "--baseline", "docs/BENCH/current-bench.txt",
+              "--threshold", "0.15"),
         required=True,
-        note="后续批次：G6 性能（Release 黄金基准集，回归 >15% 即失败）",
+        note="后续批次：G6 性能（Release 黄金基准集，回归 >15% 即失败）。"
+             "**CI 只调 verify.py 一次**（不得在 workflow 里直接写本脚本路径，"
+             "那会触发清单唯一性检查判红）。采样文件由 CI 生成 bench-*.txt，"
+             "本门禁的 --input 缺省即扫描当前目录的 bench-*.txt（best-of-N 取 min）。"
+             "退出码 0/1/2/3；**基线缺失 ⇒ 3（不得静默通过）**",
         overrides={},
     ),
 )

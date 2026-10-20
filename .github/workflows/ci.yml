@@ -190,25 +190,13 @@ jobs:
             ./build/release/bench/xmath_bench > "bench-$i.txt" 2>/dev/null || true
           done
 
-      - name: 性能门禁（15% 回退阈值）
-        # ⚠ 基线缺失 ⇒ 判红（不得静默通过）。
-        # ⚠ **门禁空洞必须显式报红**：benchgate.py 属门禁第二批，尚未落地。
-        #   本仓纪律是"门禁跑不了 ≠ 通过"（01 篇 §9 第 11 条）⇒ 此处在工具缺席时
-        #   **明确报红并说明原因**，而不是跳过让它变绿。已登记为台账 A-015。
-        run: |
-          if [ ! -f tools/gates/benchgate.py ]; then
-            echo "::error::tools/gates/benchgate.py 尚未实现（门禁第二批待落地）⇒ 性能门禁无法执行。"
-            echo "::error::按 01 篇 §9 第 11 条，门禁空洞不得视为通过；本 job 保持报红直至工具落地。"
-            exit 1
-          fi
-          if [ ! -f docs/BENCH/current-bench.txt ]; then
-            echo "::error::性能基线 docs/BENCH/current-bench.txt 缺失 ⇒ 无法判定回归。"
-            exit 1
-          fi
-          python3 tools/gates/benchgate.py \
-            --input bench-1.txt --input bench-2.txt --input bench-3.txt \
-            --baseline docs/BENCH/current-bench.txt \
-            --threshold 0.15
+      - name: 性能门禁（唯一入口：tools/verify.py）
+        # ⚠ **不得在此直接调用门禁脚本**——那会把命令列表复制一份，触发 verify.py
+        #   的"清单唯一性"前置检查判红（两份清单 = 漂移）。CI 只调 verify.py 一次。
+        # ⚠ **门禁空洞 ⇒ 本 job 报红**（由 verify.py 判定）：benchgate 属门禁第二批，
+        #   尚未落地时 `--only bench` 返回 3（"指定门禁尚未落地"）⇒ perf job 红。
+        #   这正是"门禁跑不了 ≠ 通过"（01 篇 §9 第 11 条），已登记为台账 A-015。
+        run: python3 tools/verify.py --only bench --root .
 
       - name: 基准报告归档
         if: always()
