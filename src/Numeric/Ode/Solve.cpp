@@ -22,6 +22,13 @@
  *      `errEstimateAbs`（**估计**）。
  *
  *      **R4 事件只认符号变化**：切向零点不被检出（10 篇 §4.6 的明确限制）。
+ *
+ *      **R5 接受步与拒步走两条不同的缩放路径**：接受步用 PI 因子（StepControl.cpp
+ *      的 `StepControlFactor`：safety · err^(−0.16) · errPrev^(−0.04)）；拒步用
+ *      **满阶**因子（`StepControlRejectFactor`：safety · err^(−1/5)）。理由：误差
+ *      估计 O(h⁵) ⇒ 拒步要一次把估计拉回 1 以下必须用满阶指数 1/5；沿用接受步
+ *      拆分后的 0.16 只消掉 80% 的超出量（err ↦ err^0.2）⇒ 连续拒步，且在 PI 形
+ *      下拒步循环永不终止。两条路径的分工由 StepControl.cpp 的盒式头 R3 承担。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、numeric/internal/XmI_Numeric.h
  *  导出:   XmNumeric_SolveOde、XmNumeric_OdeDense、XmNumeric_OdeResultFree
@@ -31,6 +38,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
+ *      2026-10-21  rev2  拒步路径改用满阶指数（`StepControlRejectFactor`）：
+ *                      B-11 的 rk45 RHS/步 20.71 ⇒ 7.15（拒步 182 ⇒ 2）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -55,6 +64,7 @@ using xm::numeric::OdeDenseEval;
 using xm::numeric::OdeDenseSet;
 using xm::numeric::Rk45Step;
 using xm::numeric::StepControlFactor;
+using xm::numeric::StepControlRejectFactor;
 
 /// 初始步长启发式的下限阈值（Hairer 口径：误差范数过小时用绝对步长起步）
 constexpr double kTinyNorm = 1.0e-5;
@@ -238,9 +248,10 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
         }
 
         if (errNorm > 1.0) {
-            /* 拒步：按控制器缩短步长后重来 */
+            /* 拒步：按**满阶**指数 1/5 缩短步长（一次拒步即把估计拉回 1 以下；
+             * 沿用接受步路径拆分后的 0.16 会只消掉 80% 的超出量 ⇒ 连续拒步） */
             double factor = 0.0;
-            StepControlFactor(errNorm, errPrev, &factor);
+            StepControlRejectFactor(errNorm, &factor);
             h = h * factor;
             ++rejected;
             continue;

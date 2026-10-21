@@ -594,16 +594,31 @@ XmStatus BrentSolve(XmScalarEval f, void* ud, double a, double b, double tol, in
 XmStatus Rk45Step(double t, const double* y, double h, XmOdeRhs rhs, void* ud, int64_t n,
                   double* yOut, double* kOut, double* errOut);
 
-/// PI 步长控制因子（结构约束：两指数之和 = 1/p，p = 误差估计阶 5 ⇒ 0.2）
+/// PI 步长控制因子（**接受步**路径；结构约束：两指数之和 = 1/p，
+/// p = 误差估计阶 5 ⇒ 0.2）
 /// @param[in]  err     当前步的**归一化**误差范数（|Δy|/(atol+rtol·|y|) 的
 ///                     无穷范数；> 0）
 /// @param[in]  errPrev 上一步的**归一化**误差范数（<= 0 表示无历史 ⇒ 退化为
 ///                     比例控制）
 /// @param[out] factor   步长因子（> 0）
-/// @note 指数取 expo1 = 0.16、beta = 0.04（和为 0.2 = 1/p）：expo1 略小于
-///       理想阶 1/p 起「安全裕度」作用，beta 项引入上一步的惯性 ⇒ 抑制
-///       误差刚下降时的激进步长跃升。
+/// @note 因子 = safety · err^(−k1) · errPrev^(−k2)，k1 = 0.16、k2 = 0.04
+///       （和为 0.2 = 1/p）：k1 略小于理想阶 1/p，k2 项引入上一步的惯性 ⇒
+///       抑制误差刚下降时的激进步长跃升；**历史项取负指数**（PI 标准形，
+///       10 篇 §4.6 的公式）。
+/// @note safety = 0.9：没有安全因子时 PI 的不动点恰是 err = 1（骑在容差线上）
+///       ⇒ 误差估计的相位调制会把几乎每一步推到线外 ⇒ 拒步率畸高；取 0.9 后
+///       不动点移到 err = 0.9⁵ = 0.59，留出余量。
 void StepControlFactor(double err, double errPrev, double* factor);
+
+/// 拒步路径的步长缩放因子（**满阶**指数 1/(p+1) = 1/5）
+/// @param[in]  err    被拒步的**归一化**误差范数（> 1）
+/// @param[out] factor 步长因子（> 0）
+/// @note 误差估计 O(h⁵) ⇒ 步长按 err^(−1/5) 缩放才能**一次**把估计拉回 1
+///       以下；若沿用接受步路径拆分后的 0.16，只消掉 80% 的超出量
+///       （err ↦ err^0.2）⇒ 连续拒步，且在历史项取负指数的 PI 形下拒步循环
+///       永不终止（不动点 err = 1 从下方逼近）。满阶指数使拒步后误差直接落到
+///       safety⁵ = 0.59 ⇒ 下一次尝试必被接受。
+void StepControlRejectFactor(double err, double* factor);
 
 /// 稠密输出状态（三次 Hermite：步首/步末的值与导数）
 struct OdeDenseState {
