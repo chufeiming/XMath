@@ -89,6 +89,24 @@ int XmTest_Precision_Run(void)
     c.Ulp("零处的 ULP = 最小非正规数", Xm_UlpSize(0.0),
           std::numeric_limits<double>::denorm_min(), 1.0);
 
+    /* ── 次正规区的 ULP（2026-10-21 修：此前 ldexp 下溢成 0 ⇒ 误差界谎称"精确"）── */
+    const double dmin = std::numeric_limits<double>::denorm_min();
+    c.Check(Xm_UlpSize(dmin) == dmin, "次正规最小值的 ULP = 最小非正规数");
+    c.Check(Xm_UlpSize(-dmin) == dmin, "负次正规最小值的 ULP 同值（只看量级不看符号）");
+    c.Check(Xm_UlpSize(dmin * 1024.0) == dmin, "次正规区中段的 ULP 仍是 2^-1074");
+    c.Check(Xm_UlpSize(std::numeric_limits<double>::min()) == dmin,
+            "最小正规数的 ULP = 2^-1074（与次正规区衔接，无跳变）");
+    c.Check(Xm_UlpSize(1.0e-300) > 0.0, "极小但正规的数：ULP 不得为 0");
+    c.Check(0.5 * Xm_UlpSize(dmin) == 0.0,
+            "次正规区的半 ULP = 2^-1075 **不可表示** ⇒ 直接乘 0.5 会下溢成 0（这是事实，不是缺陷）");
+    c.Check(Xm_UlpHalf(dmin) == dmin,
+            "Xm_UlpHalf 在次正规区退回整 ULP（可表示的最小非零上界）");
+    c.Check(Xm_UlpHalf(1.0) == 0.5 * Xm_UlpSize(1.0),
+            "Xm_UlpHalf 在正常量级 = 半 ULP");
+    c.Check(Xm_UlpHalf(dmin) > 0.0,
+            "Xm_UlpHalf 在次正规区不得为 0（否则误差界谎称精确）");
+    c.Check(Xm_UlpHalf(0.0) > 0.0, "Xm_UlpHalf(0) 不得为 0");
+
     /* ── 误差界（双分量，先验） ── */
     const XmErrBound absOnly = XmErrBound_Abs(1.0e-12);
     c.Near("绝对误差界分量", absOnly.abs, 1.0e-12, 0.0, "构造值本身");

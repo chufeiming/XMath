@@ -50,12 +50,12 @@
  *  依赖:   core/status（仅标准整型与标准库 <bit>/<cfloat>/<cmath>/<limits>）
  *  导出:   XmReal、XmReal32、XmRealL、XmErrBound、XmCert、XmFpPolicy、
  *          XM_FP_FAST、XM_CERT_ALLOW_BOUNDED、XmRealTraits、Xm_IsNaN、Xm_IsInf、
- *          Xm_IsFinite、Xm_Signbit、Xm_UlpSize、Xm_CheckNaNInput、
+ *          Xm_IsFinite、Xm_Signbit、Xm_UlpSize、Xm_UlpHalf、Xm_CheckNaNInput、
  *          Xm_CheckFiniteInput、Xm_CheckResult、XmErrBound_Abs、XmErrBound_Rel、
  *          XmErrBound_Merge、XmCert_Allowed
  *  不变量: Xm_IsNaN(x) 为真 ⇒ Xm_IsFinite(x) 为假；Xm_IsInf(x) 为真 ⇒ 非 NaN；
  *          XM_FP_FAST=1 ⇒ XM_CERT_ALLOW_BOUNDED==0；XmErrBound 构造出的界
- *          分量皆非负
+ *          分量皆非负；**Xm_UlpSize(x) 对任意有限 x 恒 > 0**（次正规区取 2^-1074）
  *  线程:   immutable（全部为纯函数，无状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -64,6 +64,11 @@
  *                        （UNVERIFIED / INCONCLUSIVE）、NaN/Inf 判定改位型、
  *                        补 XmRealL 档、±Inf 入参改依定义域分判、误差界
  *                        补"误差界未知 = +inf"语义
+ *      2026-10-21  rev3  修 `Xm_UlpSize` 在**次正规区**返回 0 的缺陷：原实现用
+ *                        `ldexp(1.0, e-53)`，而次正规数的指数极小 ⇒ 该表达式
+ *                        **下溢成 0** ⇒ 调用方按 `0.5*ULP` 算误差界得到
+ *                        **界 = 0**（谎称精确，违反 03 篇 §3.1「`XmErrBound`
+ *                        是上界」）⇒ 现按本头文档契约返回 2^-1074（次正规区等距）。
  *============================================================================*/
 #ifndef XMATH_CORE_PRECISION_H
 #define XMATH_CORE_PRECISION_H
@@ -183,14 +188,46 @@ inline bool Xm_Signbit(XmReal x)
 
 /// 该量级处的 ULP（末位单位）大小：相邻可表示实数之差
 /// @note 子正规数区间返回 2^-1074（最小正增量）；x==0 时返回最小正增量
+/// @warning **次正规区必须单独处理**（2026-10-21 修）：此前本函数用
+///   `ldexp(1.0, e-53)` 计算，而次正规数的 `frexp` 指数极小 ⇒ 该表达式**下溢成 0**
+///   ⇒ 调用方按 `0.5 * Xm_UlpSize(x)` 算误差界时得到**界 = 0** ⇒ 界**谎称"精确"**，
+///   而该处的实际舍入误差不为 0（违反 03 篇 §3.1「`XmErrBound` 是上界」）。
+///   ⇒ 现在的口径：**全部次正规数的相邻间距恒为 2^-1074**（次正规区是等距的），
+///   故 `|x| < 最小正规数` 时直接返回 `denorm_min()`，与本函数的文档契约一致。
 inline XmReal Xm_UlpSize(XmReal x)
 {
     if (x == 0.0) {
         return std::numeric_limits<XmReal>::denorm_min();
     }
+    /* `min()` 在此**不是哨兵**（AGENTS.md 禁的是拿它当"无值"标记），
+     * 而是"最小正规数"这个真实常量，用来划分次正规区。 */
+    const XmReal ax = (x < 0.0) ? -x : x;
+    if (ax < std::numeric_limits<XmReal>::min()) {
+        return std::numeric_limits<XmReal>::denorm_min();
+    }
     int e = 0;
     std::frexp(x, &e);
     return std::ldexp(1.0, e - 53);
+}
+
+/// 该量级处的**可表示**末位舍入项上界（正常量级 = 半 ULP）
+/// @note **为什么需要它**：`0.5 * Xm_UlpSize(x)` 在**次正规区**会下溢成 **0**
+///   （半 ULP = 2^-1075 **不是可表示的 double**）⇒ 拿它当误差界的舍入项会得到
+///   **界 = 0**，即"这里没有舍入误差"——那是**谎话**（次正规区的相邻间距是
+///   2^-1074，舍入误差确实不为 0）。
+/// @note 契约：返回值是**可表示**的 double，且 **≥ 该量级处的真实舍入误差**；
+///   正常量级取半 ULP；次正规区取**整 ULP**（2^-1074）——这是**可表示**的最小
+///   非零上界。
+/// @note 用法：算误差界时用 `Xm_UlpHalf(result)` 而不是 `0.5 * Xm_UlpSize(result)`。
+inline XmReal Xm_UlpHalf(XmReal x)
+{
+    const XmReal u = Xm_UlpSize(x);
+    const XmReal half = 0.5 * u;
+    /* 半 ULP 不可表示（次正规区）⇒ 退回整 ULP，仍是可表示的上界 */
+    if ((half == 0.0) && (u > 0.0)) {
+        return u;
+    }
+    return half;
 }
 
 /// 通用入参守卫：**只拦 NaN**（03 篇 §5.1）
