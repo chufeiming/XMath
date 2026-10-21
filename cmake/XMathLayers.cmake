@@ -147,6 +147,10 @@ target_link_libraries(xmath_special   PUBLIC xmath_core xmath_arith xmath_numeri
 target_link_libraries(xmath_stats     PUBLIC xmath_core xmath_special)
 # L9 的算子注册表覆盖 L3 / L6 / L7 的算子（24 篇 §2 的 `Autodiff/` 行）。
 target_link_libraries(xmath_autodiff  PUBLIC xmath_core xmath_linalg xmath_numeric xmath_special)
+# L10 → L7：Delaunay 的最小角质量量需要 atan2（L10 不得自研第二份超越函数，
+# 单一实现点原则，00 篇 §3.2 / 28 篇 D-25）⇒ L10(10) → L7(7) 是**合法的向下依赖**
+# （层号大 = 依赖小）。
+target_link_libraries(xmath_geom      PUBLIC xmath_core xmath_linalg xmath_special)
 target_link_libraries(xmath_geom      PUBLIC xmath_core xmath_linalg)
 target_link_libraries(xmath_platform  PUBLIC xmath_core)
 target_link_libraries(xmath_verify    PUBLIC xmath_core xmath_arith)
