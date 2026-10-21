@@ -2,9 +2,12 @@
 #  XMath — 基准 harness
 #  文件:   bench/CMakeLists.txt
 #  职责:   构建 xmath_bench 基准可执行；源文件由基准各域自行登记
-#  说明:   基准输出为**文本表**（suite | ns/op | 次数），供 tools/benchgate.py 比对；
-#          报告头必须带**后端配置与硬件标识**，否则基线不可解释（18 篇 §1.1）
-#  变更:   2026-10-20  rev1  初版（M0 骨架期：空 harness，后续按域填充）
+#  说明:   基准输出为**文本表**（B-xx.<suite> | suite | value | unit），供
+#          tools/gates/benchgate.py 比对；报告头必须带**后端配置与硬件标识**，
+#          否则基线不可解释（18 篇 §1.1）
+#  变更:   2026-10-21  rev2 登记各域黄金基准源文件（B-01…B-07 / B-08…B-12 /
+#                              B-13…B-14 / B-17…B-18 / B-20）
+#          2026-10-20  rev1 初版（M0 骨架期：空 harness，后续按域填充）
 # ==============================================================================
 
 # ── 基准目标 ──────────────────────────────────────────────────────────────────
@@ -12,9 +15,25 @@
 #   就等于该基准的回归永远不会被发现。
 add_executable(xmath_bench
     Main.cpp
+    SpecialBench.cpp
+    NumericBench.cpp
+    LinalgBench.cpp
+    GeometryBench.cpp
+    ArithBench.cpp
     )
 
 target_link_libraries(xmath_bench PRIVATE xmath_core)
+
+# ── 各被测层（**显式逐层链接**，与 tests/CMakeLists.txt 同一纪律）────────────
+# ⚠ `xmath_core` 只是 **L0 Core**（层底座）⇒ 只链它会得到
+#   "undefined reference to XmSpecial_Exp / XmGeometry_Orient2d / …"。
+#   基准覆盖 L7 / L6 / L3 / L10 / L0-Arith 五层 ⇒ 五层都要显式链接。
+target_link_libraries(xmath_bench PRIVATE xmath_arith)    # L0-Arith：B-20
+target_link_libraries(xmath_bench PRIVATE xmath_linalg)   # L3：B-13、B-14
+target_link_libraries(xmath_bench PRIVATE xmath_numeric)  # L6：B-08…B-12
+target_link_libraries(xmath_bench PRIVATE xmath_special)  # L7：B-01…B-07
+target_link_libraries(xmath_bench PRIVATE xmath_geom)     # L10：B-17、B-18
+
 target_compile_features(xmath_bench PRIVATE cxx_std_20)
 
 # 构建标识进宏：基准报告头必须写明构型，否则跨构型读数不可比。
