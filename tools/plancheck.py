@@ -610,8 +610,10 @@ def _public_headers(root: str) -> List[Tuple[str, str]]:
     return out
 
 
-def header_declarations(raw: str) -> Tuple[List[Tuple[str, int]], int]:
-    """抽一个公共头的 Xm* 公开声明。返回 (声明列表[(函数名, 行号)], extern "C" 之外的声明数)。
+def header_declarations(raw: str) -> Tuple[List[Tuple[str, int, int]], int]:
+    """抽一个公共头的 Xm* 公开声明。
+
+    返回 (声明列表[(函数名, 行号, 锚点行)], extern "C" 之外的声明数)。
 
     **抽取器是 tools/gates/ghostapi.py 的，本文件不写第二套解析器**：
     ghostapi 按**括号配对**定位参数表，参数表跨行也不漏；lint.iter_fn_declarations
@@ -624,19 +626,27 @@ def header_declarations(raw: str) -> Tuple[List[Tuple[str, int]], int]:
         把口径收窄成 C 链接块等于**少查**，那才是放宽判据）；
       ② extern "C" 跨度 —— ghostapi 自己的导出面口径，用来报出两者之差，
         让"两个门禁的计数可能不等"这件事**可见**而不是静默。
+
+    **锚点口径必须与 lint 的 L006 一致**：邻接判定的锚点是**语句首行**
+    （返回类型所在行），不是函数名所在行。返回类型单独占一行时，Doxygen 块
+    紧邻的是**语句**；锚在函数名上会找不到注释块 ⇒ 头里显式标注的「未实现」
+    被当成没标 ⇒ 镜像判据**假红**（rev3 修掉的正是这个分叉）。故本判据的
+    注释邻接查找与 lint 一律用 ghostapi 给出的 anchor（= 语句首行）。
     """
     if ghostapi is None:
         return [], 0
     cm = ghostapi.mask_comments(raw)
     code = ghostapi.mask_strings(cm)
     c_spans = ghostapi.extern_c_spans(cm)
-    all_decls, _out_all, _inline = ghostapi.scan_header(code, [(0, len(code))])
+    # 声明集合与锚点**同源**：scan_declarations 与 scan_header 共用同一个 Xm*
+    # 候选扫描器与同一批语境排除判据，只多给一个 anchor（语句首行）。
+    all_decls = [d for d in ghostapi.scan_declarations(code) if d.name.startswith("Xm")]
     c_decls, _out_c, _inline2 = ghostapi.scan_header(code, c_spans)
-    decls = [(name, line) for (name, _args, line) in all_decls]
+    decls = [(d.name, d.line, d.anchor) for d in all_decls]
     return decls, len(all_decls) - len(c_decls)
 
 
-def mirror_declarations(root: str) -> Tuple[Dict[str, List[Tuple[str, int]]], int, int]:
+def mirror_declarations(root: str) -> Tuple[Dict[str, List[Tuple[str, int, int]]], int, int]:
     """公共头的公开声明清单。返回 (每头声明列表, 公共头数, extern "C" 之外的声明数)。"""
     out: Dict[str, List[Tuple[str, int]]] = {}
     outside = 0
@@ -696,12 +706,13 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
         raw = read_text(os.path.join(root, rel.replace("/", os.sep)))
         code, _comments = lint.scan_source(raw)
         lines = raw.split("\n")
-        for name, lineno in decls_by_header[rel]:
+        for name, lineno, anchor in decls_by_header[rel]:
             checked += 1
             pat = re.compile(RE_DEF % re.escape(name))
             if pat.search(code):
                 continue                        # 头内 inline 定义
-            block = lint.find_doc_block_above(lines, lineno) or ""
+            # 注释邻接查找用**语句首行**（anchor），与 lint 的 L006 同一口径。
+            block = lint.find_doc_block_above(lines, anchor) or ""
             if "未实现" in block or "NOT_IMPLEMENTED" in block:
                 continue                        # 头里显式标注"未实现"
             found = False
@@ -712,7 +723,7 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
                     break
             if not found:
                 missing += 1
-                errors.append(Issue(rel, lineno, "MIRROR", "ERROR",
+                errors.append(Issue(rel, anchor, "MIRROR", "ERROR",
                                     "公开函数 `%s` 在 src/%s/ 下无定义"
                                     "（须有实现，或在头里显式标注「未实现」）"
                                     % (name, mod if mod else "?")))
@@ -1052,6 +1063,33 @@ def selftest() -> int:
         expect(not any(e.rule == "MIRROR" for e in errors),
                "MIRROR-N2：头里标注「未实现」不应判红")
 
+    # ── 锚点口径：返回类型单独占一行时，注释邻接的锚点是**语句首行** ──────────
+    # 这是 rev3 修掉的分叉：lint 的 L006 已改用 anchor（语句首行），本判据若仍用
+    # 函数名所在行，则「未实现」标注找不到 ⇒ **假红**。两门禁必须同一口径。
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror_anchor_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        _write(os.path.join(inc, "A.h"), BOX % "A.h" +
+               "/**\n * @brief 还没写。\n * @note 尚未实现。\n */\n"
+               "int32_t\n"
+               "XmCore_Four(int32_t x);\n")
+        errors, _w, _n = check_mirror(tmp)
+        expect(not any(e.rule == "MIRROR" for e in errors),
+               "MIRROR-N6：返回类型单独占一行时，「未实现」标注仍应被认出"
+               "（锚点=语句首行，与 lint 的 L006 同一口径）")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror_anchor2_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        _write(os.path.join(inc, "A.h"), BOX % "A.h" +
+               "/**\n * @brief 还没写。\n */\n"
+               "int32_t\n"
+               "XmCore_Five(int32_t x);\n")
+        errors, _w, _n = check_mirror(tmp)
+        expect(any(e.rule == "MIRROR" and "XmCore_Five" in e.detail for e in errors),
+               "MIRROR-P6：返回类型单独占一行且无实现时**仍须判红**"
+               "（锚点修正不得放宽判据）")
+
     with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror3_") as tmp:
         errors, _w, notes = check_mirror(tmp)
         expect(not any(e.rule == "MIRROR" for e in errors),
@@ -1075,7 +1113,7 @@ def selftest() -> int:
                "int32_t XmCore_Multi(int32_t x,\n"
                "                    int32_t y) { return x + y; }\n")
         decls, _nheads, _outside = mirror_declarations(tmp)
-        names = [n for lst in decls.values() for n, _ln in lst]
+        names = [n for lst in decls.values() for n, _ln, _anchor in lst]
         expect("XmCore_Multi" in names,
                "MIRROR-N4：参数表跨行的公开声明必须被抽到（抽不到就是假绿）")
         errors, _w, notes = check_mirror(tmp)
