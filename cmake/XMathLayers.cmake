@@ -58,6 +58,13 @@ xmath_add_layer(xmath_arith 0 "精确与任意精度算术")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L0_Arith.cmake)
 xmath_finalize_layer(xmath_arith)
 
+# ── L1 数论·多项式·有限域（骨架期：公共头尚未冻结）─────────────────────────
+# 2026-10-21 补记：此前**没有**本层目标 ⇒ 文档说 12 层、构建只做 11 层。
+# 详见 cmake/layers/L1_NumberTheory.cmake 的说明段。
+xmath_add_layer(xmath_numtheory 1 "数论·多项式·有限域")
+include(${CMAKE_SOURCE_DIR}/cmake/layers/L1_NumberTheory.cmake)
+xmath_finalize_layer(xmath_numtheory)
+
 # ── L2 符号代数（占位与对接，不自研内核）────────────────────────────────────
 xmath_add_layer(xmath_symbolic 2 "符号代数对接层")
 include(${CMAKE_SOURCE_DIR}/cmake/layers/L2_Symbolic.cmake)
@@ -120,15 +127,26 @@ xmath_finalize_layer(xmath_gpu)
 
 # ── 层间依赖（只向下；由 tools/depscan.py 独立校验，此处为构建期真实约束）───
 # 依赖只向下：L(n) 可依赖 L(m)，m ≤ n。
+#
+# ⚠ **本表必须与 `txt/XMath/24_内核边界评审与模块归属.md` §2 的依赖表逐条一致**
+#   —— 24 篇 §2 是模块依赖面的**范围唯一事实源**。两者不一致时以 24 篇 §2 为准，
+#   并由层序门禁 `tools/gates/layerdeps.py` 判红（此前无门禁覆盖 CMake 层图，
+#   致使 24 篇早已"R2 修正"删掉的 L5→L6 向上依赖边一直留在构建里，见 D-23）。
 target_link_libraries(xmath_arith     PUBLIC xmath_core)
+target_link_libraries(xmath_numtheory PUBLIC xmath_core xmath_arith)
 target_link_libraries(xmath_symbolic  PUBLIC xmath_core xmath_arith)
 target_link_libraries(xmath_linalg    PUBLIC xmath_core xmath_arith)
 target_link_libraries(xmath_sparse    PUBLIC xmath_core xmath_linalg)
-target_link_libraries(xmath_optim     PUBLIC xmath_core xmath_linalg xmath_numeric)
+# L5 → L6 是**向上依赖**（层号大 = 依赖小）⇒ 不得出现。线搜索的抛物线插值由 L5 自实现
+# （09 篇 §3 依赖纪律 / 24 篇 §2 的 `Optim/` 行）。
+target_link_libraries(xmath_optim     PUBLIC xmath_core xmath_linalg xmath_sparse)
 target_link_libraries(xmath_numeric   PUBLIC xmath_core xmath_arith xmath_linalg)
-target_link_libraries(xmath_special   PUBLIC xmath_core xmath_arith xmath_numeric)
-target_link_libraries(xmath_stats     PUBLIC xmath_core)
-target_link_libraries(xmath_autodiff  PUBLIC xmath_core xmath_linalg)
+# L7 → L1 是 D-13 的**原语供给**（L1 出数论原语、L7 出 ζ/η/L 的函数实现）。
+target_link_libraries(xmath_special   PUBLIC xmath_core xmath_arith xmath_numeric xmath_numtheory)
+# L8 → L7：分布采样与统计检验需要 Γ / erf（24 篇 §3 已登记例外）。
+target_link_libraries(xmath_stats     PUBLIC xmath_core xmath_special)
+# L9 的算子注册表覆盖 L3 / L6 / L7 的算子（24 篇 §2 的 `Autodiff/` 行）。
+target_link_libraries(xmath_autodiff  PUBLIC xmath_core xmath_linalg xmath_numeric xmath_special)
 target_link_libraries(xmath_geom      PUBLIC xmath_core xmath_linalg)
 target_link_libraries(xmath_platform  PUBLIC xmath_core)
 target_link_libraries(xmath_verify    PUBLIC xmath_core xmath_arith)
