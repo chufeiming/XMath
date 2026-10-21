@@ -682,6 +682,14 @@ def build_config(root: str, tmp: str, key: str, comp: Compiler,
     cfg_dir = os.path.join(tmp, "cfg_%s" % key)
     os.makedirs(cfg_dir, exist_ok=True)
     inc = os.path.join(root, "include")
+    # ⚠ **私有头的 include 路径**（2026-10-21 补）：本门禁**直接编译库源文件**
+    #   （不链接预构建的静态库）⇒ 源文件里 `#include "Arith/Internal/Types.hpp"`
+    #   这类**层内私有头**的路径是相对 `src/` 的 ⇒ 只给 `-I include` 会报
+    #   "Arith/Internal/Types.hpp: No such file or directory" ⇒ **探针构建失败**
+    #   ⇒ 本门禁 SKIPPED（"探针构建失败——无法测量"）⇒ **位级可复现这件事根本没测**。
+    #   ⇒ 补 `-I <root>/src`（与仓内 CMake 对测试目标的做法一致：
+    #   `target_include_directories(xmath_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)`）。
+    src_inc = os.path.join(root, "src")
     common = common_flags(comp.family)
     cfgf = config_flags(comp.family, key)
     commands: List[str] = []
@@ -699,7 +707,7 @@ def build_config(root: str, tmp: str, key: str, comp: Compiler,
                 "/Fo" + os.path.join(cfg_dir, "canary.obj")]
     else:
         argv = [comp.exe, "-S", "-o", os.path.join(cfg_dir, "canary.s"),
-                canary_cpp, "-I", inc] + common + cfgf
+                canary_cpp, "-I", inc, "-I", src_inc] + common + cfgf
     commands.append(" ".join(argv))
     rc, out = run_cmd(argv, cwd=cfg_dir)
     if rc != 0:
@@ -712,9 +720,9 @@ def build_config(root: str, tmp: str, key: str, comp: Compiler,
     for i, src in enumerate(srcs):
         obj = os.path.join(cfg_dir, "src_%03d%s" % (i, ".obj" if comp.family == "msvc" else ".o"))
         if comp.family == "msvc":
-            argv = [comp.exe, "/nologo", "/c", src, "/Fo" + obj, "/I" + inc] + common + cfgf
+            argv = [comp.exe, "/nologo", "/c", src, "/Fo" + obj, "/I" + inc, "/I" + src_inc] + common + cfgf
         else:
-            argv = [comp.exe, "-c", src, "-o", obj, "-I", inc] + common + cfgf
+            argv = [comp.exe, "-c", src, "-o", obj, "-I", inc, "-I", src_inc] + common + cfgf
         commands.append(" ".join(argv))
         rc, out = run_cmd(argv, cwd=cfg_dir)
         if rc != 0:
@@ -729,9 +737,9 @@ def build_config(root: str, tmp: str, key: str, comp: Compiler,
     # ③ 探针 -> 目标文件。
     probe_obj = os.path.join(cfg_dir, "probe.obj" if comp.family == "msvc" else "probe.o")
     if comp.family == "msvc":
-        argv = [comp.exe, "/nologo", "/c", probe_cpp, "/Fo" + probe_obj, "/I" + inc] + common + cfgf
+        argv = [comp.exe, "/nologo", "/c", probe_cpp, "/Fo" + probe_obj, "/I" + inc, "/I" + src_inc] + common + cfgf
     else:
-        argv = [comp.exe, "-c", probe_cpp, "-o", probe_obj, "-I", inc] + common + cfgf
+        argv = [comp.exe, "-c", probe_cpp, "-o", probe_obj, "-I", inc, "-I", src_inc] + common + cfgf
     commands.append(" ".join(argv))
     rc, out = run_cmd(argv, cwd=cfg_dir)
     if rc != 0:
@@ -996,15 +1004,27 @@ def run_gate(root: str, write: bool, keep_temp: bool,
           % (ALLOW_REL, len(rules)))
 
     probe_text = gen_probe(cands)
-    srcs = iter_files(root, "src", CPP_EXTS)
+    # ⚠ **集合类输入按新集合判断**（2026-10-21 补）：源文件清单是在**扫描时**取的，
+    #   而构型 A 与构型 B **分两趟编译** ⇒ 中途并行组员删掉某个源文件（实测：
+    #   L10 按 D-25 删掉 `src/Geometry/Internal/Angle.cpp`）⇒ 第二趟编译那个文件
+    #   就是 "No such file or directory" ⇒ 探针构建失败 ⇒ 本门禁 SKIPPED
+    #   ⇒ **位级可复现这件事根本没测**（而且失败原因指向"某个文件不见了"，
+    #   极具误导性）。
+    # ⇒ 每次构建前**重新按新集合过滤**，并把跳过的数量**报出来**
+    #   （"没查"必须与"通过"可区分，01 篇 §9 第 5 条）。
+    all_srcs = iter_files(root, "src", CPP_EXTS)
     print("  探针: %d 个已实现数值函数，%d 个调用元组/函数；源码落系统临时目录"
           % (len(cands), 1 + N_RANDOM_TUPLES + 1))
-
     tmp = tempfile.mkdtemp(prefix="xmath_bitwise_")
     try:
         builds: Dict[str, BuildResult] = {}
         for key in CONFIG_KEYS:
-            res = build_config(root, tmp, key, comp, srcs, probe_text)
+            alive = [s for s in all_srcs if os.path.isfile(s)]
+            gone = len(all_srcs) - len(alive)
+            if gone:
+                print("  构型 %s：源文件清单按新集合过滤（跳过 %d 个已消失的文件，"
+                      "不判红）" % (key, gone))
+            res = build_config(root, tmp, key, comp, alive, probe_text)
             builds[key] = res
             flags = " ".join(config_all_flags(comp.family, key))
             print("  构型 %s: %s" % (key, CONFIG_LABELS[key]))
