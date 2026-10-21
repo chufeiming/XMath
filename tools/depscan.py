@@ -15,15 +15,26 @@ XMath — 工业级数学库内核引擎
    **未登记的目录判红**：新模块目录不进层号表就整目录静默逃逸，必须当场发现。
    **伞头 XMath.h 只许被实现文件包含**：公共头包含伞头会把全部公共面拖进
    每个 TU，破坏"逐公共头自足"这条编译期契约。
-依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）
+   **抗 TOCTOU（rev3）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+   "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+   **门禁崩掉**（退出码非 0、无任何报告）。故读点统一走 tools/xmfs.py 的缓存
+   （**只吞 FileNotFoundError**，权限/编码错误照旧抛出），消失的文件被记进
+   台账并在汇总里报出来。文件集合本身是判据的一部分（"扫描面为空"、模块
+   归属），故消失的文件**不进集合**——集合类判据按**新集合**重新判断。
+依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）+ 同仓 tools/xmfs.py
+        （抗 TOCTOU 读点基元，只用标准库；**本门禁不得 import tools/gates/
+        ghostapi.py**——那会与 ghostapi -> depscan 形成环）
 导出:   CLI：depscan.py --root <源码根> [--selftest]
 不变量: 1) 扫描面为空时退出码 2（未跑不等于通过）；2) 私有头与公共头同一裁定；
-        3) 未登记目录一律判红，不做静默放行。
+        3) 未登记目录一律判红，不做静默放行；
+        4) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
    2026-10-20  rev2  白名单新增「L8 统计检验用 Γ/erf」（Stats → Special）：
                        24 篇 §3 同步登记（负责人裁定），两处条数仍相等。
+   2026-10-21  rev3  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并
+                       计数、不崩；集合类判据按新集合判断）+ 端到端自测。
 ==============================================================================*/
 """
 
@@ -33,6 +44,17 @@ import re
 import sys
 import tempfile
 from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+
+# 共享的文件访问基元（读点缓存 + 消失文件台账）：本门禁**绝不能** import
+# tools/gates/ghostapi.py（那会与 ghostapi -> depscan 形成环），故共享基元
+# 放在依赖图的叶子 tools/xmfs.py 上（只用标准库）。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import xmfs  # noqa: E402  (路径已就位)
 
 # ── 层号表（00 篇 §3.1：12 层 + 2 横切层，数字越小层级越低）────────────────
 LAYERS: Dict[str, int] = {
@@ -194,12 +216,26 @@ def module_of_path(rel: str) -> Optional[str]:
 
 
 def read_text(path: str) -> str:
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return f.read()
+    """严格读（UTF-8，坏字节替换）。门禁不因编码问题崩掉。
+
+    抗 TOCTOU 的读点走 tools/xmfs.py 的 XmSourceCache.get（只吞
+    FileNotFoundError）；本函数保留为**低层读**，自测靠替换它来模拟"列举后、
+    读取前被并行删除"。
+    """
+    return xmfs.read_text(path)
 
 
-def collect_files(root: str) -> List[Tuple[str, str]]:
-    """列出参与扫描的源文件：(相对路径, 绝对路径)。"""
+def new_cache() -> xmfs.XmSourceCache:
+    """本门禁的读点缓存（读点经 tools/xmfs.py 的统一安全入口）。"""
+    return xmfs.XmSourceCache(tool="depscan", reader=lambda path: read_text(path))
+
+
+def collect_files(root: str, cache: xmfs.XmSourceCache) -> List[Tuple[str, str]]:
+    """列出参与扫描的源文件：(相对路径, 绝对路径)。
+
+    **集合类判据按新集合判断**：已消失的文件（列举与读取之间被并行删掉）不进
+    集合——文件集合本身就是判据的一部分，留着它会造假红。
+    """
     out: List[Tuple[str, str]] = []
     for base in ("include", "src"):
         base_dir = os.path.join(root, base)
@@ -213,7 +249,7 @@ def collect_files(root: str) -> List[Tuple[str, str]]:
                 full = os.path.join(dirpath, name)
                 rel = os.path.relpath(full, root).replace("\\", "/")
                 out.append((rel, full))
-    return out
+    return cache.existing_set(out)
 
 
 def resolve_include(root: str, inc: str, from_rel: str, own_mod: Optional[str]) -> Optional[str]:
@@ -283,13 +319,21 @@ def cross_layer_deny(from_module: str,
     return None
 
 
-def scan_tree(root: str) -> Tuple[List[Finding], List[Finding], List[str]]:
-    """扫整棵树。返回 (违规清单, 告警清单, 说明行)。"""
+def scan_tree(root: str, cache: Optional[xmfs.XmSourceCache] = None
+              ) -> Tuple[List[Finding], List[Finding], List[str]]:
+    """扫整棵树。返回 (违规清单, 告警清单, 说明行)。
+
+    **抗 TOCTOU**：文件在"列举 -> 读取"之间被并行组员删掉时**跳过该文件**并
+    记进 cache 的消失台账（报告里会有一条汇总提示），**不得崩**——崩掉的话上层
+    只看到"门禁红了"，分不清是判据失败还是工具崩了。
+    """
+    if cache is None:
+        cache = new_cache()
     errors: List[Finding] = []
     warns: List[Finding] = []
     notes: List[str] = []
     seen_exceptions: Set[Tuple[str, str]] = set()
-    files = collect_files(root)
+    files = collect_files(root, cache)
 
     # ── 未登记的模块目录 ──────────────────────────────────────────────────
     # 只看第一级：src/Core/Base 里的 "Base" 是子目录，不是模块。
@@ -320,7 +364,9 @@ def scan_tree(root: str) -> Tuple[List[Finding], List[Finding], List[str]]:
                                   "所属模块 `%s` 未登记层号表" % mod))
             continue
         own_layer = layer_of(mod)
-        text = read_text(full)
+        text = cache.get(rel, full)
+        if text is None:
+            continue                            # 文件已消失：跳过（内容类判据），不崩
         for m in RE_INCLUDE.finditer(text):
             inc = m.group(1) or m.group(2) or ""
             if not inc:
@@ -561,6 +607,49 @@ def selftest() -> int:
         failures += 1
         print("selftest FAILED EXC-P2：白名单不得因新增例外而放行 Stats 的向上依赖")
 
+    # ── TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃 ──
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_depscan_vanish_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Linalg", "A.h"),
+               "#include \"XMath/Special/B.h\"\n")
+        _write(os.path.join(tmp, "include", "XMath", "Special", "B.h"), "\n")
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            cache = new_cache()
+            total += 1
+            crashed = False
+            try:
+                scan_tree(tmp, cache)
+            except Exception as exc:          # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+                failures += 1
+                print("selftest FAILED TOCTOU-P1：文件在列举后消失时门禁不得崩溃，"
+                      "实得异常 %r" % (exc,))
+            total += 1
+            if not crashed and cache.vanished_count() < 1:
+                failures += 1
+                print("selftest FAILED TOCTOU-P2：消失的文件必须被跳过并记账，"
+                      "实得 vanished=%d 条" % cache.vanished_count())
+            total += 1
+            if not crashed and "跳过" not in cache.hint():
+                failures += 1
+                print("selftest FAILED TOCTOU-P3：汇总提示必须说明跳过了几个文件，"
+                      "实得 %r" % cache.hint())
+        finally:
+            globals()["read_text"] = orig_read
+
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
         return 1
@@ -598,13 +687,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("ERROR: 仓库根不存在: %s" % root)
         return 3
 
-    files = collect_files(root)
+    cache = new_cache()
+    files = collect_files(root, cache)
     if not files:
         print("depscan SKIPPED: 扫描面为空（include/ 与 src/ 下无源文件）")
         print("            未跑不等于通过：本门禁当前什么都没检查")
         return 2
 
-    errors, warns, notes = scan_tree(root)
+    errors, warns, notes = scan_tree(root, cache)
+    # 已消失文件的汇总提示（**在违例之前打**：读者先知道"哪些文件没查"，
+    # 再看违例，才不会把"没查"误读成"通过"）。
+    hint = cache.hint()
+    if hint:
+        print(hint)
     for e in errors:
         print("ERROR %s:%d %s: %s" % (e.rel, e.line, e.rule, e.detail))
     for w in warns:

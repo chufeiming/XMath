@@ -27,17 +27,28 @@ XMath — 工业级数学库内核引擎
    **默认只读**：不带 --write 绝不写任何文件（XK 曾发生"不带参数直接运行把历史
    快照覆盖掉"的事故）；基线路径从版本宏推导，不手写（XK 曾因硬写版本号，长期
    拿三个版本之前的快照做比对）。
+
+   **抗 TOCTOU（rev2）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+   "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+   **门禁崩掉**（退出码非 0、无任何报告）。故读点统一走 tools/xmfs.py 的缓存
+   （**只吞 FileNotFoundError**，权限/编码错误照旧抛出），消失的文件被记进
+   台账并在汇总里报出来。**公共头集合与定义集合都是集合类判据**（快照本身就
+   是"头集合"的函数），已消失的文件不进集合 ⇒ 快照按**新集合**重新生成。
 依赖:   Python 3.8+（仅标准库 argparse/difflib/decimal/fractions/os/re/sys/tempfile）
+        + 同仓 tools/xmfs.py（抗 TOCTOU 读点基元，只用标准库）
 导出:   CLI：abi.py [--root <目录>] [--write] [--baseline <路径>] [--selftest]
 不变量: 1) 默认只读：没有 --write 就绝不写任何文件；
         2) 解析不了的契约不丢：记缺口、stderr 报出、退出码 2；
         3) 同头文件集合 ⇒ 快照逐字节一致（各类别排序输出）；
         4) 注释与实现细节不进快照；
         5) 扫描面为空 ⇒ 退出码 2（没扫到不等于干净）；
-        6) 基线路径从公共头的版本宏推导，不手写。
+        6) 基线路径从公共头的版本宏推导，不手写；
+        7) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（阶段三：ABI 快照冻结与 G5 门禁）。
+   2026-10-21  rev2  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并
+                  计数、不崩；头集合/定义集合按新集合判断）+ 端到端自测。
 ==============================================================================*/
 """
 
@@ -51,6 +62,16 @@ import tempfile
 from decimal import Decimal
 from fractions import Fraction
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+
+# 共享的文件访问基元（读点缓存 + 消失文件台账）：只用标准库，是依赖图的叶子。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_TOOLS = os.path.dirname(_HERE)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import xmfs  # noqa: E402  (路径已就位)
 
 # ── 退出码（四种结局互不混淆）──────────────────────────────────────────────
 EXIT_OK = 0            # 通过
@@ -1743,8 +1764,31 @@ class Snapshot(object):
         self.parsed: List[Tuple[str, HeaderParse]] = []
 
 
-def read_headers(root: str) -> List[Tuple[str, str]]:
-    """收集 include/XMath 下的全部公共头，返回 (相对路径, 内容)。"""
+def read_text(path: str) -> str:
+    """严格读（UTF-8，坏字节替换）。门禁不因编码问题崩掉。
+
+    抗 TOCTOU 的读点走 tools/xmfs.py 的 XmSourceCache.get（只吞
+    FileNotFoundError）；本函数保留为**低层读**，自测靠替换它来模拟"列举后、
+    读取前被并行删除"。
+    """
+    return xmfs.read_text(path)
+
+
+def new_cache() -> xmfs.XmSourceCache:
+    """本门禁的读点缓存（读点经 tools/xmfs.py 的统一安全入口）。"""
+    return xmfs.XmSourceCache(tool="abi", reader=lambda path: read_text(path))
+
+
+def read_headers(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                 ) -> List[Tuple[str, str]]:
+    """收集 include/XMath 下的全部公共头，返回 (相对路径, 内容)。
+
+    **集合类判据按新集合判断**：快照是"头集合"的函数，已消失的公共头不进集合
+    （它已经不在那棵树里了）——快照按**新集合**重新生成，不是"少一个头所以
+    更绿"，而是"新集合上的快照"。
+    """
+    if cache is None:
+        cache = new_cache()
     inc = os.path.join(root, INC_REL.replace("/", os.sep))
     out: List[Tuple[str, str]] = []
     if not os.path.isdir(inc):
@@ -1756,8 +1800,10 @@ def read_headers(root: str) -> List[Tuple[str, str]]:
                 continue
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root).replace("\\", "/")
-            with open(full, "r", encoding="utf-8", errors="replace") as f:
-                out.append((rel, f.read()))
+            text = cache.get(rel, full)
+            if text is None:
+                continue                        # 文件已消失：不进头集合
+            out.append((rel, text))
     return out
 
 
@@ -1836,10 +1882,12 @@ def fold_constant(text: str, macros: Dict[str, MacroDef],
         return None
 
 
-def build_snapshot(root: str) -> Snapshot:
+def build_snapshot(root: str, cache: Optional[xmfs.XmSourceCache] = None) -> Snapshot:
     """扫描公共头，产出快照。"""
+    if cache is None:
+        cache = new_cache()
     snap = Snapshot()
-    headers = read_headers(root)
+    headers = read_headers(root, cache)
     snap.headers = [rel for rel, _ in headers]
     if not headers:
         snap.gaps.append("扫描面为空：%s 下没有任何公共头" % INC_REL)
@@ -2106,13 +2154,20 @@ def defs_from_text(text: str) -> List[Tuple[str, List[str]]]:
     return out
 
 
-def collect_definitions(root: str) -> Dict[str, List[Tuple[str, List[str]]]]:
+def collect_definitions(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                        ) -> Dict[str, List[Tuple[str, List[str]]]]:
     """扫描 src/ 与 tests/ 收集文件作用域函数定义。
 
     **形参在这里就归一成"类型"**（去掉形参名）：头里的声明与实现里的定义写法
     不同（头写 `int32_t* out`，实现写 `int32_t* out` 同名但也可能改名），两侧
     必须用同一把尺子量，否则每一条都会被误判成"类型不一致"。
+
+    **集合类判据按新集合判断**：定义集合是快照的输入之一，已消失的实现文件
+    不进集合（在**新集合**上该函数确实无定义 ⇒ 判"签名不符"，与重新列举后
+    按新集合判断是同一结论）。
     """
+    if cache is None:
+        cache = new_cache()
     defs: Dict[str, List[Tuple[str, List[str]]]] = {}
     exts = (".cpp", ".c", ".cc", ".cxx", ".h", ".hpp")
     for base in (SRC_REL, TEST_REL):
@@ -2126,8 +2181,9 @@ def collect_definitions(root: str) -> Dict[str, List[Tuple[str, List[str]]]]:
                     continue
                 full = os.path.join(dirpath, name)
                 rel = os.path.relpath(full, root).replace("\\", "/")
-                with open(full, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read()
+                text = cache.get(rel, full)
+                if text is None:
+                    continue                    # 文件已消失：不进定义集合
                 for fname, params in defs_from_text(text):
                     types = [normalize_param_type(p) for p in params]
                     defs.setdefault(fname, []).append((rel, types))
@@ -2149,7 +2205,8 @@ def canon_param_type(text: str, aliases: Dict[str, str],
     return base + "*" * stars
 
 
-def check_signatures(root: str, parsed: Sequence[Tuple[str, HeaderParse]]
+def check_signatures(root: str, parsed: Sequence[Tuple[str, HeaderParse]],
+                     cache: Optional[xmfs.XmSourceCache] = None
                      ) -> Tuple[List[str], List[str], int, int, List[str]]:
     """声明 ↔ 定义签名一致性。
 
@@ -2160,6 +2217,8 @@ def check_signatures(root: str, parsed: Sequence[Tuple[str, HeaderParse]]
 
     返回 (硬失败, 未决, 已配对数, 声明总数, 有定义的公共 API 名单)。
     """
+    if cache is None:
+        cache = new_cache()
     aliases: Dict[str, str] = {}
     decls: Dict[str, List[Tuple[str, int, List[str]]]] = {}
     total = 0
@@ -2173,7 +2232,7 @@ def check_signatures(root: str, parsed: Sequence[Tuple[str, HeaderParse]]
             decls.setdefault(decl.name, []).append(
                 (rel, len(decl.params),
                  [normalize_param_type(p) for p in decl.params]))
-    defs = collect_definitions(root)
+    defs = collect_definitions(root, cache)
     hard: List[str] = []
     undecided: List[str] = []
     paired = 0
@@ -2270,39 +2329,56 @@ def render_defs(version: str, names: Sequence[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def load_defs(path: str) -> List[str]:
-    """读定义集基线（文件不存在时返回空列表）。"""
+def load_defs(path: str, cache: Optional[xmfs.XmSourceCache] = None) -> List[str]:
+    """读定义集基线（文件不存在时返回空列表）。
+
+    **抗 TOCTOU**：基线在 isfile 检查之后被并行删掉时，与"文件不存在"同义 ⇒
+    返回空列表（不崩）。
+    """
+    if cache is None:
+        cache = new_cache()
     if not os.path.isfile(path):
         return []
+    text = cache.get(os.path.basename(path), path)
+    if text is None:
+        return []
     out: List[str] = []
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or line.startswith("---"):
-                continue
-            if line.startswith(("XMath ", "version:", "generator:", "count:")):
-                continue
-            out.append(line)
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("---"):
+            continue
+        if line.startswith(("XMath ", "version:", "generator:", "count:")):
+            continue
+        out.append(line)
     return out
 
 
 def run_gate(root: str, write: bool = False, baseline: Optional[str] = None,
-             quiet: bool = False) -> int:
+             quiet: bool = False,
+             cache: Optional[xmfs.XmSourceCache] = None) -> int:
     """跑一次门禁，返回退出码。"""
 
     def say(*args: object) -> None:
         if not quiet:
             print(*args)
 
+    if cache is None:
+        cache = new_cache()
     root = os.path.abspath(root)
-    headers = read_headers(root)
+    headers = read_headers(root, cache)
     if not headers:
         say("abi SKIPPED: 未找到 %s，无扫描面" % INC_REL)
         say("          未跑不等于通过：本门禁当前什么都没检查")
         return EXIT_GAP
 
-    snap = build_snapshot(root)
+    snap = build_snapshot(root, cache)
     text_now = render_snapshot(snap)
+
+    # 已消失文件的汇总提示（**在结论之前打**：读者先知道"哪些文件没查"，
+    # 再看结论，才不会把"没查"误读成"通过"）。
+    hint = cache.hint()
+    if hint:
+        say(hint)
 
     base_file = baseline or baseline_path(root, snap.version)
     base_rel = os.path.relpath(base_file, root).replace("\\", "/")
@@ -2312,9 +2388,9 @@ def run_gate(root: str, write: bool = False, baseline: Optional[str] = None,
     drift = False
 
     hard, undecided, paired, total, defined_names = check_signatures(
-        root, snap.parsed)
+        root, snap.parsed, cache)
     # 定义集基线对账：已冻结的公共 API 现在没有定义 ⇒ 硬失败（实现被删/改名）。
-    for name in load_defs(defs_file):
+    for name in load_defs(defs_file, cache):
         if name not in defined_names:
             hard.append("%s：定义集基线里有它，现在全树无定义"
                         "（实现被删或改了名字？）" % name)
@@ -2343,9 +2419,14 @@ def run_gate(root: str, write: bool = False, baseline: Optional[str] = None,
                 % snap.version)
             say("     （不带 --write 绝不写文件：历史快照不会被无声覆盖）")
         else:
-            with open(base_file, "r", encoding="utf-8", errors="replace") as f:
-                text_base = f.read()
-            if text_base != text_now:
+            # **抗 TOCTOU**：基线在 isfile 检查之后被并行删掉时，与"基线缺失"
+            # 同义 ⇒ 按"基线缺失"处理（退出码 2），不得崩。
+            text_base = cache.get(base_rel, base_file)
+            if text_base is None:
+                have_base = False
+                say("abi: 基线缺失：%s 已消失（列举与读取之间被并行删除）" % base_rel)
+                say("     未跑不等于通过：本门禁当前没有可比对的基线")
+            elif text_base != text_now:
                 drift = True
                 say("abi DRIFT: 快照与基线不一致（%s）" % base_rel)
                 if not quiet:
@@ -2594,11 +2675,9 @@ def selftest() -> int:
         root = _make_repo(tmp, BASE_HDR, BASE_SRC)
         run_gate(root, write=True, quiet=True)
         base_file = baseline_path(root, "0.1.0")
-        with open(base_file, "r", encoding="utf-8") as f:
-            before = f.read()
+        before = read_text(base_file)
         run_gate(root, quiet=True)               # 不带 --write：不得改文件
-        with open(base_file, "r", encoding="utf-8") as f:
-            after = f.read()
+        after = read_text(base_file)
         if before != after:
             failures += 1
             print("selftest FAILED C2：默认只读被破坏（不带 --write 改了基线）")
@@ -2652,6 +2731,47 @@ def selftest() -> int:
             failures += 1
             print("selftest FAILED C9：位域未建模应判缺口（退出码 2），实得 %d"
                   % rc)
+    # ── TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃 ──
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_abi_vanish_") as tmp:
+        root = _make_repo(tmp, BASE_HDR, BASE_SRC)
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            cache = new_cache()
+            total += 1
+            crashed = False
+            try:
+                run_gate(root, quiet=True, cache=cache)
+            except Exception as exc:          # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+                failures += 1
+                print("selftest FAILED TOCTOU-P1：文件在列举后消失时门禁不得崩溃，"
+                      "实得异常 %r" % (exc,))
+            total += 1
+            if not crashed and cache.vanished_count() < 1:
+                failures += 1
+                print("selftest FAILED TOCTOU-P2：消失的文件必须被跳过并记账，"
+                      "实得 vanished=%d 条" % cache.vanished_count())
+            total += 1
+            if not crashed and "跳过" not in cache.hint():
+                failures += 1
+                print("selftest FAILED TOCTOU-P3：汇总提示必须说明跳过了几个文件，"
+                      "实得 %r" % cache.hint())
+        finally:
+            globals()["read_text"] = orig_read
+
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
         return 1

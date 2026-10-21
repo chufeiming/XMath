@@ -21,18 +21,30 @@ XMath — 工业级数学库内核引擎
    **⑤ 的声明抽取器不在本文件里**（rev2 起）：它取自 tools/gates/ghostapi.py，
    **单一真值源**——两件门禁各写一套解析器，必然出现"这个门禁说 110、那个门禁
    说 130"的静默分叉，而分叉的方向恰好是"少查的那件门禁全绿"。
+   **抗 TOCTOU（rev3）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+   "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+   **门禁崩掉**（退出码非 0、无任何报告）。故读点统一走 tools/xmfs.py 的缓存
+   （**只吞 FileNotFoundError**，权限/编码错误照旧抛出），消失的文件被记进
+   台账并在汇总里报出来。本门禁的判据一半是**内容类**（盒式头、守卫名）、
+   一半是**集合类**（扇出计数、文档索引、守卫名唯一性、公共头集合）——
+   集合类判据按**新集合**重新判断：消失的文件从集合里剔除，既不当成"少一个
+   文件所以更绿"（那是把判据放宽了），也不留在集合里造假红。
 依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile + 同目录 lint.py
-        与 depscan.py + **tools/gates/ghostapi.py**（声明抽取器的单一真值源））
+        与 depscan.py + **tools/gates/ghostapi.py**（声明抽取器的单一真值源）
+        + **tools/xmfs.py**（抗 TOCTOU 读点基元，只用标准库））
 导出:   CLI：plancheck.py --root <源码根> [--selftest]
 不变量: 1) 扫描面为空时退出码 2（未跑不等于通过）；2) 扇出豁免只做减法，
         资格由四条硬核对判定，核对不过照样计入；3) 镜像判据在公共头尚未落地
         时整体 SKIPPED，不得误判为红（并行期不许假红）；4) 镜像判据的抽取器
-        取不到时**判红**（判据失效的默认方向是保守的一侧，不是"没查就是过"）。
+        取不到时**判红**（判据失效的默认方向是保守的一侧，不是"没查就是过"）；
+        5) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
    2026-10-21  rev2  镜像判据改用 ghostapi 的抽取器（修"参数表跨行"漏检）；
                 tools/gates/ 扇出独立阈值（软 16 / 硬 24，旧值 8/12）。
+   2026-10-21  rev3  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并
+                计数、不崩；集合类判据按新集合判断）+ 端到端自测。
 ==============================================================================*/
 """
 
@@ -49,6 +61,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lint  # noqa: E402  (路径已就位)
 import depscan  # noqa: E402  (白名单是唯一一份，plancheck 只核对不复制)
+import xmfs  # noqa: E402  (抗 TOCTOU 读点基元：只用标准库，是依赖图的叶子)
 
 # 公开声明的抽取器取自 tools/gates/ghostapi.py（**单一真值源**，见盒式头说明）。
 # 为什么不自己再写一份：镜像判据此前用 lint.iter_fn_declarations 抽取声明，
@@ -122,16 +135,34 @@ class Issue(NamedTuple):
 
 
 def read_text(path: str) -> str:
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return f.read()
+    """严格读（UTF-8，坏字节替换）。门禁不因编码问题崩掉。
+
+    抗 TOCTOU 的读点走 tools/xmfs.py 的 XmSourceCache.get（只吞
+    FileNotFoundError）；本函数保留为**低层读**，自测靠替换它来模拟"列举后、
+    读取前被并行删除"。
+    """
+    return xmfs.read_text(path)
+
+
+def new_cache() -> xmfs.XmSourceCache:
+    """本门禁的读点缓存（读点经 tools/xmfs.py 的统一安全入口）。"""
+    return xmfs.XmSourceCache(tool="plancheck", reader=lambda path: read_text(path))
 
 
 def rel_of(root: str, path: str) -> str:
     return os.path.relpath(path, root).replace("\\", "/")
 
 
-def list_headers(root: str) -> List[Tuple[str, str]]:
-    """列出全部 .h/.hpp：(相对路径, 绝对路径)。"""
+def list_headers(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                 ) -> List[Tuple[str, str]]:
+    """列出全部 .h/.hpp：(相对路径, 绝对路径)。
+
+    **集合类判据按新集合判断**：已消失的文件不进集合——守卫名唯一性、镜像判据
+    的公共头集合都是**以文件集合为分母**的判据，把消失的文件留在集合里会造出
+    假红（"守卫名与另一个头重名"，可那个头已经不存在了）。
+    """
+    if cache is None:
+        cache = new_cache()
     out: List[Tuple[str, str]] = []
     for base in ("include", "src", "tests", "tools"):
         base_dir = os.path.join(root, base)
@@ -144,17 +175,27 @@ def list_headers(root: str) -> List[Tuple[str, str]]:
                     continue
                 full = os.path.join(dirpath, name)
                 out.append((rel_of(root, full), full))
-    return out
+    return cache.existing_set(out)
 
 
 # ── ① L007 盒式头 ─────────────────────────────────────────────────────────
 
-def check_box_headers(root: str) -> Tuple[List[Issue], List[Issue]]:
-    """盒式头七字段 + 识别串（复用 lint.py 的唯一实现）。"""
+def check_box_headers(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                      ) -> Tuple[List[Issue], List[Issue]]:
+    """盒式头七字段 + 识别串（复用 lint.py 的唯一实现）。
+
+    **内容类判据**：文件在列举后消失 ⇒ 它已不存在 ⇒ 不再可能违反"自己缺哪个
+    字段" ⇒ 跳过（但已被记进消失台账，汇总里会报出来）。
+    """
+    if cache is None:
+        cache = new_cache()
     errors: List[Issue] = []
     warns: List[Issue] = []
-    for rel, full in list_headers(root):
-        for v in lint.check_box_header(rel, read_text(full)):
+    for rel, full in list_headers(root, cache):
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                            # 文件已消失：跳过，不崩
+        for v in lint.check_box_header(rel, raw):
             errors.append(Issue(v.rel, v.line, v.rule, "ERROR", v.detail))
     for base in ("src", "tests", "tools"):
         base_dir = os.path.join(root, base)
@@ -167,7 +208,10 @@ def check_box_headers(root: str) -> Tuple[List[Issue], List[Issue]]:
                     continue
                 full = os.path.join(dirpath, name)
                 rel = rel_of(root, full)
-                for v in lint.check_box_header(rel, read_text(full)):
+                raw = cache.get(rel, full)
+                if raw is None:
+                    continue                    # 文件已消失：跳过，不崩
+                for v in lint.check_box_header(rel, raw):
                     errors.append(Issue(v.rel, v.line, v.rule, "ERROR", v.detail))
     return errors, warns
 
@@ -201,7 +245,8 @@ def guard_for(rel: str) -> str:
     return "_".join(segs) + "_H"
 
 
-def check_guards(root: str) -> Tuple[List[Issue], List[Issue]]:
+def check_guards(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                ) -> Tuple[List[Issue], List[Issue]]:
     """L014：每个 .h 恰有一种守卫形态，且守卫名由路径派生、跨头唯一。
 
     **三轮的顺序是纪律**：
@@ -212,14 +257,22 @@ def check_guards(root: str) -> Tuple[List[Issue], List[Issue]]:
       第三轮 路径派生。
     本仓**禁纯 `#pragma once`**：守卫名要能当契约被静态校验，
     `#pragma once` 没有宏名，无从校验、无从比对唯一性。
+
+    **集合类判据**：第二、三轮以"全部头"为集合；已消失的头不进集合（否则会
+    造出"守卫名与一个已经不存在的头重名"的假红）。
     """
+    if cache is None:
+        cache = new_cache()
     errors: List[Issue] = []
     warns: List[Issue] = []
     found: List[Tuple[str, str]] = []          # (rel, 守卫名)
 
     # 第一轮：形态
-    for rel, full in list_headers(root):
-        lines = read_text(full).split("\n")
+    for rel, full in list_headers(root, cache):
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                            # 文件已消失：跳过，不崩
+        lines = raw.split("\n")
         guard = None
         paired = False
         for i, ln in enumerate(lines):
@@ -313,13 +366,21 @@ def tree_of(rel: str) -> str:
     return rel.replace("\\", "/").split("/")[0]
 
 
-def check_fanout(root: str, exempt: Optional[Dict[str, str]] = None) -> Tuple[List[Issue], List[Issue]]:
-    """目录扇出（软阈告警 / 硬阈判红 / 余量 ≤2 悬崖告警）。
+def check_fanout(root: str, exempt: Optional[Dict[str, str]] = None,
+                 cache: Optional[xmfs.XmSourceCache] = None
+                 ) -> Tuple[List[Issue], List[Issue]]:
+    """目录扇出（软阈告警 / 硬阈判红 / 余量 <=2 悬崖告警）。
 
     豁免只在这里**做减法**，不做"谁有资格豁免"的判断：资格由
     check_fanout_exempt 逐条核对，核对不过的那条照样计入。
     减法与核对分开，是为了让"少算一个文件"必须先在台账里留下可核对的理由。
+
+    **集合类判据按新集合判断**：扇出计数以"该目录下的同类文件集合"为判据，
+    已消失的文件不进集合（它已经不在那个目录里了）——既不当成"少一个文件所以
+    更绿"（那是把判据放宽了），也不留在集合里造出"其实没超阈"的假绿。
     """
+    if cache is None:
+        cache = new_cache()
     if exempt is None:
         exempt = FANOUT_EXEMPT
     errors: List[Issue] = []
@@ -335,7 +396,9 @@ def check_fanout(root: str, exempt: Optional[Dict[str, str]] = None) -> Tuple[Li
                 continue
             tree = tree_of(rel)
             exts = countable_exts(tree)
-            names = sorted(f for f in files if f.endswith(exts))
+            listed = [(rel_of(root, os.path.join(dirpath, f)), os.path.join(dirpath, f))
+                      for f in sorted(files) if f.endswith(exts)]
+            names = [os.path.basename(p[0]) for p in cache.existing_set(listed)]
             if not names:
                 continue
             soft, hard = fanout_thresholds(rel)
@@ -365,24 +428,31 @@ def check_fanout(root: str, exempt: Optional[Dict[str, str]] = None) -> Tuple[Li
     return errors, warns
 
 
-def gate_scripts(root: str) -> Optional[Set[str]]:
+def gate_scripts(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                ) -> Optional[Set[str]]:
     """从 tools/verify.py 的 GATES 数据表取全部门禁脚本的文件名。
 
     为什么读它：豁免的**反向**判据必须是机械的——"门禁本体不得被豁免"。
     若这条靠自觉，登记一行 tools/lint.py 就能把一道门禁从扇出里抹掉且不留痕迹。
     取不到（文件不在 / 读失败 / 表被改写）时返回 None，调用方**只告警、不豁免**：
     判据失效时的默认方向必须是保守的一侧，否则"解析失败"会退化成"全部豁免"。
+
+    **抗 TOCTOU**：verify.py 在列举后被并行删掉时同样取不到 => 返回 None（不豁免），
+    不得崩。
     """
-    path = os.path.join(root, "tools", "verify.py")
-    try:
-        text = read_text(path)
-    except OSError:
+    if cache is None:
+        cache = new_cache()
+    rel = "tools/verify.py"
+    path = os.path.join(root, rel.replace("/", os.sep))
+    text = cache.get(rel, path)
+    if text is None:
         return None
     names = set(os.path.basename(p.replace("\\", "/")) for p in RE_GATE_SCRIPT.findall(text))
     return names or None
 
 
-def check_fanout_exempt(root: str, exempt: Optional[Dict[str, str]] = None
+def check_fanout_exempt(root: str, exempt: Optional[Dict[str, str]] = None,
+                        cache: Optional[xmfs.XmSourceCache] = None
                         ) -> Tuple[List[Issue], List[Issue]]:
     """扇出豁免台账的**四条硬核对**，外加每次运行复现一行登记。
 
@@ -393,14 +463,18 @@ def check_fanout_exempt(root: str, exempt: Optional[Dict[str, str]] = None
       ② 文件真实存在 —— 改名/删除后条目必须跟着删；
       ③ 不是门禁本体 —— 门禁必须计入扇出（机械取自 tools/verify.py 的 GATES 表）；
       ④ 仍然必要     —— 所在目录扣除豁免后若已回到软阈以内，条目判红要求删除。
+
+    **集合类判据**：第④条以"所在目录的文件集合"为分母，已消失的文件不进集合。
     """
+    if cache is None:
+        cache = new_cache()
     if exempt is None:
         exempt = FANOUT_EXEMPT
     errors: List[Issue] = []
     warns: List[Issue] = []
     if not exempt:
         return errors, warns
-    gates = gate_scripts(root)
+    gates = gate_scripts(root, cache)
     if gates is None:
         warns.append(Issue("tools/verify.py", 1, "FANOUT_EXEMPT", "WARN",
                            "读不到 tools/verify.py 的 GATES 表：本次跳过"
@@ -429,10 +503,14 @@ def check_fanout_exempt(root: str, exempt: Optional[Dict[str, str]] = None
                            "已登记豁免，不计入扇出 —— %s" % reason))
         soft, _hard = fanout_thresholds(parent)
         try:
-            names = [f for f in os.listdir(os.path.join(root, parent.replace("/", os.sep)))
-                     if f.endswith(countable_exts(tree_of(parent)))]
+            parent_dir = os.path.join(root, parent.replace("/", os.sep))
+            listed = [("%s/%s" % (parent, f), os.path.join(parent_dir, f))
+                      for f in sorted(os.listdir(parent_dir))
+                      if f.endswith(countable_exts(tree_of(parent)))]
         except OSError:
             continue
+        # 集合类判据按新集合判断：已消失的文件不进"该目录的文件集合"。
+        names = [os.path.basename(p[0]) for p in cache.existing_set(listed)]
         left = len([f for f in names if "%s/%s" % (parent, f) in exempt])
         if len(names) - left <= soft:
             errors.append(Issue("tools/plancheck.py", 1, "FANOUT_EXEMPT", "ERROR",
@@ -474,12 +552,22 @@ def title_compatible(a: str, b: str) -> bool:
     return _is_subseq(na, nb) or _is_subseq(nb, na)
 
 
-def parse_doc_index(root: str) -> Tuple[Optional[List[Tuple[str, str]]], List[str]]:
-    """解析 00 篇 §7 的索引表。返回 (条目列表, 说明)。条目 = (编号, 标题)。"""
+def parse_doc_index(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                    ) -> Tuple[Optional[List[Tuple[str, str]]], List[str]]:
+    """解析 00 篇 §7 的索引表。返回 (条目列表, 说明)。条目 = (编号, 标题)。
+
+    **抗 TOCTOU**：索引文件（判据的**输入**，不是被检查的对象）在列举后被并行
+    删掉时，与"文件不在"同义 => 本判据**无扫描面**（返回 None + 说明），
+    不得崩。
+    """
+    if cache is None:
+        cache = new_cache()
     path = os.path.join(root, DOC_INDEX_REL.replace("/", os.sep))
     if not os.path.isfile(path):
         return None, ["未找到 %s，文档索引一致性判据无扫描面" % DOC_INDEX_REL]
-    text = read_text(path)
+    text = cache.get(DOC_INDEX_REL, path)
+    if text is None:
+        return None, ["%s 已消失，文档索引一致性判据无扫描面" % DOC_INDEX_REL]
     m = RE_DOC_SECTION.search(text)
     if not m:
         return None, ["%s 未找到 §7 文档索引节，文档索引一致性判据无扫描面" % DOC_INDEX_REL]
@@ -504,7 +592,8 @@ def parse_doc_index(root: str) -> Tuple[Optional[List[Tuple[str, str]]], List[st
     return entries, []
 
 
-def check_doc_index(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
+def check_doc_index(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                   ) -> Tuple[List[Issue], List[Issue], List[str]]:
     """文档索引一致性：§7 索引表与 txt/XMath/ 实际 .md 文件逐一对齐。
 
     对齐口径（两把尺子，缺一不可）：
@@ -513,11 +602,17 @@ def check_doc_index(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
       ② **标题相符**：文件的标题部分与索引标题归一后相等（去掉强调标记与
          括号内限定语——索引标题里带"（进度唯一事实源）"这类限定语，
          而文件名不带）。
+
+    **集合类判据按新集合判断**："实际 .md 文件集合"本身就是判据的一半，已消失
+    的 .md 文件不进集合（它已经不在那个目录里了）——既不当成"少一个文件所以
+    更绿"，也不留在集合里造出"索引登记了但文件没了"的假红。
     """
+    if cache is None:
+        cache = new_cache()
     errors: List[Issue] = []
     warns: List[Issue] = []
     notes: List[str] = []
-    entries, parse_notes = parse_doc_index(root)
+    entries, parse_notes = parse_doc_index(root, cache)
     notes += parse_notes
     if entries is None:
         return errors, warns, notes
@@ -525,9 +620,10 @@ def check_doc_index(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
     doc_dir = os.path.join(root, "txt", "XMath")
     actual: Dict[str, List[str]] = {}
     if os.path.isdir(doc_dir):
-        for name in sorted(os.listdir(doc_dir)):
-            if not name.endswith(".md"):
-                continue
+        listed = [("txt/XMath/%s" % name, os.path.join(doc_dir, name))
+                  for name in sorted(os.listdir(doc_dir)) if name.endswith(".md")]
+        for rel_doc, _full in cache.existing_set(listed):
+            name = os.path.basename(rel_doc)
             num = name[:2]
             actual.setdefault(num, []).append(name)
 
@@ -594,8 +690,14 @@ def check_build_dirs(root: str) -> Tuple[List[Issue], List[Issue]]:
     return errors, warns
 
 
-def _public_headers(root: str) -> List[Tuple[str, str]]:
-    """列出公共头 [(仓库相对路径, 绝对路径)]。"""
+def _public_headers(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                    ) -> List[Tuple[str, str]]:
+    """列出公共头 [(仓库相对路径, 绝对路径)]。
+
+    **集合类判据按新集合判断**：已消失的公共头不进集合。
+    """
+    if cache is None:
+        cache = new_cache()
     out: List[Tuple[str, str]] = []
     inc_root = os.path.join(root, "include", "XMath")
     if not os.path.isdir(inc_root):
@@ -607,7 +709,7 @@ def _public_headers(root: str) -> List[Tuple[str, str]]:
                 continue
             full = os.path.join(dirpath, name)
             out.append((rel_of(root, full), full))
-    return out
+    return cache.existing_set(out)
 
 
 def header_declarations(raw: str) -> Tuple[List[Tuple[str, int, int]], int]:
@@ -646,19 +748,26 @@ def header_declarations(raw: str) -> Tuple[List[Tuple[str, int, int]], int]:
     return decls, len(all_decls) - len(c_decls)
 
 
-def mirror_declarations(root: str) -> Tuple[Dict[str, List[Tuple[str, int, int]]], int, int]:
+def mirror_declarations(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                        ) -> Tuple[Dict[str, List[Tuple[str, int, int]]], int, int]:
     """公共头的公开声明清单。返回 (每头声明列表, 公共头数, extern "C" 之外的声明数)。"""
+    if cache is None:
+        cache = new_cache()
     out: Dict[str, List[Tuple[str, int]]] = {}
     outside = 0
-    headers = _public_headers(root)
+    headers = _public_headers(root, cache)
     for rel, full in headers:
-        decls, out_cnt = header_declarations(read_text(full))
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                            # 文件已消失：不进声明集合
+        decls, out_cnt = header_declarations(raw)
         out[rel] = decls
         outside += out_cnt
-    return out, len(headers), outside
+    return out, len(out), outside
 
 
-def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
+def check_mirror(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                 ) -> Tuple[List[Issue], List[Issue], List[str]]:
     """公共头的每个公开函数声明，必须在 src/<模块>/ 有定义（或头里标注"未实现"）。
 
     XK 的对应判据只到**目录级**且只**告警**（"src/<Mod> 尚无实现目录"），
@@ -668,7 +777,15 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
     **并行期不许假红**：公共头尚未落地时（include/XMath/ 下无任何 .h），
     本判据整体返回 SKIPPED 语义（第三个返回值里有说明），不判红。
     **抽取器取不到时反过来判红**：判据失效的默认方向是保守的一侧。
+
+    **集合类判据按新集合判断**：公共头集合与实现文件集合都是判据的输入；已消失
+    的文件不进集合（它已经不在树里了）。注意这**不是**"少一个文件所以更绿"：
+    头若消失，它的声明一并从集合里消失（该头已不存在，不再能违反"声明缺定义"）；
+    实现若消失，它的定义也随之消失（在**新集合**上该声明确实没有定义 ⇒ 判红，
+    这与"重新列举后按新集合判断"是同一结论，不是假红）。
     """
+    if cache is None:
+        cache = new_cache()
     errors: List[Issue] = []
     warns: List[Issue] = []
     notes: List[str] = []
@@ -679,11 +796,15 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
                             "未跑不等于通过"))
         return errors, warns, notes
 
-    decls_by_header, header_count, outside = mirror_declarations(root)
+    decls_by_header, header_count, outside = mirror_declarations(root, cache)
     if header_count == 0:
         notes.append("公共头↔实现镜像：include/XMath/ 下暂无 .h，本判据跳过"
                      "（无扫描面，不是通过）")
         return errors, warns, notes
+
+    # 头路径表：与 mirror_declarations 用**同一处**列举结果，保证缓存键一致
+    # （同一个文件必须命中同一条缓存记录，否则会二次读盘、二次面对"已消失"）。
+    header_paths = {rel: full for rel, full in _public_headers(root, cache)}
 
     # 模块目录 -> 该模块的实现源文件文本
     impl_text: Dict[str, List[str]] = {}
@@ -696,14 +817,23 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
                 if not name.endswith((".cpp", ".cc", ".cxx")):
                     continue
                 full = os.path.join(dirpath, name)
-                impl_text.setdefault(mod, []).append(read_text(full))
+                rel = rel_of(root, full)
+                raw = cache.get(rel, full)
+                if raw is None:
+                    continue                # 文件已消失：不进实现集合
+                impl_text.setdefault(mod, []).append(raw)
 
     checked = 0
     missing = 0
     for rel in sorted(decls_by_header):
         parts = rel.split("/")
         mod = parts[2] if len(parts) > 3 else ""
-        raw = read_text(os.path.join(root, rel.replace("/", os.sep)))
+        full = header_paths.get(rel)
+        if full is None:
+            continue                        # 文件已消失：不进声明集合
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                        # 文件已消失：不进声明集合
         code, _comments = lint.scan_source(raw)
         lines = raw.split("\n")
         for name, lineno, anchor in decls_by_header[rel]:
@@ -753,18 +883,26 @@ def _norm_ref(s: str) -> str:
     return s.rstrip("/")
 
 
-def parse_cross_layer_doc(root: str) -> Tuple[Optional[List[Tuple[str, str, str]]], List[str]]:
+def parse_cross_layer_doc(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                          ) -> Tuple[Optional[List[Tuple[str, str, str]]], List[str]]:
     """解析 24 篇 §3 的在册例外表，返回 [(kind, 从, 到), ...]。
 
     **kind 的机械判据**：§3 表的「到」列**带反引号**者 = `allow`
     （允许的向下跨层依赖，"到"是模块或模块内路径）；**不带反引号**者 = `deny`
     （登记为"不依赖/不跨层"的禁止对，"到"是括注说明，目标模块只在代码侧登记）。
+
+    **抗 TOCTOU**：24 篇（判据的**输入**）在列举后被并行删掉时，与"文件不在"
+    同义 => 本判据**无扫描面**（返回 None + 说明），不得崩。
     """
+    if cache is None:
+        cache = new_cache()
     rel = depscan.CROSS_LAYER_DOC_REL
     path = os.path.join(root, rel.replace("/", os.sep))
     if not os.path.isfile(path):
         return None, ["未找到 %s，跨层例外两处一致性判据无扫描面" % rel]
-    text = read_text(path)
+    text = cache.get(rel, path)
+    if text is None:
+        return None, ["%s 已消失，跨层例外两处一致性判据无扫描面" % rel]
     m = re.search(r"^##\s*3[.、]\s", text, re.M)
     if not m:
         return None, ["%s 未找到 §3 例外表，跨层例外两处一致性判据无扫描面" % rel]
@@ -799,7 +937,8 @@ def parse_cross_layer_doc(root: str) -> Tuple[Optional[List[Tuple[str, str, str]
     return rows, []
 
 
-def check_cross_layer_allow(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
+def check_cross_layer_allow(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                            ) -> Tuple[List[Issue], List[Issue], List[str]]:
     """跨层例外**两处一致**（24 篇 §3 在册表 ↔ tools/depscan.py 白名单）。
 
     24 篇 §3 明文：例外必须**在 24 篇登记**与**在 depscan.py 白名单**两处一致，
@@ -812,12 +951,17 @@ def check_cross_layer_allow(root: str) -> Tuple[List[Issue], List[Issue], List[s
       ④ 白名单里的每条 deny，24 篇都要有登记；
       ⑤ 数量相等（重复登记也算不一致）。
     另：白名单条目的理由不得为空（例外是登记，不是额度）。
+
+    **集合类判据**：两处例外表是**集合对集合**的比对；24 篇在扫描期间消失时
+    本判据**无扫描面**（返回说明，不判红也不放过）。
     """
+    if cache is None:
+        cache = new_cache()
     errors: List[Issue] = []
     warns: List[Issue] = []
     notes: List[str] = []
     rel = depscan.CROSS_LAYER_DOC_REL
-    doc_rows, parse_notes = parse_cross_layer_doc(root)
+    doc_rows, parse_notes = parse_cross_layer_doc(root, cache)
     notes += parse_notes
     if doc_rows is None:
         return errors, warns, notes
@@ -1231,6 +1375,51 @@ def selftest() -> int:
         expect(any("不依赖某层" in e.detail for e in errors),
                "EXC-P3：24 篇少登记一条 deny ⇒ 判红")
 
+    # ── TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃 ──
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_vanish_") as tmp:
+        _write(os.path.join(tmp, "include", "XMath", "Core", "A.h"),
+               BOX % "A.h" + "#ifndef XMATH_CORE_A_H\n#define XMATH_CORE_A_H\n#endif\n")
+        _write(os.path.join(tmp, "src", "Core", "A.cpp"), "void f() {}\n")
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            cache = new_cache()
+            total += 1
+            crashed = False
+            try:
+                check_box_headers(tmp, cache)
+                check_guards(tmp, cache)
+                check_fanout(tmp, cache=cache)
+            except Exception as exc:          # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+                failures += 1
+                print("selftest FAILED TOCTOU-P1：文件在列举后消失时门禁不得崩溃，"
+                      "实得异常 %r" % (exc,))
+            total += 1
+            if not crashed and cache.vanished_count() < 1:
+                failures += 1
+                print("selftest FAILED TOCTOU-P2：消失的文件必须被跳过并记账，"
+                      "实得 vanished=%d 条" % cache.vanished_count())
+            total += 1
+            if not crashed and "跳过" not in cache.hint():
+                failures += 1
+                print("selftest FAILED TOCTOU-P3：汇总提示必须说明跳过了几个文件，"
+                      "实得 %r" % cache.hint())
+        finally:
+            globals()["read_text"] = orig_read
+
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
         return 1
@@ -1279,27 +1468,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     warns: List[Issue] = []
     notes: List[str] = []
 
-    box_err, box_warn = check_box_headers(root)
+    cache = new_cache()
+    box_err, box_warn = check_box_headers(root, cache)
     errors += box_err
     warns += box_warn
-    guard_err, guard_warn = check_guards(root)
+    guard_err, guard_warn = check_guards(root, cache)
     errors += guard_err
     warns += guard_warn
-    fan_err, fan_warn = check_fanout(root)
+    fan_err, fan_warn = check_fanout(root, cache=cache)
     errors += fan_err
     warns += fan_warn
-    ex_err, ex_warn = check_fanout_exempt(root)
+    ex_err, ex_warn = check_fanout_exempt(root, cache=cache)
     errors += ex_err
     warns += ex_warn
-    doc_err, doc_warn, doc_notes = check_doc_index(root)
+    doc_err, doc_warn, doc_notes = check_doc_index(root, cache)
     errors += doc_err
     warns += doc_warn
     notes += doc_notes
-    mir_err, mir_warn, mir_notes = check_mirror(root)
+    mir_err, mir_warn, mir_notes = check_mirror(root, cache)
     errors += mir_err
     warns += mir_warn
     notes += mir_notes
-    exc_err, exc_warn, exc_notes = check_cross_layer_allow(root)
+    exc_err, exc_warn, exc_notes = check_cross_layer_allow(root, cache)
     errors += exc_err
     warns += exc_warn
     notes += exc_notes
@@ -1307,6 +1497,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     errors += bld_err
     warns += bld_warn
 
+    # 已消失文件的汇总提示（**在违例之前打**：读者先知道"哪些文件没查"，
+    # 再看违例，才不会把"没查"误读成"通过"）。
+    hint = cache.hint()
+    if hint:
+        print(hint)
     for e in errors:
         print("ERROR %s:%d %s: %s" % (e.rel, e.line, e.rule, e.detail))
     for w in warns:

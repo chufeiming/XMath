@@ -23,13 +23,23 @@ XMath — 工业级数学库内核引擎
         若按解码后的值判，转义就判不出来了，规避手段形同虚设；
      ③ 报告只给**码位与字符名**，不给原字符：把 `⇒` 原样打进诊断，在 GBK 控制台
         上会当场崩掉本门禁（自己把自己弄崩，正是本门禁要防的事）。
+
+   **抗 TOCTOU（rev2）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+   "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+   **门禁崩掉**（退出码非 0、无任何报告）。故读点统一走 tools/xmfs.py 的缓存
+   （**只吞 FileNotFoundError**，权限/编码错误照旧抛出），消失的文件被记进
+   台账并在汇总里报出来——本门禁尤其不能把"没扫到"说成"扫过且干净"。
 依赖:   Python 3.8+（仅标准库 argparse/ast/os/sys/tempfile/unicodedata）
+        + 同仓 tools/xmfs.py（抗 TOCTOU 读点基元，只用标准库）
 导出:   CLI：gbkscan.py --root <源码根> [--selftest]
 不变量: 1) 扫描面为空时退出码 2（未跑不等于通过）；2) 本门禁自身**永不自红**
-        （诊断文案只用 GBK 可编码字符 + 码位）；3) 规避手段必须在报错里给出。
+        （诊断文案只用 GBK 可编码字符 + 码位）；3) 规避手段必须在报错里给出；
+        4) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
+   2026-10-21  rev2  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并
+                       计数、不崩）+ 端到端自测。
 ==============================================================================*/
 """
 
@@ -40,6 +50,15 @@ import sys
 import tempfile
 import unicodedata
 from typing import List, NamedTuple, Optional, Sequence, Tuple
+
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+
+# 共享的文件访问基元（读点缓存 + 消失文件台账）：只用标准库，是依赖图的叶子。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import xmfs  # noqa: E402  (路径已就位)
 
 BAD_ENCODING = "gbk"          # 本机 Windows 区域编码；管道下 stdout 用它写
 
@@ -121,10 +140,30 @@ def gbk_bad_chars(text: str) -> List[str]:
     return bad
 
 
-def scan_file(path: str, rel: str) -> List[Hit]:
-    """扫一个 .py 文件的 print 字面量。"""
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        src = f.read()
+def read_text(path: str) -> str:
+    """严格读（UTF-8，坏字节替换）。门禁不因编码问题崩掉。
+
+    抗 TOCTOU 的读点走 tools/xmfs.py 的 XmSourceCache.get（只吞
+    FileNotFoundError）；本函数保留为**低层读**，自测靠替换它来模拟"列举后、
+    读取前被并行删除"。
+    """
+    return xmfs.read_text(path)
+
+
+def new_cache() -> xmfs.XmSourceCache:
+    """本门禁的读点缓存（读点经 tools/xmfs.py 的统一安全入口）。"""
+    return xmfs.XmSourceCache(tool="gbkscan", reader=lambda path: read_text(path))
+
+
+def scan_file(path: str, rel: str, cache: xmfs.XmSourceCache) -> List[Hit]:
+    """扫一个 .py 文件的 print 字面量。
+
+    文件已消失时返回空清单并记进消失台账：**不得崩**（崩掉的话上层分不清是
+    "判据失败"还是"工具崩了"）。
+    """
+    src = cache.get(rel, path)
+    if src is None:
+        return []                              # 文件已消失：跳过，不崩
     try:
         tree = ast.parse(src, filename=path)
     except SyntaxError as exc:
@@ -151,8 +190,14 @@ def scan_file(path: str, rel: str) -> List[Hit]:
     return hits
 
 
-def scan(tools_dir: str, root: str) -> List[Hit]:
-    """扫 tools_dir 下全部 .py。"""
+def scan(tools_dir: str, root: str, cache: Optional[xmfs.XmSourceCache] = None) -> List[Hit]:
+    """扫 tools_dir 下全部 .py。
+
+    **集合类判据按新集合判断**：已消失的文件不进扫描集合（文件集合本身就是
+    "扫了多少个 .py"这个读数的分母，留着它会虚报覆盖面）。
+    """
+    if cache is None:
+        cache = new_cache()
     hits: List[Hit] = []
     for dirpath, dirs, files in os.walk(tools_dir):
         dirs.sort()
@@ -161,7 +206,7 @@ def scan(tools_dir: str, root: str) -> List[Hit]:
                 continue
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root).replace("\\", "/")
-            hits += scan_file(full, rel)
+            hits += scan_file(full, rel, cache)
     return hits
 
 
@@ -215,6 +260,49 @@ def selftest() -> int:
             if names[cid] in got:
                 failures += 1
                 print("selftest FAILED %s 假红（不该命中却命中）：%s" % (cid, desc))
+    # ── TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃 ──
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_gbkscan_vanish_") as tmp:
+        with open(os.path.join(tmp, "case_vanish.py"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("print('plain ascii')\n")
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            cache = new_cache()
+            total += 1
+            crashed = False
+            try:
+                scan(tmp, tmp, cache)
+            except Exception as exc:          # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+                failures += 1
+                print("selftest FAILED TOCTOU-P1：文件在列举后消失时门禁不得崩溃，"
+                      "实得异常 %r" % (exc,))
+            total += 1
+            if not crashed and cache.vanished_count() < 1:
+                failures += 1
+                print("selftest FAILED TOCTOU-P2：消失的文件必须被跳过并记账，"
+                      "实得 vanished=%d 条" % cache.vanished_count())
+            total += 1
+            if not crashed and "跳过" not in cache.hint():
+                failures += 1
+                print("selftest FAILED TOCTOU-P3：汇总提示必须说明跳过了几个文件，"
+                      "实得 %r" % cache.hint())
+        finally:
+            globals()["read_text"] = orig_read
+
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
         return 1
@@ -259,7 +347,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("            未跑不等于通过：本门禁当前什么都没检查")
         return 2
 
-    hits = scan(tools, root)
+    cache = new_cache()
+    hits = scan(tools, root, cache)
+    # 已消失文件的汇总提示（**在命中之前打**：读者先知道"哪些文件没查"，
+    # 再看命中，才不会把"没查"误读成"通过"）。
+    hint = cache.hint()
+    if hint:
+        print(hint)
     for h in hits:
         print("ERROR %s:%d print 字面量含 gbk 不可编码字符（%s）——"
               "ctest 管道下会崩掉整个门禁" % (h.rel, h.line, h.chars))

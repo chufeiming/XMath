@@ -56,20 +56,32 @@ XMath — 工业级数学库内核引擎
 
    **退出码 2 = SKIPPED，绝不等于通过**：扫描面为空、找不到编译器、或当前没有
    已实现数值函数（只有 L0 契约底座）时，一律返回 2 并写明"未跑不等于通过"。
+
+   **抗 TOCTOU（rev3）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+   "列目录 -> 读文件"之间的窗口里文件消失 ⇒ 未捕获的 FileNotFoundError ⇒
+   **门禁崩掉**（退出码非 0、无任何报告）。故读点统一走 tools/xmfs.py 的缓存
+   （**只吞 FileNotFoundError**，权限/编码错误照旧抛出——此前本门禁 catch 的是
+   整个 OSError，那会把"读不到"伪装成"读过了"，比崩掉更坏），消失的文件被记进
+   台账并在汇总里报出来。**公共头集合与实现集合都是集合类判据**（覆盖面判据
+   以公共头集合为分母），已消失的文件不进集合 ⇒ 按**新集合**重新判断。
 依赖:   Python 3.8+（仅标准库 argparse/math/os/re/struct/subprocess/sys/tempfile）
+        + 同仓 tools/xmfs.py（抗 TOCTOU 读点基元，只用标准库）
 导出:   CLI：numcheck.py --root <目录> [--families <登记表>] [--selftest]
 不变量: 1) 族登记表只由人手改，本脚本**永不写它**；
         2) 退出码 2 = SKIPPED（未跑不等于通过）；1 = 有判红；0 = 全绿；
         3) 报告必须写明本次使用的 oracle 强度级别；
         4) 阈值按族配置，无全局常量；
         5) 探针源码与产物全部落系统临时目录，跑完清理，**绝不写仓库内**；
-        6) 族作用域内的每个公共函数必须落在"受测入口集 ∪ 豁免集"里，否则判红。
+        6) 族作用域内的每个公共函数必须落在"受测入口集 ∪ 豁免集"里，否则判红；
+        7) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（G7 落地）：覆盖面 + 双阈值 + ULP + 收敛阶 + 判据自测。
    2026-10-21  rev2  补**矩阵型探针形态**：登记表升 v2（新增入口集/豁免集两列），
                 段 1 判据按族表的声明核对（不再只看签名形状），段 2 新增矩阵
                 形态（两段式 + 解析已知谱 / MPFR 逐元素参照）。
+   2026-10-21  rev3  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并
+                计数、不崩；覆盖面按新集合判断）+ 端到端自测。
 ==============================================================================*/
 """
 
@@ -82,6 +94,16 @@ import subprocess
 import sys
 import tempfile
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+
+# 共享的文件访问基元（读点缓存 + 消失文件台账）：只用标准库，是依赖图的叶子。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_TOOLS = os.path.dirname(_HERE)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import xmfs  # noqa: E402  (路径已就位)
 
 GATE_NAME = "numcheck"
 REGISTRY_RELPATH = "tools/gates/numcheck-families.txt"
@@ -393,8 +415,30 @@ def _decls_in(code: str, rel: str) -> List[FuncDecl]:
     return out
 
 
-def scan_public_functions(include_dir: str, root: str) -> List[FuncDecl]:
-    """扫 include/XMath 下所有公共头，取全部公共函数声明。"""
+def read_text(path: str) -> str:
+    """严格读（UTF-8，坏字节替换）。门禁不因编码问题崩掉。
+
+    抗 TOCTOU 的读点走 tools/xmfs.py 的 XmSourceCache.get（只吞
+    FileNotFoundError）；本函数保留为**低层读**，自测靠替换它来模拟"列举后、
+    读取前被并行删除"。
+    """
+    return xmfs.read_text(path)
+
+
+def new_cache() -> xmfs.XmSourceCache:
+    """本门禁的读点缓存（读点经 tools/xmfs.py 的统一安全入口）。"""
+    return xmfs.XmSourceCache(tool="numcheck", reader=lambda path: read_text(path))
+
+
+def scan_public_functions(include_dir: str, root: str,
+                           cache: Optional[xmfs.XmSourceCache] = None) -> List[FuncDecl]:
+    """扫 include/XMath 下所有公共头，取全部公共函数声明。
+
+    **集合类判据按新集合判断**：已消失的公共头不进声明集合（覆盖面判据以公共
+    头集合为分母，消失的头已经不在那棵树里了）。
+    """
+    if cache is None:
+        cache = new_cache()
     out: List[FuncDecl] = []
     if not os.path.isdir(include_dir):
         return out
@@ -405,23 +449,22 @@ def scan_public_functions(include_dir: str, root: str) -> List[FuncDecl]:
                 continue
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root).replace("\\", "/")
-            try:
-                with open(full, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-            except OSError:
-                continue
+            text = cache.get(rel, full)
+            if text is None:
+                continue                        # 文件已消失：不进声明集合
             out += _decls_in(strip_comments(text), rel)
     return out
 
 
-def scan_numeric_functions(include_dir: str, root: str) -> List[FuncDecl]:
+def scan_numeric_functions(include_dir: str, root: str,
+                           cache: Optional[xmfs.XmSourceCache] = None) -> List[FuncDecl]:
     """扫 include/XMath 下所有公共头，取带 XmErrBound 出参的公共函数。
 
     "数值函数"的判据形状就是**带误差界出参**（出处 03 篇 §3 / §8 范式 1）：
     没有误差界出参的入口要么是精确算术（误差恒为 0，带界是伪信息），要么是
     资源/能力类接口，不进数值对账。
     """
-    return [d for d in scan_public_functions(include_dir, root) if d.has_errbound]
+    return [d for d in scan_public_functions(include_dir, root, cache) if d.has_errbound]
 
 
 def _to_float(text: str) -> Optional[float]:
@@ -435,19 +478,23 @@ def _to_float(text: str) -> Optional[float]:
         return None
 
 
-def load_registry(path: str) -> Tuple[List[Family], List[str], Optional[int]]:
+def load_registry(path: str, cache: Optional[xmfs.XmSourceCache] = None
+                 ) -> Tuple[List[Family], List[str], Optional[int]]:
     """读族登记表。返回 (族列表, 格式错误, 版本号)。
 
     登记表**只读**：本函数不写回任何内容（族登记表由人手改，见盒式头不变量）。
+
+    **抗 TOCTOU**：登记表在读取时被并行删掉 ⇒ 与"读不到"同义（判据无扫描面，
+    报出来而不是崩）；权限/编码等其它 IO 错误**照旧抛出**。
     """
+    if cache is None:
+        cache = new_cache()
     families: List[Family] = []
     errors: List[str] = []
     version: Optional[int] = None
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            raw = f.read()
-    except OSError as exc:
-        return [], ["族登记表读不到：%s（%s）" % (path, exc)], None
+    raw = cache.get(os.path.basename(path), path)
+    if raw is None:
+        return [], ["族登记表读不到：%s（不存在或已被并行删除）" % path], None
 
     m = re.search(r"^\s*#\s*version\s*:\s*(\d+)", raw, re.M)
     if m:
@@ -551,13 +598,18 @@ def load_registry(path: str) -> Tuple[List[Family], List[str], Optional[int]]:
     return families, errors, version
 
 
-def scan_src_definitions(src_dir: str) -> Dict[str, str]:
+def scan_src_definitions(src_dir: str, cache: Optional[xmfs.XmSourceCache] = None
+                         ) -> Dict[str, str]:
     """扫 src/ 下的函数定义，返回 {函数名: 相对路径}。
 
     用途：**核验族状态是否陈旧**。族登记表的 SKELETON 意思是"公共头已声明、
     实现还没落地"；若 src/ 下已经出现该函数的定义，说明状态该更新了——报告警，
     不判红（状态陈旧由人裁定，门禁不替人改登记表）。
+
+    **集合类判据按新集合判断**：已消失的实现文件不进定义集合。
     """
+    if cache is None:
+        cache = new_cache()
     out: Dict[str, str] = {}
     if not os.path.isdir(src_dir):
         return out
@@ -568,13 +620,12 @@ def scan_src_definitions(src_dir: str) -> Dict[str, str]:
             if not name.endswith((".cpp", ".cxx", ".cc")):
                 continue
             full = os.path.join(dirpath, name)
-            try:
-                with open(full, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-            except OSError:
-                continue
+            rel = os.path.relpath(full, src_dir).replace("\\", "/")
+            text = cache.get(rel, full)
+            if text is None:
+                continue                        # 文件已消失：不进定义集合
             for m in re_def.finditer(text):
-                out.setdefault(m.group(1), os.path.relpath(full, src_dir).replace("\\", "/"))
+                out.setdefault(m.group(1), rel)
     return out
 
 
@@ -1654,29 +1705,31 @@ def detect_o3_sources() -> List[str]:
     return found
 
 
-def scan_build_configs(root: str) -> List[Dict[str, str]]:
+def scan_build_configs(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                       ) -> List[Dict[str, str]]:
     """扫 build/*/CMakeCache.txt，取构建构型（构型名 + 关键选项）。"""
+    if cache is None:
+        cache = new_cache()
     out: List[Dict[str, str]] = []
     build = os.path.join(root, "build")
     if not os.path.isdir(build):
         return out
     for name in sorted(os.listdir(build)):
-        cache = os.path.join(build, name, "CMakeCache.txt")
-        if not os.path.isfile(cache):
+        cache_file = os.path.join(build, name, "CMakeCache.txt")
+        if not os.path.isfile(cache_file):
             continue
         cfg: Dict[str, str] = {"preset": name}
-        try:
-            with open(cache, "r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    if ":" not in line or "=" not in line:
-                        continue
-                    key, val = line.strip().split("=", 1)
-                    key = key.split(":")[0]      # CMakeCache 的键带类型后缀（如 CMAKE_BUILD_TYPE:STRING）
-                    if key in ("CMAKE_BUILD_TYPE", "XM_FP_FAST", "XM_WITH_MPFR",
-                               "XM_WITH_FLINT", "XM_WITH_GMP", "XM_WITH_LAPACK"):
-                        cfg[key] = val
-        except OSError:
-            continue
+        text = cache.get("build/%s/CMakeCache.txt" % name, cache_file)
+        if text is None:
+            continue                        # 文件已消失：不进构型集合
+        for line in text.split("\n"):
+            if ":" not in line or "=" not in line:
+                continue
+            key, val = line.strip().split("=", 1)
+            key = key.split(":")[0]      # CMakeCache 的键带类型后缀（如 CMAKE_BUILD_TYPE:STRING）
+            if key in ("CMAKE_BUILD_TYPE", "XM_FP_FAST", "XM_WITH_MPFR",
+                       "XM_WITH_FLINT", "XM_WITH_GMP", "XM_WITH_LAPACK"):
+                cfg[key] = val
         out.append(cfg)
     return out
 
@@ -1887,8 +1940,11 @@ def print_family_table(results: Sequence[FamilyResult]) -> None:
 
 # ── 主流程 ───────────────────────────────────────────────────────────────────
 
-def run_gate(root: str, registry_path: str) -> int:
+def run_gate(root: str, registry_path: str,
+             cache: Optional[xmfs.XmSourceCache] = None) -> int:
     """跑一次完整门禁。返回退出码（0 通过 / 1 判红 / 2 跳过）。"""
+    if cache is None:
+        cache = new_cache()
     print("numcheck: 数值正确性门禁 G7（覆盖面 + oracle 对账 + ULP + 收敛阶）")
     print("  根目录: %s" % root)
 
@@ -1896,7 +1952,7 @@ def run_gate(root: str, registry_path: str) -> int:
     warns: List[str] = []
 
     # ── 段 0：环境与构建构型 ──
-    configs = scan_build_configs(root)
+    configs = scan_build_configs(root, cache)
     if configs:
         for cfg in configs:
             print("  构建构型: build/%s  类型=%s  FP_FAST=%s  MPFR=%s  FLINT=%s  GMP=%s"
@@ -1923,7 +1979,7 @@ def run_gate(root: str, registry_path: str) -> int:
     print("           注：O3 外部库仅作差分参考，不得作为唯一判据（21 篇 §4.1）")
 
     # ── 段 1：静态覆盖面 ──
-    families, reg_errors, version = load_registry(registry_path)
+    families, reg_errors, version = load_registry(registry_path, cache)
     errors += reg_errors
     if version is None:
         errors.append("族登记表缺少版本行（`# version: N`）：登记表必须版本化")
@@ -1932,9 +1988,14 @@ def run_gate(root: str, registry_path: str) -> int:
                       % (version, REGISTRY_FORMAT_VERSION))
 
     include_dir = os.path.join(root, "include")
-    all_funcs = scan_public_functions(include_dir, root)
+    all_funcs = scan_public_functions(include_dir, root, cache)
     funcs = [d for d in all_funcs if d.has_errbound]
-    src_defs = scan_src_definitions(os.path.join(root, "src"))
+    src_defs = scan_src_definitions(os.path.join(root, "src"), cache)
+    # 已消失文件的汇总提示（**在判据结论之前打**：读者先知道"哪些文件没查"，
+    # 再看结论，才不会把"没查"误读成"通过"）。
+    hint = cache.hint()
+    if hint:
+        print("  %s" % hint)
     cov_errors, cov_warns, _owner = check_coverage(all_funcs, families, src_defs)
     errors += cov_errors
     warns += cov_warns
@@ -2356,6 +2417,43 @@ def selftest(root: str) -> int:
     case("NC19", "非矩阵形态模板 => 返回 None（走标量路径，不误判为矩阵）",
          parse_matrix_template("XmTest_Sqrt(x, &v, &eb)") is None,
          "标量模板被误判为矩阵形态")
+
+    # NC20–NC22 TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃。
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_numcheck_vanish_") as vtmp:
+        _write_text(os.path.join(vtmp, "include", "XMath", "Core", "V.h"),
+                    "XmStatus XmTest_Vanish(double x, double* v, XmErrBound* eb);\n")
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            vcache = new_cache()
+            crashed = False
+            try:
+                scan_public_functions(os.path.join(vtmp, "include"), vtmp, vcache)
+            except Exception as exc:          # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+                detail = "实得异常 %r" % (exc,)
+            else:
+                detail = ""
+            case("NC20", "TOCTOU：文件在列举后消失时门禁不得崩溃", not crashed, detail)
+            case("NC21", "TOCTOU：消失的文件必须被跳过并记账",
+                 vcache.vanished_count() >= 1,
+                 "实得 vanished=%d 条" % vcache.vanished_count())
+            case("NC22", "TOCTOU：汇总提示必须说明跳过了几个文件",
+                 "跳过" in vcache.hint(), "实得 %r" % vcache.hint())
+        finally:
+            globals()["read_text"] = orig_read
 
     failed = [c for c in cases if not c[2]]
     for cid, desc, ok, detail in cases:

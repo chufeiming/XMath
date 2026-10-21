@@ -32,7 +32,15 @@ XMath — 工业级数学库内核引擎
    **基线默认路径 docs/BENCH/current-bench.txt**（相对 --root）。基线**只读**，更新必须
    显式 --update。**基线缺失 ⇒ 退出码 2**：本仓铁律"未跑不等于通过"（tools/README.md
    §2），基线缺失是"门禁空洞"而不是"性能通过"，故既不给 0，也不伪装成红。
+
+   **抗 TOCTOU（rev2）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+   "列目录 -> 读文件"之间的窗口里文件消失 ⇒ 未捕获的 FileNotFoundError ⇒
+   **门禁崩掉**（退出码非 0、无任何报告）。故读点统一走 tools/xmfs.py 的缓存
+   （**只吞 FileNotFoundError**，权限/编码错误照旧抛出），消失的文件被记进
+   台账并在汇总里报出来。**采样文件集合本身是判据的分母**（本次比了哪几个文件
+   是报告里明写的一行），已消失的采样文件不进集合 ⇒ 按**新集合**重新判断。
 依赖:   Python 3.8+（仅标准库 argparse/datetime/glob/os/re/sys/tempfile/typing）
+        + 同仓 tools/xmfs.py（抗 TOCTOU 读点基元，只用标准库）
 导出:   CLI：benchgate.py --root <目录> [--baseline <基线>] [--input <采样> ...]
         [--threshold <回退比例>] [--update] [--selftest]
 不变量: 1) 基线只读：仅 --update 写它，且 --update 只接受单次采样；
@@ -41,10 +49,13 @@ XMath — 工业级数学库内核引擎
         4) 解析为空 ⇒ 判红；基线缺失 / 输入不存在 / --update 多输入 ⇒ 2；
         5) 防作弊四条 + 零可比判红（见说明段）；
         6) 退出码 0=通过 / 1=判红 / 2=未跑（SKIPPED）/ 3=参数错；
-        7) 自测夹具现场生成于系统临时目录，跑完清理，仓库内零残留。
+        7) 自测夹具现场生成于系统临时目录，跑完清理，仓库内零残留；
+        8) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-21  rev1  初版（G6 落地）：解析/单位换算/best-of-N/防作弊/基线更新/自测。
+   2026-10-21  rev2  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并计数、
+                不崩；采样集合按新集合判断）+ 端到端自测。
 ==============================================================================*/
 """
 
@@ -56,6 +67,16 @@ import re
 import sys
 import tempfile
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+
+# 共享的文件访问基元（读点缓存 + 消失文件台账）：只用标准库，是依赖图的叶子。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_TOOLS = os.path.dirname(_HERE)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import xmfs  # noqa: E402  (路径已就位)
 
 GATE_NAME = "benchgate"
 
@@ -246,14 +267,32 @@ def parse_bench_text(text: str, source: str) -> ParseResult:
 
 
 def read_text(path: str) -> str:
-    """读文件（UTF-8，坏字节替换）。门禁不因编码问题崩掉。"""
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return f.read()
+    """读文件（UTF-8，坏字节替换）。门禁不因编码问题崩掉。
+
+    抗 TOCTOU 的读点走 tools/xmfs.py 的 XmSourceCache.get（只吞
+    FileNotFoundError）；本函数保留为**低层读**，自测靠替换它来模拟"列举后、
+    读取前被并行删除"。
+    """
+    return xmfs.read_text(path)
 
 
-def parse_file(path: str) -> ParseResult:
-    """解析一个采样文件。"""
-    return parse_bench_text(read_text(path), os.path.basename(path))
+def new_cache() -> xmfs.XmSourceCache:
+    """本门禁的读点缓存（读点经 tools/xmfs.py 的统一安全入口）。"""
+    return xmfs.XmSourceCache(tool="benchgate", reader=lambda path: read_text(path))
+
+
+def parse_file(path: str, cache: Optional[xmfs.XmSourceCache] = None) -> ParseResult:
+    """解析一个采样文件。
+
+    **抗 TOCTOU**：文件在列举后被并行删掉时，返回**空解析结果**并记进消失台账
+    （不得崩）；调用方按"该文件没参与比对"处理（报告里明写）。
+    """
+    if cache is None:
+        cache = new_cache()
+    text = cache.get(os.path.basename(path), path)
+    if text is None:
+        return parse_bench_text("", os.path.basename(path))
+    return parse_bench_text(text, os.path.basename(path))
 
 
 def merge_parses(parses: Sequence[ParseResult]) -> ParseResult:
@@ -417,8 +456,11 @@ def _fmt_ns(value: float) -> str:
 
 
 def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
-                  threshold: float, update: bool, scan_dir: str) -> GateResult:
+                  threshold: float, update: bool, scan_dir: str,
+                  cache: Optional[xmfs.XmSourceCache] = None) -> GateResult:
     """门禁主体：解析 → 比对 → 给出退出码与报告行（不直接打印）。"""
+    if cache is None:
+        cache = new_cache()
     lines: List[str] = []
     reasons: List[str] = []
 
@@ -437,7 +479,7 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
             lines.append("              未跑不等于通过：本次没有可比读数")
             return GateResult(EXIT_SKIP, "无采样文件（未跑）", lines,
                               Comparison([], [], [], [], []), reasons + [msg])
-        return _do_update(baseline_path, files, lines, reasons)
+        return _do_update(baseline_path, files, lines, reasons, cache)
 
     # ② 基线（**先查基线**：基线缺失是这道门禁的第一顺位阻塞项，报它才说清了原因）
     if not os.path.isfile(baseline_path):
@@ -469,8 +511,13 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
                           Comparison([], [], [], [], []), reasons + [msg])
 
     # ④ 解析
-    current = merge_parses([parse_file(f) for f in files])
-    baseline = parse_file(baseline_path)
+    current = merge_parses([parse_file(f, cache) for f in files])
+    baseline = parse_file(baseline_path, cache)
+    # 已消失文件的汇总提示（**在结论之前打**：读者先知道"哪些文件没查"，
+    # 再看结论，才不会把"没查"误读成"通过"）。
+    hint = cache.hint()
+    if hint:
+        lines.append(hint)
     lines.append("benchgate: 基线   %s" % baseline_path)
     lines.append("benchgate: 采样   %d 个文件（best-of-N 取 min）: %s"
                  % (len(files), "、".join(os.path.basename(f) for f in files)))
@@ -537,12 +584,15 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
 
 
 def _do_update(baseline_path: str, files: Sequence[str],
-               lines: List[str], reasons: List[str]) -> GateResult:
+               lines: List[str], reasons: List[str],
+               cache: Optional[xmfs.XmSourceCache] = None) -> GateResult:
     """--update：把**单次采样**写成基线。
 
     只接受单次采样：基线必须是"某一次真实观测"，不是多次采样的合并结果
     （18 篇 §1.2 的取 min 规则只适用于**当前集**的比对侧）。
     """
+    if cache is None:
+        cache = new_cache()
     if len(files) != 1:
         msg = "--update 只接受单次采样（当前给了 %d 个）" % len(files)
         lines.append("benchgate SKIPPED: %s" % msg)
@@ -550,7 +600,7 @@ def _do_update(baseline_path: str, files: Sequence[str],
         return GateResult(EXIT_SKIP, "--update 多输入（未跑）", lines,
                           Comparison([], [], [], [], []), reasons + [msg])
     source = files[0]
-    parse = parse_file(source)
+    parse = parse_file(source, cache)
     lines.append("benchgate: --update 源   %s" % source)
     if not parse.samples:
         msg = "源文件没有可比读数，拒绝写入基线（写进去只会得到一个永远判红的空基线）"
@@ -776,6 +826,43 @@ def selftest(root: str) -> int:
         case("BG22", "缺省输入：扫描当前目录的 bench-*.txt",
              r.exit_code == EXIT_PASS and found.endswith("bench-auto.txt"),
              r.verdict_line)
+
+    # BG23–BG25 TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃。
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_benchgate_vanish_") as vtmp:
+        vbase = _write(os.path.join(vtmp, "base.txt"), BASE_ROWS)
+        vcur = _write(os.path.join(vtmp, "cur.txt"), BASE_ROWS)
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            vcache = new_cache()
+            crashed = False
+            try:
+                evaluate_gate(vtmp, vbase, [vcur], 0.15, False, vtmp, vcache)
+            except Exception as exc:          # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+                detail = "实得异常 %r" % (exc,)
+            else:
+                detail = ""
+            case("BG23", "TOCTOU：文件在列举后消失时门禁不得崩溃", not crashed, detail)
+            case("BG24", "TOCTOU：消失的文件必须被跳过并记账",
+                 vcache.vanished_count() >= 1,
+                 "实得 vanished=%d 条" % vcache.vanished_count())
+            case("BG25", "TOCTOU：汇总提示必须说明跳过了几个文件",
+                 "跳过" in vcache.hint(), "实得 %r" % vcache.hint())
+        finally:
+            globals()["read_text"] = orig_read
 
     failed = [c for c in cases if not c[2]]
     for cid, desc, ok, detail in cases:

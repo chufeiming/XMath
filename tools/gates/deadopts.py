@@ -27,8 +27,17 @@ XMath — 工业级数学库内核引擎
    **双登记豁免 = fail-closed**：`deadopts-reserved.txt` 的豁免必须**同时**① 台账登记
    ② 公共头该字段的 doc 注释自称"预留"；缺任一把即**照红**并单列 MISMATCH ⇒ 门禁绝不
    可能因为有人忘了登记而变绿，也不可能因为注释被撤而继续绿。
+
+   **抗 TOCTOU（rev2）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+   "列目录 -> 读文件"之间的窗口里文件消失 ⇒ 未捕获的 FileNotFoundError ⇒
+   **门禁崩掉**（退出码非 0、无任何报告）。故读点统一走 tools/xmfs.py 的缓存
+   （**只吞 FileNotFoundError**，权限/编码错误照旧抛出），消失的文件被记进
+   台账并在汇总里报出来。**公共头集合与实现集合都是集合类判据**（"某结构的
+   字段有没有被消费"的判据以"实现集合"为分母），已消失的文件不进集合 ⇒ 按
+   **新集合**重新判断。
 *------------------------------------------------------------------------------
 依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile/unicodedata）
+        + 同仓 tools/xmfs.py（抗 TOCTOU 读点基元，只用标准库）
 导出:   CLI：deadopts.py --root <目录> [--write-baseline] [--selftest]
 不变量: 1) 0 = 通过；1 = 有新增违规；2 = 参数或环境错误（**2 绝不等于通过**：扫描面为空时
            一律返回 2 并写明"未跑不等于通过"）；
@@ -36,10 +45,13 @@ XMath — 工业级数学库内核引擎
        3) 诊断输出**必可 UTF-8 编码**（管道下不崩），不可编码字符就地替换；
        4) 自测夹具落系统临时目录，跑完清理，**绝不碰仓库文件**；
        5) 退出码语义与本仓统一口径（tools/README.md §2）对齐：0/1/2 分别是通过/判红/
-          跑不了（含参数与环境错误），**2 不是通过**。
+          跑不了（含参数与环境错误），**2 不是通过**；
+       6) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-21  rev1  初版（G9 落地）：四张台账 + 双登记 fail-closed + 判据自测。
+   2026-10-21  rev2  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并计数、
+                不崩；头/实现集合按新集合判断）+ 端到端自测。
 ==============================================================================*/
 """
 
@@ -50,6 +62,16 @@ import sys
 import tempfile
 import unicodedata
 from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+
+# 共享的文件访问基元（读点缓存 + 消失文件台账）：只用标准库，是依赖图的叶子。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_TOOLS = os.path.dirname(_HERE)
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import xmfs  # noqa: E402  (路径已就位)
 
 # ── 退出码（0 通过 / 1 判红 / 2 参数或环境错误，2 绝不等于通过）────────────────
 EXIT_PASS = 0
@@ -322,9 +344,18 @@ def line_of(starts: Sequence[int], pos: int) -> int:
 
 
 def read_text(path: str) -> str:
-    """读文件（UTF-8，坏字节替换）。门禁不因编码问题崩掉。"""
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return f.read()
+    """读文件（UTF-8，坏字节替换）。门禁不因编码问题崩掉。
+
+    抗 TOCTOU 的读点走 tools/xmfs.py 的 XmSourceCache.get（只吞
+    FileNotFoundError）；本函数保留为**低层读**，自测靠替换它来模拟"列举后、
+    读取前被并行删除"。
+    """
+    return xmfs.read_text(path)
+
+
+def new_cache() -> xmfs.XmSourceCache:
+    """本门禁的读点缓存（读点经 tools/xmfs.py 的统一安全入口）。"""
+    return xmfs.XmSourceCache(tool="deadopts", reader=lambda path: read_text(path))
 
 
 def iter_files(root: str, base: str, exts: Sequence[str]) -> List[str]:
@@ -636,15 +667,19 @@ def find_functions(code: str, rel: str, starts: Sequence[int]) -> List[FuncDef]:
 
 # ── 台账 ─────────────────────────────────────────────────────────────────────
 
-def load_ledger(path: str) -> Dict[str, str]:
-    """读台账：键 = 第一个空白分隔的 token，值 = 其后的自由文本理由。"""
+def load_ledger(path: str, cache: Optional[xmfs.XmSourceCache] = None) -> Dict[str, str]:
+    """读台账：键 = 第一个空白分隔的 token，值 = 其后的自由文本理由。
+
+    **抗 TOCTOU**：台账在 isfile 检查之后被并行删掉时，与"文件不存在"同义 ⇒
+    返回空台账（不崩）。
+    """
+    if cache is None:
+        cache = new_cache()
     out: Dict[str, str] = {}
     if not os.path.isfile(path):
         return out
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            raw = f.read()
-    except OSError:
+    raw = cache.get(os.path.basename(path), path)
+    if raw is None:
         return out
     for line in raw.split("\n"):
         text = line.strip()
@@ -892,25 +927,41 @@ def is_config_like(st: StructInfo) -> bool:
     return any(mark in st.doc for mark in CONFIG_DOC_MARKS)
 
 
-def analyze(root: str, ledgers: Dict[str, Dict[str, str]]) -> ScanResult:
-    """跑整道门禁的判据。"""
+def analyze(root: str, ledgers: Dict[str, Dict[str, str]],
+            cache: Optional[xmfs.XmSourceCache] = None) -> ScanResult:
+    """跑整道门禁的判据。
+
+    **集合类判据按新集合判断**：公共头集合与实现集合都是判据的输入（"某结构的
+    字段有没有被消费"的分母是实现集合），已消失的文件不进集合 ⇒ 按**新集合**
+    重新判断——既不当成"少一个文件所以更绿"，也不留在集合里造假红。
+    """
+    if cache is None:
+        cache = new_cache()
     inc_dir = os.path.join(root, "include", "XMath")
     src_dir = os.path.join(root, "src")
     header_files = iter_files(root, "include/XMath", HDR_EXTS)
     src_files = iter_files(root, "src", CPP_EXTS + SRC_EXTRA)
 
     structs: List[StructInfo] = []
+    n_headers_read = 0
     for full in header_files:
         rel = os.path.relpath(full, root).replace("\\", "/")
-        text = read_text(full)
+        text = cache.get(rel, full)
+        if text is None:
+            continue                        # 文件已消失：不进头集合
+        n_headers_read += 1
         code, comments = scan_source(text)
         starts = line_index(text)
         structs += parse_structs(code, comments, starts, rel)
 
     funcs: List[FuncDef] = []
+    n_src_read = 0
     for full in src_files:
         rel = os.path.relpath(full, root).replace("\\", "/")
-        text = read_text(full)
+        text = cache.get(rel, full)
+        if text is None:
+            continue                        # 文件已消失：不进实现集合
+        n_src_read += 1
         code, _comments = scan_source(text)
         starts = line_index(text)
         funcs += find_functions(code, rel, starts)
@@ -919,7 +970,9 @@ def analyze(root: str, ledgers: Dict[str, Dict[str, str]]) -> ScanResult:
     decls: List[Tuple[str, str, int, str, int]] = []
     for full in header_files:
         rel = os.path.relpath(full, root).replace("\\", "/")
-        text = read_text(full)
+        text = cache.get(rel, full)
+        if text is None:
+            continue                        # 文件已消失：不进头集合
         code, _comments = scan_source(text)
         starts = line_index(text)
         for name, params, pos in find_decls(code):
@@ -931,8 +984,9 @@ def analyze(root: str, ledgers: Dict[str, Dict[str, str]]) -> ScanResult:
 
     findings: List[Finding] = []
     stats: Dict[str, int] = {
-        "headers": len(header_files),
-        "src_files": len(src_files),
+        # 读数按**实际读到的**文件计（集合类读数与集合一致：消失的文件不在其中）。
+        "headers": n_headers_read,
+        "src_files": n_src_read,
         "structs": len(structs),
         "versioned": 0,
         "option_structs": 0,
@@ -1578,6 +1632,44 @@ def selftest() -> int:
         check("DO-N10", "仍成立的基线条目不得报 STALE",
               "XmTestOpts.deadField" not in stales)
 
+    # ── TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃 ──
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 -> 读文件"之间的窗口里文件消失 => 未捕获的 FileNotFoundError =>
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_deadopts_vanish_") as vtmp:
+        vroot = _mk_tree(vtmp, _hdr("    int64_t  maxIter;   ///< 读它\n"),
+                         "XmStatus XmTest_Run(const XmTestOpts* opts)\n"
+                         "{\n    const int64_t n = opts->maxIter; (void)n;\n"
+                         "    return XM_OK;\n}\n")
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            vcache = new_cache()
+            vled = {rel: load_ledger(os.path.join(vroot, rel.replace("/", os.sep)), vcache)
+                    for rel in (LEDGER_BASELINE, LEDGER_RESERVED, LEDGER_ESCAPE,
+                                LEDGER_PARAM)}
+            crashed = False
+            try:
+                analyze(vroot, vled, vcache)
+            except Exception:                 # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+            check("DO-T1", "TOCTOU：文件在列举后消失时门禁不得崩溃", not crashed)
+            check("DO-T2", "TOCTOU：消失的文件必须被跳过并记账",
+                  vcache.vanished_count() >= 1)
+            check("DO-T3", "TOCTOU：汇总提示必须说明跳过了几个文件",
+                  "跳过" in vcache.hint())
+        finally:
+            globals()["read_text"] = orig_read
+
     if failures:
         emit("selftest FAILED: %d/%d 例失败" % (failures, total))
         return 1
@@ -1610,14 +1702,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         emit("            未跑不等于通过：本门禁当前什么都没检查")
         return EXIT_SKIP
 
-    ledgers = {rel: load_ledger(os.path.join(root, rel.replace("/", os.sep)))
+    cache = new_cache()
+    ledgers = {rel: load_ledger(os.path.join(root, rel.replace("/", os.sep)), cache)
                for rel in (LEDGER_BASELINE, LEDGER_RESERVED, LEDGER_ESCAPE,
                            LEDGER_PARAM)}
-    scan = analyze(root, ledgers)
+    scan = analyze(root, ledgers, cache)
     if scan.stats["headers"] == 0:
         emit("deadopts SKIPPED: 公共头扫描面为空")
         emit("            未跑不等于通过：本门禁当前什么都没检查")
         return EXIT_SKIP
+
+    # 已消失文件的汇总提示（**在结论之前打**：读者先知道"哪些文件没查"，
+    # 再看结论，才不会把"没查"误读成"通过"）。
+    hint = cache.hint()
+    if hint:
+        emit(hint)
 
     report(scan, ledgers)
 
