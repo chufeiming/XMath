@@ -1,9 +1,9 @@
 # ==============================================================================
 #  XMath — 数值正确性门禁 G7：函数族登记表
 # ------------------------------------------------------------------------------
-#  职责:   登记**每一个**数值函数族（公共头里带 XmErrBound 出参的公共函数），
-#          及其判据参数：相对误差容差 / oracle 可信倍数 / 参照稳定度 / ULP 档位 /
-#          声明收敛阶 / 加密序列。
+#  职责:   登记**每一个**数值函数族（公共头里的数值入口），及其判据参数：
+#          相对误差容差 / oracle 可信倍数 / 参照稳定度 / ULP 档位 / 声明收敛阶 /
+#          加密序列；以及**本族的可测入口**（哪些入口受动态对账、哪些按哪类理由豁免）。
 #  纪律:   ① 本文件**只由人手改**，门禁脚本**永不自动重写**它（XK 教训：基线被
 #             工具自己重写 => 门禁转绿 => 假绿）；
 #          ② 公共头声明了数值函数而本表没有对应族 => 门禁判红（新增一个族不得
@@ -11,54 +11,72 @@
 #          ③ 本表里有族而公共头尚未声明 => 状态 PLANNED，只报计数，不判错；
 #          ④ 阈值**按族配置**（21 篇 §4.3 / §4.4），禁全局常量；每族的阈值依据
 #             必须写在"备注"里（**容差没有出处的断言等于没有断言**，21 篇 §3.1）。
-#  字段:   竖线分隔，13 列，顺序固定：
-#            族名 | 状态 | 匹配模式 | oracle | call | tol_rel | kref | stab |
-#            ulp_n | order | order_eps | levels | 备注
+#  字段:   竖线分隔，15 列，顺序固定：
+#            族名 | 状态 | 匹配模式 | oracle | call | 入口集 | 豁免集 | tol_rel |
+#            kref | stab | ulp_n | order | order_eps | levels | 备注
 #          状态:   PLANNED（已登记未实现）/ IMPLEMENTED（已实现，进动态对账）/
 #                  SKELETON（公共头已声明但实现仍是骨架，未实现）
 #          匹配模式: 逗号分隔；`XmSpecial_Gamma*` 前缀通配，精确名不带星号
-#          oracle: 见 tools/gates/numcheck.py 的 ORACLE_RECIPES（O1/O2/O4 配方）
-#          call:   调用模板，`;` 分隔多条（每条一个被测入口）；`x`/`y` 是探针
-#                  生成的入参，`h` 是加密步长，`v` 是值出参，`eb` 是误差界出参
+#          oracle: 见 tools/gates/numcheck.py 的 ORACLE_RECIPES（O1/O2/O4 配方；
+#                  `matrix` = 本族走**矩阵形态**，实际参照由每个调用模板自带）
+#          call:   调用模板，`;` 分隔多条（每条一个被测入口）。**两种形态**：
+#                  · 标量形态：`Func(x, &v, &eb)` —— `x`/`y` 是探针生成的入参，
+#                    `v` 是值出参，`eb` 是误差界出参；
+#                  · 矩阵形态：`@mat:<结果类型>:<主调用>:<oracle 配方 id>` ——
+#                    探针提供 `nm_va`（输入矩阵视图）/ `nm_vb`（右端视图）/
+#                    `nm_vx`（解视图）/ `nm_opts`（选项）/ `nm_work`（工作区）/
+#                    `nm_res`（结果结构）/ `nm_eb`（误差界）；矩阵形态**必须走
+#                    两段式**（配方里带 `query` 的先查容量、再填充），且遵守
+#                    22 篇 §3.1（XM_OVERFLOW 写需求数、其余失败不写出参）。
+#          入口集: `auto` = 按签名形状（带 XmErrBound 出参）自动判定该族的数值
+#                  函数；否则是**显式受测入口名单**（`;` 分隔）。
+#          豁免集: `-` 或 `;` 分隔的 `函数名#类别码`。类别码是闭集（见
+#                  tools/gates/numcheck.py 的 EXEMPT_CATEGORIES），含义：
+#                  config=选项/查询结构的初始化与校验；view=矩阵视图与存储工具；
+#                  capability=后端能力查询；skeleton=骨架期入口；
+#                  sampling=采样/随机化入口；estimate=只给估计值的量；
+#                  unsupported=显式拒绝的入口；todo=已实现但本轮未建参照口径。
 #          tol_rel/kref/stab/ulp_n: PLANNED 族可写 TBD；IMPLEMENTED 族必须是数值
 #          order/order_eps/levels: 收敛阶检验；无则写 `-`（有 order 则 order_eps
 #                  与 levels 都必须有值）
-#  已知边界: 段 2 的探针目前只覆盖**标量入参**的数值函数（探针绑定 x/y 两个标量
-#             入参、`v` 值出参、`eb` 误差界出参）。矩阵型/向量型 API（如带
-#             XmMatrixView 的 L3 线代接口）需要另一套探针形态，等该形态落地后
-#             再把相应族从 SKELETON 升到 IMPLEMENTED —— **不要在探针形态还够不
-#             着的时候把族标成 IMPLEMENTED**（标了就会因缺调用模板而判红）。
-#  版本:   1（格式版本由门禁核对；改字段集必须同时改门禁并升版本）
+#  判据强度: 段 1 的"数值函数"判据**按族配置**：入口集写 `auto` 的族沿用
+#            "带 XmErrBound 出参"的签名形状；入口集写显式名单的族**要求族作用域内
+#            的每个公共函数**都落在"受测入口 ∪ 豁免入口"里 —— 既不在受测名单也不在
+#            豁免名单 => 判红（新增公共函数必须显式登记，否则它逃过动态对账）。
+#            ⚠ 这条纪律的由来：03 篇 §8 范式 1 只对"近似值入口"要求误差界出参，
+#            而**矩阵型入口把误差界放进结果结构**（XmLinalgLuResult.err 等）⇒
+#            只按签名形状筛会把整族矩阵型入口漏出审计面。
+#  版本:   2（rev2 起新增"入口集 / 豁免集"两列；改字段集必须同时改门禁并升版本）
 # ==============================================================================
-# version: 1
+# version: 2
 
 # ── L0 底座 ───────────────────────────────────────────────────────────────────
-L0Arith | PLANNED | XmArith_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 任意精度与定点算术（04 篇）；精确算术入口按 03 篇 §8 范式 1 的例外不带误差界，故本族暂不对账
-L0Core | PLANNED | XmCore_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 状态码/内存/诊断/版本/线程/精度策略底座，非数值族
+L0Arith | PLANNED | XmArith_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 任意精度与定点算术（04 篇）；精确算术入口按 03 篇 §8 范式 1 的例外不带误差界，故本族暂不对账
+L0Core | PLANNED | XmCore_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 状态码/内存/诊断/版本/线程/精度策略底座，非数值族
 # ── L1 / L2 ───────────────────────────────────────────────────────────────────
-L1NumberTheory | PLANNED | XmNumberTheory_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 数论·多项式·有限域（05 篇）；结果多为精确型，不带误差界
-L2Symbolic | PLANNED | XmSymbolic_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 符号代数对接（06 篇）
+L1NumberTheory | PLANNED | XmNumberTheory_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 数论·多项式·有限域（05 篇）；结果多为精确型，不带误差界
+L2Symbolic | PLANNED | XmSymbolic_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 符号代数对接（06 篇）
 # ── L3 / L4 / L5 ──────────────────────────────────────────────────────────────
-L3Linalg | SKELETON | XmLinalg_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 稠密线性代数（07 篇）；**src/ 下已有真实实现（LU/QR/Cholesky/SVD/秩判定/带状 LU，14 TU）**，但**探针形态尚不支持矩阵型入参**（现有探针绑定的是标量 x/y + 标量出参，够不着 XmLinalg_* 的矩阵形 API）⇒ **仍不进动态对账**；⚠ 按本门禁自己的规矩「探针形态够不着时不要标 IMPLEMENTED」，本族保持 SKELETON 而不是假绿；矩阵型探针形态待补（台账 A-018）；主 oracle 仍应为 MPFR/Arb（21 篇 §4.1）
-L4Sparse | PLANNED | XmSparse_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 稀疏与图（08 篇）
-L5Optim | PLANNED | XmOptim_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 优化算法（09 篇）；注意残差型诊断量不得塞进误差界（03 篇 §3.4）
+L3Linalg | IMPLEMENTED | XmLinalg_* | matrix | @mat:XmLinalgSvdResult:XmLinalg_SvdFactor(&nm_va, &nm_opts, nm_work, &nm_res):svd_known_spectrum;@mat:XmLinalgCholResult:XmLinalg_CholLlt(&nm_va, &nm_opts, nm_work, &nm_res):chol_mpfr;@mat:XmLinalgLuResult:XmLinalg_LuFactor(&nm_va, &nm_opts, nm_work, &nm_res):lu_mpfr;@mat:-:XmLinalg_TriSolve(&nm_va, &nm_opts, 0, 0, nullptr, 0, &nm_vb, &nm_vx, &nm_eb, nullptr):tri_known_solution | XmLinalg_SvdFactor;XmLinalg_CholLlt;XmLinalg_LuFactor;XmLinalg_TriSolve | XmLinalg_CurrentBackend#capability;XmLinalg_BackendQuery#capability;XmLinalg_CholQuery#config;XmLinalg_CholLdl#todo;XmLinalg_CholBunchKaufman#todo;XmLinalg_ConditionQuery#config;XmLinalg_ConditionEstimate#estimate;XmLinalg_Condition2Norm#unsupported;XmLinalg_EigenQuery#skeleton;XmLinalg_SymEigen#skeleton;XmLinalg_NonsymEigen#skeleton;XmLinalg_LuQuery#config;XmLinalg_MakeRowMajorView#view;XmLinalg_MakeColMajorView#view;XmLinalg_TransposeView#view;XmLinalg_PanelView#view;XmLinalg_ValidateView#view;XmLinalg_ViewAt#view;XmLinalg_ViewToRowMajor#view;XmLinalg_OptsInit#config;XmLinalg_OptsValidate#config;XmLinalg_QueryInit#config;XmLinalg_QrQuery#config;XmLinalg_QrFactor#todo;XmLinalg_QrPivotQuery#config;XmLinalg_QrPivotFactor#todo;XmLinalg_RandSvdQuery#sampling;XmLinalg_RandSvdFactor#sampling;XmLinalg_RankQuery#config;XmLinalg_RankFactor#todo;XmLinalg_SvdQuery#config;XmLinalg_BandLuQuery#config;XmLinalg_BandLuFactor#todo;XmLinalg_BandLuSolve#todo | 1e-13 | 32 | 1e-15 | 256 | - | - | - | 稠密线性代数（07 篇）。**阈值出处**：tol_rel=1e-13 取 07 篇 §6 锚点 12 实测上界"奇异值对已知谱相对误差 ≤ 100·eps"（eps=2^-52≈2.22e-16 ⇒ 2.22e-14）的约 4.5 倍，留一个数量级余量而仍比 O(1) 级缺陷小三个数量级；stab=1e-15 取"MPFR 256 位参照转 double 的一次舍入"（0.5 ulp≈1.11e-16）的保守倍数，kref=32 ⇒ 参照噪声带 = 3.2e-14（高于 100·eps 实测上界、低于 tol_rel ⇒ 判据非退化）；ulp_n=256 覆盖观测到的 ~100 ULP 偏差并留 2.5 倍余量（21 篇 §4.4：固定 ULP 档位只适用于良态输入，本族受测矩阵一律严格对角占优或谱已知 ⇒ 条件数受控）。**oracle**：O1-解析（已知谱：A=Q·Λ·Qᵀ 且 Q=I−(2/n)J 在 n 为 2 的幂时精确正交 ⇒ 奇异值精确等于 Λ，参照噪声为 0）+ O1-MPFR（256 位逐元素重算 Cholesky/LU，参照自身误差 ≤ 0.5 ulp）；**不用"另一个 double 实现"当 oracle**（那只是 O3 弱参照，21 篇 §4.1）。**豁免的 todo 类**：QR/LDLT/BK/带状 LU/秩判定的参照口径（符号约定、D 的块结构、带号布局）本轮未建立，登记为待补（台账 A-018）
+L4Sparse | PLANNED | XmSparse_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 稀疏与图（08 篇）
+L5Optim | PLANNED | XmOptim_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 优化算法（09 篇）；注意残差型诊断量不得塞进误差界（03 篇 §3.4）
 # ── L6 数值方法 ───────────────────────────────────────────────────────────────
-L6Quadrature | PLANNED | XmNumeric_Quadrature* | none | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求积（10 篇）；加密过程的收敛阶按声明阶检验
-L6RootFind | PLANNED | XmNumeric_Root* | none | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求根（Brent）；阶数退化必须判红
-L6ODE | PLANNED | XmNumeric_ODE* | none | - | TBD | TBD | TBD | TBD | 8 | 0.5 | TBD | ODE（DOP853/LSODA/ARK）；步长减半后解的差按阶数检验
-L6Interpolation | PLANNED | XmNumeric_Interp* | none | - | TBD | TBD | TBD | TBD | - | - | - | 插值（样条/PCHIP/Chebyshev/B 样条）
-L6Differentiation | PLANNED | XmNumeric_Diff* | none | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 数值微分三后端（复步长/Richardson/Chebyshev）
+L6Quadrature | PLANNED | XmNumeric_Quadrature* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求积（10 篇）；加密过程的收敛阶按声明阶检验
+L6RootFind | PLANNED | XmNumeric_Root* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求根（Brent）；阶数退化必须判红
+L6ODE | PLANNED | XmNumeric_ODE* | none | - | auto | - | TBD | TBD | TBD | TBD | 8 | 0.5 | TBD | ODE（DOP853/LSODA/ARK）；步长减半后解的差按阶数检验
+L6Interpolation | PLANNED | XmNumeric_Interp* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 插值（样条/PCHIP/Chebyshev/B 样条）
+L6Differentiation | PLANNED | XmNumeric_Diff* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 数值微分三后端（复步长/Richardson/Chebyshev）
 # ── L7 特殊函数 ───────────────────────────────────────────────────────────────
-L7Elementary | PLANNED | XmSpecial_Exp, XmSpecial_Log, XmSpecial_Sin, XmSpecial_Cos, XmSpecial_Tan, XmSpecial_Pow, XmSpecial_Sqrt | none | - | TBD | TBD | TBD | TBD | - | - | - | 正确舍入初等函数（RLIBM 范式，21 篇 §4.4：ULP 档位 0-1）
-L7Gamma | PLANNED | XmSpecial_Gamma*, XmSpecial_LGamma* | none | - | TBD | TBD | TBD | TBD | - | - | - | Γ/lgamma/Γinc（11 篇）；良态特殊函数，ULP 档位 2-8
-L7Bessel | PLANNED | XmSpecial_Bessel* | none | - | TBD | TBD | TBD | TBD | - | - | - | Bessel J/Y/I/K；Y 族为红线，逐点对 Arb 验证
-L7Hypergeometric | PLANNED | XmSpecial_Hyper* | none | - | TBD | TBD | TBD | TBD | - | - | - | 超几何 1F1/2F1/2F2
-L7Orthogonal | PLANNED | XmSpecial_Ortho* | none | - | TBD | TBD | TBD | TBD | - | - | - | 正交多项式族（Clenshaw 三步递推）
-L7Elliptic | PLANNED | XmSpecial_Ellip* | none | - | TBD | TBD | TBD | TBD | - | - | - | 椭圆积分 K/E/Pi（AGM + Carlson）
-L7Zeta | PLANNED | XmSpecial_Zeta* | none | - | TBD | TBD | TBD | TBD | - | - | - | Riemann zeta/eta/Dirichlet L
+L7Elementary | PLANNED | XmSpecial_Exp, XmSpecial_Log, XmSpecial_Sin, XmSpecial_Cos, XmSpecial_Tan, XmSpecial_Pow, XmSpecial_Sqrt | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 正确舍入初等函数（RLIBM 范式，21 篇 §4.4：ULP 档位 0-1）
+L7Gamma | PLANNED | XmSpecial_Gamma*, XmSpecial_LGamma* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Γ/lgamma/Γinc（11 篇）；良态特殊函数，ULP 档位 2-8
+L7Bessel | PLANNED | XmSpecial_Bessel* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Bessel J/Y/I/K；Y 族为红线，逐点对 Arb 验证
+L7Hypergeometric | PLANNED | XmSpecial_Hyper* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 超几何 1F1/2F1/2F2
+L7Orthogonal | PLANNED | XmSpecial_Ortho* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 正交多项式族（Clenshaw 三步递推）
+L7Elliptic | PLANNED | XmSpecial_Ellip* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 椭圆积分 K/E/Pi（AGM + Carlson）
+L7Zeta | PLANNED | XmSpecial_Zeta* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Riemann zeta/eta/Dirichlet L
 # ── L8 / L9 / L10 / L11 与横切层 ─────────────────────────────────────────────
-L8Stats | PLANNED | XmStats_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 随机数与统计（13 篇）；分布采样以统计检验为主，不走点值 oracle
-L9Autodiff | PLANNED | XmAutodiff_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 自动微分（14 篇）；导数误差按相消放大（误差来源 E2）
-L10Geometry | PLANNED | XmGeom_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 计算几何（15 篇）；谓词符号可判定性走 XmCert 契约
-L11Platform | PLANNED | XmPlatform_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 数值平台与互操作（16 篇）
-LVerify | PLANNED | XmVerify_* | none | - | TBD | TBD | TBD | TBD | - | - | - | 可验证计算（球算术/区间算术，17 篇）
+L8Stats | PLANNED | XmStats_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 随机数与统计（13 篇）；分布采样以统计检验为主，不走点值 oracle
+L9Autodiff | PLANNED | XmAutodiff_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 自动微分（14 篇）；导数误差按相消放大（误差来源 E2）
+L10Geometry | PLANNED | XmGeom_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 计算几何（15 篇）；谓词符号可判定性走 XmCert 契约
+L11Platform | PLANNED | XmPlatform_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 数值平台与互操作（16 篇）
+LVerify | PLANNED | XmVerify_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 可验证计算（球算术/区间算术，17 篇）

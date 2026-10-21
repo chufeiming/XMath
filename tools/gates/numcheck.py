@@ -23,15 +23,36 @@ XMath — 工业级数学库内核引擎
    （21 篇 §4.3 禁全局常量），每族的依据写在登记表的备注列（容差没有出处的断言
    等于没有断言，21 篇 §3.1）。
 
+   **判据形状不能只看签名**：03 篇 §8 范式 1 只对"近似值入口"要求误差界出参，
+   而**矩阵型入口把误差界放进结果结构**（XmLinalgLuResult.err 等）⇒ 只按
+   "带 XmErrBound* 出参"筛会**漏掉整族 L3**（132 个公共声明里只认出 3 个），
+   那些函数就"逃过审计"了。故登记表新增**入口集 / 豁免集**两列：族显式声明
+   "本族哪些入口受数值对账、哪些入口按哪一类理由豁免"，段 1 按**族表的声明**
+   核对，并要求**族作用域内的每个公共函数**都落在"受测 ∪ 豁免"里 ⇒ 判据
+   **变严不变松**（豁免必须带类别码，类别含义由本脚本的闭集登记）。
+
    **段 2（动态对账）的判据逐字实现 21 篇 §4.3 / §4.4 / §4.5**：双阈值判据用
    "参照噪声"这把尺子避免假红；ULP 用 nextafter 语义（不用 2^(e-52)，后者在
    次正规数与负数上都是错的）；收敛阶每族必须同时有正例与反例，否则这道判据
    极易恒绿（21 篇 §4.5 的原话）。
 
+   **探针有两种形态**：标量形（`Func(x, &v, &eb)`，探针绑定 x/y/v/eb）与**矩阵
+   形**（`@mat:<结果类型>:<查询入口>:<主调用>:<oracle>`，探针绑定矩阵视图 a/b/x、
+   选项 opts、工作区 work、两段式查询结构 q 与结果结构 res）。矩阵形走**两段式**
+   （先 Query 查容量、再 Factor 填充），并遵守 22 篇 §3.1（XM_OVERFLOW 写需求数、
+   其余失败不写出参）。
+
+   **矩阵形的 oracle 不用"另一个 double 实现"**（那只是 O3 弱参照）：矩阵参照
+   只能是①**可解析的已知谱/已知解**（精确参照，如 A = Q·Λ·Qᵀ 且 Q 精确正交 ⇒
+   奇异值精确等于 Λ）或②**MPFR 逐元素高精度参照**（256 位 ⇒ 转 double 后
+   参照自身误差 ≤ 0.5 ulp）。两类参照的配方登记在 MATRIX_ORACLE_RECIPES 里，
+   配方自带"输入生成 + 参照计算"（输入与参照必须同源，否则参照无效）。
+
    **oracle 强度必须写在报告里**（21 篇 §4.1：量具必须说自己是什么）：O1 = MPFR
    正确舍入 / Arb 严格包围球；O2 = long double + 解析恒等式；O3 = 外部库（仅差分
    参考，**不得作为唯一判据**）；O4 = 库内恒等式（零依赖兜底）。O1 不可得时退到
-   O2/O4，并在报告里明写"本次使用的是弱 oracle"。
+   O2/O4，并在报告里明写"本次使用的是弱 oracle"。矩阵形的解析参照另标
+   **O1-解析**（参照本身精确 ⇒ 参照噪声为 0）。
 
    **退出码 2 = SKIPPED，绝不等于通过**：扫描面为空、找不到编译器、或当前没有
    已实现数值函数（只有 L0 契约底座）时，一律返回 2 并写明"未跑不等于通过"。
@@ -41,10 +62,14 @@ XMath — 工业级数学库内核引擎
         2) 退出码 2 = SKIPPED（未跑不等于通过）；1 = 有判红；0 = 全绿；
         3) 报告必须写明本次使用的 oracle 强度级别；
         4) 阈值按族配置，无全局常量；
-        5) 探针源码与产物全部落系统临时目录，跑完清理，**绝不写仓库内**。
+        5) 探针源码与产物全部落系统临时目录，跑完清理，**绝不写仓库内**；
+        6) 族作用域内的每个公共函数必须落在"受测入口集 ∪ 豁免集"里，否则判红。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（G7 落地）：覆盖面 + 双阈值 + ULP + 收敛阶 + 判据自测。
+   2026-10-21  rev2  补**矩阵型探针形态**：登记表升 v2（新增入口集/豁免集两列），
+                段 1 判据按族表的声明核对（不再只看签名形状），段 2 新增矩阵
+                形态（两段式 + 解析已知谱 / MPFR 逐元素参照）。
 ==============================================================================*/
 """
 
@@ -60,13 +85,31 @@ from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 GATE_NAME = "numcheck"
 REGISTRY_RELPATH = "tools/gates/numcheck-families.txt"
-REGISTRY_FORMAT_VERSION = 1
-FAMILY_FIELDS = 13
+# 登记表格式版本：rev2 起新增"入口集 / 豁免集"两列（族显式声明本族的可测入口）。
+REGISTRY_FORMAT_VERSION = 2
+FAMILY_FIELDS = 15
 
 STATUS_PLANNED = "PLANNED"
 STATUS_IMPLEMENTED = "IMPLEMENTED"
 STATUS_SKELETON = "SKELETON"
 FAMILY_STATUS = (STATUS_PLANNED, STATUS_IMPLEMENTED, STATUS_SKELETON)
+
+# 入口集的"自动"取值：按签名形状（带 XmErrBound 出参）判定该族的数值函数。
+ENTRY_AUTO = "auto"
+
+# 豁免类别的闭集：每个豁免入口必须带一个类别码，类别含义由本表登记。
+# 为什么要有闭集：豁免是"这一族里哪些入口不做逐点浮点对账"的**书面裁定**，
+# 若允许自由文本，豁免就退化成"随手写个理由把函数踢出审计"⇒ 判据形同虚设。
+EXEMPT_CATEGORIES: Dict[str, str] = {
+    "config": "选项/查询结构的初始化与校验：非数值入口（不产出浮点结果）",
+    "view": "矩阵视图与存储工具：精确操作或纯元数据，误差恒为 0",
+    "capability": "后端能力查询：返回实现标识与维度上限，非数值结果",
+    "skeleton": "骨架期入口：恒返回 XM_NOT_IMPLEMENTED，无数值结果可对账",
+    "sampling": "采样/随机化入口：样本无固定真值，按 03 篇 §8 范式 1 的采样例外",
+    "estimate": "只给估计值、不给上界的量：无可认证的逐点参照",
+    "unsupported": "显式拒绝的入口：恒返回 XM_UNSUPPORTED，不产出结果",
+    "todo": "已实现但本轮未建立参照口径：登记为待补（不得静默留空）",
+}
 
 # 探针采样规模（固定输入 + 可复现随机输入）。固定输入保证每次跑的样本集完全一致。
 PROBE_SAMPLES_FIXED = 12
@@ -77,6 +120,10 @@ LEVEL_O1 = "O1"
 LEVEL_O2 = "O2"
 LEVEL_O3 = "O3"
 LEVEL_O4 = "O4"
+
+# 族级 oracle 的"矩阵形态"声明：真正的参照配方由每个矩阵调用模板自带
+# （见 MATRIX_ORACLE_RECIPES）；族级只声明"本族走矩阵形态"。
+ORACLE_MATRIX = "matrix"
 
 
 # ── 浮点位级原语 ─────────────────────────────────────────────────────────────
@@ -237,6 +284,8 @@ class Family(NamedTuple):
     patterns: Tuple[str, ...]
     oracle: str
     calls: Tuple[str, ...]
+    entries: Tuple[str, ...]     # 受测入口集（("auto",) = 按签名形状自动判定）
+    exempt: Tuple[str, ...]      # 豁免入口集（"函数名#类别码"）
     tol_rel: Optional[float]
     kref: Optional[float]
     stab: Optional[float]
@@ -414,14 +463,16 @@ def load_registry(path: str) -> Tuple[List[Family], List[str], Optional[int]]:
                           % (lineno, len(parts), FAMILY_FIELDS))
             continue
         name, status, patterns, oracle, calls = parts[0], parts[1], parts[2], parts[3], parts[4]
-        tol_rel = _to_float(parts[5])
-        kref = _to_float(parts[6])
-        stab = _to_float(parts[7])
-        ulp_n = _to_float(parts[8])
-        order = _to_float(parts[9])
-        order_eps = _to_float(parts[10])
+        entry_text = parts[5]
+        exempt_text = parts[6]
+        tol_rel = _to_float(parts[7])
+        kref = _to_float(parts[8])
+        stab = _to_float(parts[9])
+        ulp_n = _to_float(parts[10])
+        order = _to_float(parts[11])
+        order_eps = _to_float(parts[12])
         levels: List[float] = []
-        for item in parts[11].split(","):
+        for item in parts[13].split(","):
             item = item.strip()
             if item in ("", "-", "TBD"):
                 continue
@@ -430,7 +481,7 @@ def load_registry(path: str) -> Tuple[List[Family], List[str], Optional[int]]:
                 errors.append("族登记表第 %d 行的加密序列项 `%s` 不是数值" % (lineno, item))
             else:
                 levels.append(val)
-        note = parts[12]
+        note = parts[14]
 
         if not name:
             errors.append("族登记表第 %d 行族名为空" % lineno)
@@ -441,6 +492,38 @@ def load_registry(path: str) -> Tuple[List[Family], List[str], Optional[int]]:
         if not pats:
             errors.append("族登记表第 %d 行族 `%s` 没有匹配模式" % (lineno, name))
         call_list = tuple(c.strip() for c in calls.split(";") if c.strip() and c.strip() != "-")
+
+        # 入口集：`auto` = 按签名形状自动判定；否则是显式受测入口名单。
+        if entry_text.strip() == ENTRY_AUTO:
+            entries: Tuple[str, ...] = (ENTRY_AUTO,)
+        else:
+            entries = tuple(e.strip() for e in entry_text.split(";")
+                            if e.strip() and e.strip() != "-")
+            if not entries:
+                errors.append("族登记表第 %d 行族 `%s` 的入口集为空（写 `auto` 或列出受测入口）"
+                              % (lineno, name))
+
+        # 豁免集：`函数名#类别码`；类别码必须在闭集里（豁免要有可核对的类别）。
+        exempt: List[str] = []
+        for item in exempt_text.split(";"):
+            item = item.strip()
+            if not item or item == "-":
+                continue
+            if "#" not in item:
+                errors.append("族登记表第 %d 行族 `%s` 的豁免项 `%s` 缺类别码"
+                              "（格式 `函数名#类别`，类别见 EXEMPT_CATEGORIES）"
+                              % (lineno, name, item))
+                continue
+            fname, cat = item.rsplit("#", 1)
+            fname = fname.strip()
+            cat = cat.strip()
+            if cat not in EXEMPT_CATEGORIES:
+                errors.append("族登记表第 %d 行族 `%s` 的豁免项 `%s` 的类别 `%s` 不在闭集里"
+                              "（合法类别：%s）"
+                              % (lineno, name, fname, cat, "/".join(sorted(EXEMPT_CATEGORIES))))
+                continue
+            exempt.append("%s#%s" % (fname, cat))
+
         if status == STATUS_IMPLEMENTED:
             for label, val in (("tol_rel", tol_rel), ("kref", kref),
                                ("stab", stab), ("ulp_n", ulp_n)):
@@ -457,8 +540,9 @@ def load_registry(path: str) -> Tuple[List[Family], List[str], Optional[int]]:
         if status == STATUS_IMPLEMENTED and not note:
             errors.append("族 `%s` 的备注为空：阈值必须写明出处（容差没有出处 = 没有断言）"
                           % name)
-        families.append(Family(name, status, pats, oracle, call_list, tol_rel, kref,
-                                stab, ulp_n, order, order_eps, tuple(levels), note, lineno))
+        families.append(Family(name, status, pats, oracle, call_list, entries,
+                                tuple(exempt), tol_rel, kref, stab, ulp_n, order,
+                                order_eps, tuple(levels), note, lineno))
 
     names = [f.name for f in families]
     for name in sorted(set(names)):
@@ -501,15 +585,40 @@ def _match_pattern(pattern: str, name: str) -> bool:
     return name == pattern
 
 
-def check_coverage(funcs: Sequence[FuncDecl], families: Sequence[Family],
+def template_func_name(tpl: str) -> Optional[str]:
+    """取调用模板的被测函数名（标量形态与矩阵形态都支持）。"""
+    stripped = tpl.strip()
+    if stripped.startswith("@mat:"):
+        try:
+            mt = parse_matrix_template(stripped)
+        except ValueError:
+            return None
+        return mt.func if mt is not None else None
+    m = RE_CALL_HEAD.match(stripped)
+    return m.group(1) if m else None
+
+
+def check_coverage(all_funcs: Sequence[FuncDecl], families: Sequence[Family],
                    src_defs: Optional[Dict[str, str]] = None
                    ) -> Tuple[List[str], List[str], Dict[str, List[str]]]:
-    """段 1 的比对。返回 (错误, 警告, 函数 -> 族名列表)。"""
+    """段 1 的比对。返回 (错误, 警告, 函数 -> 族名列表)。
+
+    **判据形状按族配置**（不比"只看签名"更松）：
+      · 入口集 = `auto` 的族：沿用"带 XmErrBound 出参"作数值函数判据（rev1 口径）；
+      · 入口集 = 显式名单的族：**族作用域内的每个公共函数**必须落在
+        "受测入口 ∪ 豁免入口"里 —— 既不在受测名单也不在豁免名单 ⇒ 判红
+        （新增公共函数必须显式登记，否则它逃过了动态对账）。
+
+    为什么必须显式登记：03 篇 §8 范式 1 只对"近似值入口"要求误差界出参，
+    而矩阵型入口把误差界放进**结果结构**（XmLinalgLuResult.err 等）⇒ 只按
+    签名形状筛会把整族矩阵型入口漏出审计面。
+    """
     errors: List[str] = []
     warns: List[str] = []
     owner: Dict[str, List[str]] = {}
+    errbound = [d for d in all_funcs if d.has_errbound]
 
-    for fn in funcs:
+    for fn in errbound:
         matched = [f for f in families
                    if any(_match_pattern(p, fn.name) for p in f.patterns)]
         owner[fn.name] = [f.name for f in matched]
@@ -528,9 +637,29 @@ def check_coverage(funcs: Sequence[FuncDecl], families: Sequence[Family],
                           % (fam.name, fn.name))
 
     for fam in families:
-        declared = [fn for fn in funcs
-                    if any(_match_pattern(p, fn.name) for p in fam.patterns)]
-        if not declared:
+        scope = [fn for fn in all_funcs
+                 if any(_match_pattern(p, fn.name) for p in fam.patterns)]
+        declared_names = set(fn.name for fn in scope)
+        if fam.entries == (ENTRY_AUTO,):
+            audited = set(fn.name for fn in scope if fn.has_errbound)
+        else:
+            audited = set(fam.entries)
+            exempt_names = set(e.rsplit("#", 1)[0] for e in fam.exempt)
+            for fn_name in sorted(declared_names - audited - exempt_names):
+                errors.append("族 `%s` 的公共函数 %s 既不在受测入口集也不在豁免集："
+                              "它逃过了动态对账（新增公共函数必须显式登记）"
+                              % (fam.name, fn_name))
+            for fn_name in sorted(audited - declared_names):
+                errors.append("族 `%s` 的受测入口 %s 不在公共头的声明里（登记陈旧？）"
+                              % (fam.name, fn_name))
+            for fn_name in sorted(exempt_names - declared_names):
+                errors.append("族 `%s` 的豁免入口 %s 不在公共头的声明里（登记陈旧？）"
+                              % (fam.name, fn_name))
+            for fn_name in sorted(audited & exempt_names):
+                errors.append("族 `%s` 的入口 %s 同时登记为受测与豁免：裁定矛盾"
+                              % (fam.name, fn_name))
+
+        if not scope:
             if fam.status == STATUS_IMPLEMENTED:
                 warns.append("族 `%s` 标为 IMPLEMENTED，但公共头尚无对应声明（状态可能未更新）"
                              % fam.name)
@@ -538,20 +667,19 @@ def check_coverage(funcs: Sequence[FuncDecl], families: Sequence[Family],
         if fam.status == STATUS_IMPLEMENTED:
             called = set()
             for tpl in fam.calls:
-                m = RE_CALL_HEAD.match(tpl)
-                if not m:
+                fname = template_func_name(tpl)
+                if fname is None:
                     errors.append("族 `%s` 的调用模板 `%s` 解析不出函数名" % (fam.name, tpl))
                     continue
-                called.add(m.group(1))
-            declared_names = set(fn.name for fn in declared)
-            for fn_name in sorted(declared_names - called):
-                errors.append("族 `%s` 匹配到公共函数 %s 但没有对应的调用模板："
+                called.add(fname)
+            for fn_name in sorted(audited - called):
+                errors.append("族 `%s` 的受测入口 %s 没有对应的调用模板："
                               "该函数逃过了动态对账" % (fam.name, fn_name))
-            for fn_name in sorted(called - declared_names):
-                errors.append("族 `%s` 的调用模板指向 %s，但它既未声明也不在本族匹配范围内"
+            for fn_name in sorted(called - audited):
+                errors.append("族 `%s` 的调用模板指向 %s，但它不在本族的受测入口集里"
                               % (fam.name, fn_name))
         if fam.status == STATUS_SKELETON and src_defs:
-            for fn in declared:
+            for fn in scope:
                 if fn.name in src_defs:
                     warns.append("族 `%s` 状态为 SKELETON，但 src/%s 已有 %s 的定义："
                                  "状态可能陈旧（登记表只由人手改，门禁不替人改）"
@@ -574,6 +702,13 @@ _MPFR_TAIL = (
 ORACLE_RECIPES: Dict[str, Dict] = {
     "none": {
         "desc": "无 oracle（本族尚未配对账判据）",
+        "impl": {},
+        "x": None,
+        "y": None,
+    },
+    ORACLE_MATRIX: {
+        "desc": "矩阵形态：参照由每个调用模板自带的矩阵 oracle 配方给出"
+                "（O1-解析 = 可解析的已知谱/已知解；O1-MPFR = 256 位逐元素重算）",
         "impl": {},
         "x": None,
         "y": None,
@@ -723,6 +858,364 @@ def pick_oracle(oracle_id: str, mpfr_ok: bool) -> Tuple[Optional[str], Optional[
     return None, None
 
 
+# ── 矩阵形态：oracle 配方（21 篇 §4.1 的 O1-解析 / O1-MPFR）──────────────────
+#
+# 为什么矩阵参照不能是"另一个 double 实现"：那只是 O3 弱参照（21 篇 §4.1 明写
+# O3 **不得作为唯一判据**）。矩阵形态只接受两类参照：
+#   ① O1-解析：参照由**可解析的已知谱/已知解**给出，且**输入本身精确可表示**
+#      ⇒ 参照是**精确值**，参照噪声为 0（比 O1-MPFR 还强一档）；
+#   ② O1-MPFR：用 MPFR 256 位逐元素重算同一输入的高精度结果 ⇒ 参照自身误差
+#      ≤ 0.5 ulp（转 double 的一次舍入）。
+#
+# 每个配方自带"输入生成 + 参照计算"两段：**输入与参照必须同源**，否则参照无效
+# （拿 A 的谱去对 B 的结果是"另一个实现"而不是参照）。
+
+MATRIX_MAX_ELEMS = 256        # 矩阵型探针的缓冲区上限（16×16 个 double）
+MATRIX_MAX_SCALARS = 64       # 标量数组通道的缓冲区上限
+MATRIX_SAMPLES_FIXED = 6      # 固定输入样本数
+MATRIX_SAMPLES_RANDOM = 6     # 可复现随机输入样本数
+
+LEVEL_O1_ANALYTIC = "O1-解析"  # 解析已知谱/已知解（参照精确）
+LEVEL_O1_MPFR = "O1-MPFR"      # MPFR 256 位逐元素参照
+
+# 矩阵形态的公共 C++ 前奏（MPFR 高精度参照的载体）
+MATRIX_MPFR_PRELUDE = r"""
+#ifdef NUMCHECK_WITH_MPFR
+/* MPFR 矩阵（行主序，256 位）：矩阵型 oracle 的高精度参照载体 */
+typedef struct {
+    mpfr_t* v;
+    int64_t rows;
+    int64_t cols;
+} NmMpMatrix;
+
+static void nm_mp_alloc(NmMpMatrix* M, int64_t rows, int64_t cols)
+{
+    M->rows = rows;
+    M->cols = cols;
+    const size_t n = (size_t)(((rows > 0) && (cols > 0)) ? (rows * cols) : 1);
+    M->v = (mpfr_t*)std::malloc(n * sizeof(mpfr_t));
+    for (size_t i = 0; i < n; ++i) {
+        mpfr_init2(M->v[i], 256);
+    }
+}
+
+static void nm_mp_free(NmMpMatrix* M)
+{
+    if (M->v == nullptr) {
+        return;
+    }
+    const size_t n = (size_t)(((M->rows > 0) && (M->cols > 0)) ? (M->rows * M->cols) : 1);
+    for (size_t i = 0; i < n; ++i) {
+        mpfr_clear(M->v[i]);
+    }
+    std::free(M->v);
+    M->v = nullptr;
+}
+
+static void nm_mp_set_d(NmMpMatrix* M, const double* d)
+{
+    const size_t n = (size_t)(((M->rows > 0) && (M->cols > 0)) ? (M->rows * M->cols) : 1);
+    for (size_t i = 0; i < n; ++i) {
+        mpfr_set_d(M->v[i], d[i], MPFR_RNDN);
+    }
+}
+
+/* MPFR Cholesky（LLT）：求 A = L·Lᵀ 的精确因子（256 位） */
+static void nm_mp_chol(NmMpMatrix* A, NmMpMatrix* L)
+{
+    const int64_t n = A->rows;
+    mpfr_t d, s, p;
+    mpfr_init2(d, 256);
+    mpfr_init2(s, 256);
+    mpfr_init2(p, 256);
+    for (int64_t j = 0; j < n; ++j) {
+        mpfr_set(d, A->v[(j * n) + j], MPFR_RNDN);
+        for (int64_t k = 0; k < j; ++k) {
+            mpfr_mul(p, L->v[(j * n) + k], L->v[(j * n) + k], MPFR_RNDN);
+            mpfr_sub(d, d, p, MPFR_RNDN);
+        }
+        mpfr_sqrt(L->v[(j * n) + j], d, MPFR_RNDN);
+        for (int64_t i = j + 1; i < n; ++i) {
+            mpfr_set(s, A->v[(i * n) + j], MPFR_RNDN);
+            for (int64_t k = 0; k < j; ++k) {
+                mpfr_mul(p, L->v[(i * n) + k], L->v[(j * n) + k], MPFR_RNDN);
+                mpfr_sub(s, s, p, MPFR_RNDN);
+            }
+            mpfr_div(L->v[(i * n) + j], s, L->v[(j * n) + j], MPFR_RNDN);
+        }
+    }
+    mpfr_clear(d);
+    mpfr_clear(s);
+    mpfr_clear(p);
+}
+
+/* MPFR LU（无主元）：只用于**严格对角占优**矩阵
+   （该类矩阵的部分主元恒选对角 ⇒ 置换为恒等 ⇒ 无主元 LU 即精确 LU） */
+static void nm_mp_lu(NmMpMatrix* A, NmMpMatrix* LU)
+{
+    const int64_t m = A->rows;
+    const int64_t n = A->cols;
+    const int64_t mn = (m < n) ? m : n;
+    mpfr_t p;
+    mpfr_init2(p, 256);
+    for (int64_t k = 0; k < mn; ++k) {
+        for (int64_t i = k + 1; i < m; ++i) {
+            mpfr_div(LU->v[(i * n) + k], A->v[(i * n) + k], A->v[(k * n) + k], MPFR_RNDN);
+            for (int64_t j = k + 1; j < n; ++j) {
+                mpfr_mul(p, LU->v[(i * n) + k], A->v[(k * n) + j], MPFR_RNDN);
+                mpfr_sub(A->v[(i * n) + j], A->v[(i * n) + j], p, MPFR_RNDN);
+            }
+        }
+    }
+    mpfr_clear(p);
+}
+#endif /* NUMCHECK_WITH_MPFR */
+"""
+
+
+def _mp_chol_ref() -> str:
+    """MPFR Cholesky 参照（C++）。"""
+    return r"""
+    {
+        const int64_t nn = nm_rows;
+        NmMpMatrix nm_ma;
+        NmMpMatrix nm_ml;
+        nm_mp_alloc(&nm_ma, nn, nn);
+        nm_mp_alloc(&nm_ml, nn, nn);
+        nm_mp_set_d(&nm_ma, nm_a);
+        nm_mp_chol(&nm_ma, &nm_ml);
+        for (int64_t i = 0; i < (nn * nn); ++i) {
+            nm_ref_mat[i] = mpfr_get_d(nm_ml.v[i], MPFR_RNDN);
+        }
+        /* LLT 路径把严格上三角写成 0 ⇒ 参照的对应位置同样置 0（该区域契约未定义） */
+        for (int64_t r = 0; r < nn; ++r) {
+            for (int64_t c = r + 1; c < nn; ++c) {
+                nm_ref_mat[(r * nn) + c] = 0.0;
+            }
+        }
+        nm_mp_free(&nm_ma);
+        nm_mp_free(&nm_ml);
+    }
+"""
+
+
+def _mp_lu_ref() -> str:
+    """MPFR LU 参照（C++）：按库的打包布局组装（L 在严格下三角，U 在对角与上三角）。"""
+    return r"""
+    {
+        const int64_t nn = nm_rows;
+        NmMpMatrix nm_ma;
+        NmMpMatrix nm_mlu;
+        nm_mp_alloc(&nm_ma, nn, nn);
+        nm_mp_alloc(&nm_mlu, nn, nn);
+        nm_mp_set_d(&nm_ma, nm_a);
+        nm_mp_lu(&nm_ma, &nm_mlu);
+        for (int64_t r = 0; r < nn; ++r) {
+            for (int64_t c = 0; c < nn; ++c) {
+                const int64_t idx = (r * nn) + c;
+                nm_ref_mat[idx] = (c < r) ? mpfr_get_d(nm_mlu.v[idx], MPFR_RNDN)
+                                          : mpfr_get_d(nm_ma.v[idx], MPFR_RNDN);
+            }
+        }
+        nm_mp_free(&nm_ma);
+        nm_mp_free(&nm_mlu);
+    }
+"""
+
+
+MATRIX_ORACLE_RECIPES: Dict[str, Dict] = {
+    "svd_known_spectrum": {
+        "desc": "O1-解析：对称矩阵 A = Q·Λ·Qᵀ，Q = I−(2/n)·J（n 为 2 的幂 ⇒ Q 精确正交、"
+                "A 的元素精确可表示）⇒ A 的奇异值**精确等于** Λ（参照噪声为 0）",
+        "level": LEVEL_O1_ANALYTIC,
+        "kind": "analytic",
+        "out": "sv",
+        "query": "XmLinalg_SvdQuery(&nm_va, &nm_opts, &nm_qy)",
+        "setup": "nm_res.u = nm_vfac;\nnm_res.v = nm_vsec;\n"
+                 "nm_res.singularValues = nm_scalbuf.data();",
+        "gen": r"""
+    {
+        static const int64_t nm_sz[3] = {2, 4, 8};
+        const int64_t nn = nm_sz[nm_i % 3];
+        const double c = 2.0 / (double)nn;
+        /* Λ：严格降序且全正（Λ 的元素是 1/4 的倍数 ⇒ 与 Q 的元素相乘后仍是精确二进制） */
+        for (int64_t t = 0; t < nn; ++t) {
+            nm_spec[t] = (double)(nn - t) + 0.25;
+        }
+        /* A = Q·Λ·Qᵀ，Q = I − (2/nn)·J：Q·Qᵀ = I 精确成立（2/nn 是 2 的幂） */
+        for (int64_t r = 0; r < nn; ++r) {
+            for (int64_t k = 0; k < nn; ++k) {
+                double acc = 0.0;
+                for (int64_t j = 0; j < nn; ++j) {
+                    const double qr = ((r == j) ? 1.0 : 0.0) - c;
+                    const double qk = ((k == j) ? 1.0 : 0.0) - c;
+                    acc += qr * nm_spec[j] * qk;
+                }
+                nm_a[(r * nn) + k] = acc;
+            }
+        }
+        nm_rows = nn;
+        nm_cols = nn;
+    }
+""",
+        "ref": r"""
+    {
+        /* 参照：A 的精确奇异值 = Λ（Q 精确正交 ⇒ A 的谱精确等于 Λ，无舍入） */
+        for (int64_t t = 0; t < nm_scal_count; ++t) {
+            nm_ref_sv[t] = nm_spec[t];
+        }
+    }
+""",
+        "sv_access": "nm_res.singularValues",
+    },
+    "chol_mpfr": {
+        "desc": "O1-MPFR：MPFR 256 位逐元素重算同一输入的精确 Cholesky 因子"
+                "（参照自身误差 ≤ 0.5 ulp）",
+        "level": LEVEL_O1_MPFR,
+        "kind": "mpfr",
+        "out": "mat",
+        "query": "XmLinalg_CholQuery(&nm_va, &nm_opts, &nm_qy)",
+        "setup": "nm_res.l = nm_vfac;",
+        "gen": r"""
+    {
+        const int64_t nn = 2 + (nm_i % 5);
+        /* 上三角填确定性小整数，再镜像 ⇒ 严格对称（对称性检查的容差必过） */
+        for (int64_t r = 0; r < nn; ++r) {
+            for (int64_t k = r; k < nn; ++k) {
+                nm_a[(r * nn) + k] = (double)(((r * 7 + k * 3 + nm_i) % 5) + 1);
+            }
+        }
+        for (int64_t r = 0; r < nn; ++r) {
+            for (int64_t k = 0; k < r; ++k) {
+                nm_a[(r * nn) + k] = nm_a[(k * nn) + r];
+            }
+        }
+        /* 随机段：非对角元整体缩放（矩阵仍是同一个确定性族，条件数受控） */
+        if (nm_i >= nm_ns) {
+            const double s = 0.5 + nm_lcg(&nm_seed);
+            for (int64_t r = 0; r < nn; ++r) {
+                for (int64_t k = 0; k < nn; ++k) {
+                    if (k != r) {
+                        nm_a[(r * nn) + k] *= s;
+                    }
+                }
+            }
+        }
+        /* 严格对角占优 ⇒ 对称正定且良态（条件数受控 ⇒ 固定 ULP 档位适用） */
+        for (int64_t r = 0; r < nn; ++r) {
+            double acc = 0.0;
+            for (int64_t k = 0; k < nn; ++k) {
+                if (k != r) {
+                    acc += std::fabs(nm_a[(r * nn) + k]);
+                }
+            }
+            nm_a[(r * nn) + r] = acc + 1.0 + (double)r;
+        }
+        nm_rows = nn;
+        nm_cols = nn;
+    }
+""",
+        "ref": _mp_chol_ref(),
+        "dims": "nm_res.l",
+        "cmp": "nm_res.l.data[(r) * nm_res.l.rowStride + (c) * nm_res.l.colStride]",
+    },
+    "lu_mpfr": {
+        "desc": "O1-MPFR：MPFR 256 位逐元素重算同一输入的精确 LU"
+                "（输入取严格对角占优 ⇒ 部分主元恒选对角 ⇒ 无主元 LU 即精确 LU）",
+        "level": LEVEL_O1_MPFR,
+        "kind": "mpfr",
+        "out": "mat",
+        "query": "XmLinalg_LuQuery(&nm_va, &nm_opts, &nm_qy)",
+        "setup": "nm_res.lu = nm_vfac;\nnm_res.pivot = nm_pivbuf.data();",
+        "gen": r"""
+    {
+        const int64_t nn = 2 + (nm_i % 5);
+        for (int64_t r = 0; r < nn; ++r) {
+            for (int64_t k = 0; k < nn; ++k) {
+                nm_a[(r * nn) + k] = (double)((r * 5 + k * 3 + nm_i) % 7) - 3.0;
+            }
+        }
+        if (nm_i >= nm_ns) {
+            const double s = 0.5 + nm_lcg(&nm_seed);
+            for (int64_t r = 0; r < nn; ++r) {
+                for (int64_t k = 0; k < nn; ++k) {
+                    if (k != r) {
+                        nm_a[(r * nn) + k] *= s;
+                    }
+                }
+            }
+        }
+        /* 严格对角占优：|a_rr| > Σ_{k≠r}|a_rk| ⇒ 部分主元在每一步都选对角行
+           ⇒ 置换恒为恒等（严格对角占优矩阵的 Schur 补仍严格对角占优） */
+        for (int64_t r = 0; r < nn; ++r) {
+            double acc = 0.0;
+            for (int64_t k = 0; k < nn; ++k) {
+                if (k != r) {
+                    acc += std::fabs(nm_a[(r * nn) + k]);
+                }
+            }
+            nm_a[(r * nn) + r] = acc + 2.0;
+        }
+        nm_rows = nn;
+        nm_cols = nn;
+    }
+""",
+        "ref": _mp_lu_ref(),
+        "dims": "nm_res.lu",
+        "cmp": "nm_res.lu.data[(r) * nm_res.lu.rowStride + (c) * nm_res.lu.colStride]",
+    },
+    "tri_known_solution": {
+        "desc": "O1-解析：下三角 A 的对角元取 2 的幂、右端项 b = A·x₀ 的每一项都是"
+                "整数 ⇒ b 与 A·x₀ **精确相等**、回代结果**精确等于** x₀（参照噪声为 0）",
+        "level": LEVEL_O1_ANALYTIC,
+        "kind": "analytic",
+        "out": "mat",
+        "query": "",
+        "setup": "",
+        "gen": r"""
+    {
+        const int64_t nn = 2 + (nm_i % 5);
+        /* A：下三角，非对角元与对角元都取 2 的幂 ⇒ 乘积与求和全为精确整数 */
+        for (int64_t r = 0; r < nn; ++r) {
+            for (int64_t k = 0; k < nn; ++k) {
+                nm_a[(r * nn) + k] = (k <= r) ? (double)(1 << ((r + k) % 3)) : 0.0;
+            }
+        }
+        /* x₀ 与 b = A·x₀（x₀ 取 1/2 的倍数 ⇒ 乘积、求和、整除全为精确二进制）
+           b_r = Σ_{k≤r} a_rk·x_k ⇒ 必须用**各列自己的** x_k（nm_spec[k]），
+           不能用当前行的 x_r（那会算成 b_r = x_r·Σ a_rk，参照与真解不符） */
+        for (int64_t r = 0; r < nn; ++r) {
+            double x0 = 1.0 + 0.5 * (double)((r + nm_i) % 5);
+            if (nm_i >= nm_ns) {
+                x0 = 1.0 + 0.5 * (double)((int)(nm_lcg(&nm_seed) * 5.0));
+            }
+            nm_spec[r] = x0;
+            double acc = 0.0;
+            for (int64_t k = 0; k <= r; ++k) {
+                acc += nm_a[(r * nn) + k] * nm_spec[k];
+            }
+            nm_b[r] = acc;
+        }
+        nm_rows = nn;
+        nm_cols = nn;
+        nm_rows2 = nn;
+        nm_cols2 = 1;
+    }
+""",
+        "ref": r"""
+    {
+        /* 参照：精确解 x₀（构造保证回代逐项整除且精确） */
+        for (int64_t r = 0; r < (nm_rows2 * nm_cols2); ++r) {
+            nm_ref_mat[r] = nm_spec[r];
+        }
+    }
+""",
+        "dims": "nm_vx",
+        "cmp": "nm_vx.data[(r) * nm_vx.rowStride + (c) * nm_vx.colStride]",
+    },
+}
+
+
 # ── 探针生成（现场生成在系统临时目录，绝不写仓库内）──────────────────────────
 
 RE_IDENT = re.compile(r"\b(x|y|v|eb|h)\b")
@@ -756,6 +1249,13 @@ static void nm_emit(const char* fam, const char* fname, int idx, double computed
 static void nm_emit_err(const char* fam, const char* fname, int idx, int status)
 {
     std::printf("E\t%s\t%s\t%d\t%d\n", fam, fname, idx, status);
+}
+
+/* 矩阵型样本：elem 是被比较的元素序号（矩阵按行主序展平，或标量数组的下标） */
+static void nm_emit_mat(const char* fam, const char* fname, int idx, int elem,
+                         double computed, double oracle)
+{
+    std::printf("M\t%s\t%s\t%d\t%d\t%a\t%a\n", fam, fname, idx, elem, computed, oracle);
 }
 
 static void nm_emit_conv(const char* fam, const char* fname, int lvl, double h, double err)
@@ -864,22 +1364,192 @@ def _probe_function(idx: int, entry: ProbeEntry) -> str:
     return "\n".join(lines)
 
 
+# ── 矩阵形态：模板解析与探针生成 ─────────────────────────────────────────────
+
+RE_MATRIX_TPL = re.compile(r"^@mat:([^:]*):([^:]*):([^:]*)$")
+
+
+class MatrixTemplate(NamedTuple):
+    """矩阵形态的调用模板。
+
+    语法：`@mat:<结果类型>:<主调用表达式>:<oracle 配方 id>`
+      · **结果类型**：结果结构的 C 类型名（`-` = 本入口无结果结构，例如三角求解）；
+      · **主调用表达式**：被测入口的调用。探针提供的绑定名固定为
+        `nm_va`（输入矩阵视图）/ `nm_vb`（右端矩阵视图）/ `nm_vx`（解矩阵视图）/
+        `nm_opts`（选项）/ `nm_work`（工作区）/ `nm_res`（结果结构）/ `nm_eb`（误差界）；
+      · **oracle 配方 id**：MATRIX_ORACLE_RECIPES 的键（参照的生成与计算）。
+    """
+
+    res_type: str
+    call_expr: str
+    oracle_id: str
+    func: str
+
+
+def parse_matrix_template(tpl: str) -> Optional[MatrixTemplate]:
+    """解析矩阵形态的调用模板。
+
+    返回 None 表示"不是矩阵形态"；形态非法抛 ValueError（由调用方转成判红条目，
+    绝不静默跳过——静默跳过等于让新增入口逃过审计）。
+    """
+    stripped = tpl.strip()
+    if not stripped.startswith("@mat:"):
+        return None
+    m = RE_MATRIX_TPL.match(stripped)
+    if not m:
+        raise ValueError("矩阵形态的调用模板解析失败"
+                         "（应为 @mat:<结果类型>:<主调用>:<oracle>）：%s" % tpl)
+    res_type = m.group(1).strip()
+    call_expr = m.group(2).strip()
+    oracle_id = m.group(3).strip()
+    if not call_expr:
+        raise ValueError("矩阵形态的调用模板缺少主调用表达式：%s" % tpl)
+    head = RE_CALL_HEAD.match(call_expr)
+    if not head:
+        raise ValueError("矩阵形态的调用模板解析不出函数名：%s" % tpl)
+    if not oracle_id:
+        raise ValueError("矩阵形态的调用模板缺少 oracle 配方 id：%s" % tpl)
+    return MatrixTemplate(res_type, call_expr, oracle_id, head.group(1))
+
+
+class MatrixProbeEntry(NamedTuple):
+    """矩阵形态的探针入口。"""
+
+    family: str
+    func: str
+    tpl: MatrixTemplate
+    recipe: Dict
+
+
+def _matrix_probe_function(idx: int, entry: MatrixProbeEntry) -> str:
+    """生成一个矩阵型被测入口的探针函数（两段式 + 逐元素参照）。"""
+    rec = entry.recipe
+    ns = MATRIX_SAMPLES_FIXED
+    nr = MATRIX_SAMPLES_RANDOM
+    out: List[str] = []
+    add = out.append
+    add("static void nm_mprobe_%d(const char* fam, const char* fname)" % idx)
+    add("{")
+    add("    const int nm_ns = %d;" % ns)
+    add("    const int nm_nr = %d;" % nr)
+    add("    unsigned long long nm_seed = 0x%016XULL;" % PROBE_SEED)
+    add("    XmLinalgOpts nm_opts;")
+    add("    XmLinalg_OptsInit(&nm_opts);")
+    add("    XmErrBound nm_eb;")
+    add("    nm_eb.abs = 0.0;")
+    add("    nm_eb.rel = 0.0;")
+    add("    double nm_a[%d];" % MATRIX_MAX_ELEMS)
+    add("    double nm_b[%d];" % MATRIX_MAX_ELEMS)
+    add("    double nm_x[%d];" % MATRIX_MAX_ELEMS)
+    add("    double nm_spec[%d];" % MATRIX_MAX_SCALARS)
+    add("    double nm_ref_sv[%d];" % MATRIX_MAX_SCALARS)
+    add("    double nm_ref_mat[%d];" % MATRIX_MAX_ELEMS)
+    add("    for (int nm_i = 0; nm_i < nm_ns + nm_nr; ++nm_i) {")
+    add("        int64_t nm_rows = 0;")
+    add("        int64_t nm_cols = 0;")
+    add("        int64_t nm_rows2 = 0;")
+    add("        int64_t nm_cols2 = 0;")
+    add("        for (int64_t nm_z = 0; nm_z < %d; ++nm_z) {"
+        " nm_a[nm_z] = 0.0; nm_b[nm_z] = 0.0; nm_x[nm_z] = 0.0; }" % MATRIX_MAX_ELEMS)
+    # 输入生成（配方自带 ⇒ 输入与参照同源）
+    add("        " + rec["gen"].strip().replace("\n", "\n        "))
+    add("        if (nm_rows2 <= 0) { nm_rows2 = 1; nm_cols2 = 1; }")
+    add("        XmMatrixView nm_va;")
+    add("        XmMatrixView nm_vb;")
+    add("        XmMatrixView nm_vx;")
+    add("        XmLinalg_MakeRowMajorView(nm_a, nm_rows, nm_cols, &nm_va);")
+    add("        XmLinalg_MakeRowMajorView(nm_b, nm_rows2, nm_cols2, &nm_vb);")
+    add("        XmLinalg_MakeRowMajorView(nm_x, nm_rows2, nm_cols2, &nm_vx);")
+    # 两段式第一步：容量查询（失败 ⇒ 只报状态，不写出参）
+    add("        XmLinalgQuery nm_qy;")
+    add("        XmLinalg_QueryInit(&nm_qy);")
+    if rec.get("query"):
+        add("        XmStatus nm_stq = %s;" % rec["query"])
+        add("        if (nm_stq != XM_OK) {")
+        add("            nm_emit_err(fam, fname, nm_i, (int)nm_stq);")
+        add("            continue;")
+        add("        }")
+    add("        const int64_t nm_ws = (nm_qy.workspaceWords > 0) ? nm_qy.workspaceWords : 1;")
+    add("        std::vector<double> nm_workbuf((size_t)nm_ws, 0.0);")
+    add("        void* nm_work = nm_workbuf.data();")
+    add("        const int64_t nm_facR = (nm_qy.factorRows > 0) ? nm_qy.factorRows : 1;")
+    add("        const int64_t nm_facC = (nm_qy.factorCols > 0) ? nm_qy.factorCols : 1;")
+    add("        const int64_t nm_secR = (nm_qy.secondRows > 0) ? nm_qy.secondRows : 1;")
+    add("        const int64_t nm_secC = (nm_qy.secondCols > 0) ? nm_qy.secondCols : 1;")
+    add("        const int64_t nm_perm = (nm_qy.permLength > 0) ? nm_qy.permLength : 1;")
+    add("        const int64_t nm_scal_count = nm_qy.scalarCount;")
+    add("        std::vector<double> nm_facbuf((size_t)(nm_facR * nm_facC), 0.0);")
+    add("        std::vector<double> nm_secbuf((size_t)(nm_secR * nm_secC), 0.0);")
+    add("        std::vector<int64_t> nm_pivbuf((size_t)nm_perm, 0);")
+    add("        std::vector<double> nm_scalbuf("
+        "(size_t)((nm_scal_count > 0) ? nm_scal_count : 1), 0.0);")
+    add("        XmMatrixView nm_vfac;")
+    add("        XmMatrixView nm_vsec;")
+    add("        XmLinalg_MakeRowMajorView(nm_facbuf.data(), nm_facR, nm_facC, &nm_vfac);")
+    add("        XmLinalg_MakeRowMajorView(nm_secbuf.data(), nm_secR, nm_secC, &nm_vsec);")
+    if entry.tpl.res_type and entry.tpl.res_type != "-":
+        add("        %s nm_res = {};" % entry.tpl.res_type)
+    if rec.get("setup"):
+        add("        " + rec["setup"].strip().replace("\n", "\n        "))
+    # 两段式第二步：填充
+    add("        XmStatus nm_st = %s;" % entry.tpl.call_expr)
+    add("        if (nm_st != XM_OK) {")
+    add("            nm_emit_err(fam, fname, nm_i, (int)nm_st);")
+    add("            continue;")
+    add("        }")
+    # 参照计算（与输入同源）
+    add("        " + rec["ref"].strip().replace("\n", "\n        "))
+    if rec["out"] == "sv":
+        add("        for (int64_t t = 0; t < nm_scal_count; ++t) {")
+        add("            nm_emit_mat(fam, fname, nm_i, (int)t,")
+        add("                        %s[t], nm_ref_sv[t]);" % rec["sv_access"])
+        add("        }")
+    else:
+        add("        const int64_t nm_mr = %s.rows;" % rec["dims"])
+        add("        const int64_t nm_mc = %s.cols;" % rec["dims"])
+        add("        for (int64_t r = 0; r < nm_mr; ++r) {")
+        add("            for (int64_t c = 0; c < nm_mc; ++c) {")
+        add("                nm_emit_mat(fam, fname, nm_i, (int)((r * nm_mc) + c),")
+        add("                            %s, nm_ref_mat[(r * nm_mc) + c]);" % rec["cmp"])
+        add("            }")
+        add("        }")
+    add("    }")
+    add("}")
+    return "\n".join(out)
+
+
 def build_probe_source(entries: Sequence[ProbeEntry], use_mpfr: bool,
-                       extra_code: str = "") -> str:
+                       extra_code: str = "",
+                       matrix_entries: Sequence[MatrixProbeEntry] = ()) -> str:
     """生成完整探针源码。"""
-    parts: List[str] = [PROBE_PRELUDE]
+    parts: List[str] = []
+    # ⚠ 宏必须**先于**前奏定义：前奏里的 `#ifdef NUMCHECK_WITH_MPFR` 守卫
+    #   （mpfr.h 的引入与 MPFR 参照载体）依赖它；顺序反了 ⇒ MPFR 参照段被整段
+    #   跳过 ⇒ 探针引用未声明的 mpfr_* ⇒ 编译失败（本脚本 rev1 的潜在缺陷，
+    #   此前没有任何族用 O1 配方，故从未暴露）。
     if use_mpfr:
         parts.append("#define NUMCHECK_WITH_MPFR 1")
+    parts.append(PROBE_PRELUDE)
+    if matrix_entries:
+        parts.append("#define NUMCHECK_MATRIX 1")
+        parts.append('#include "XMath/Linalg/Linalg.h"')
+        parts.append("#include <cstdlib>")
+        parts.append("#include <vector>")
+        parts.append(MATRIX_MPFR_PRELUDE)
     if extra_code:
         parts.append(extra_code)
     for i, entry in enumerate(entries):
         parts.append(_probe_function(i, entry))
+    for i, entry in enumerate(matrix_entries):
+        parts.append(_matrix_probe_function(i, entry))
     main: List[str] = []
     main.append("int main(void)")
     main.append("{")
     main.append('    std::printf("H\\tLDBL_MANT_DIG\\t%d\\n", (int)LDBL_MANT_DIG);')
     for i, entry in enumerate(entries):
         main.append('    nm_probe_%d("%s", "%s");' % (i, entry.family, entry.func))
+    for i, entry in enumerate(matrix_entries):
+        main.append('    nm_mprobe_%d("%s", "%s");' % (i, entry.family, entry.func))
     main.append("    return 0;")
     main.append("}")
     parts.append("\n".join(main))
@@ -1066,6 +1736,7 @@ class Sample(NamedTuple):
     idx: int
     computed: float
     oracle: float
+    elem: int = -1        # 矩阵型样本的元素序号（标量形态为 -1）
 
 
 class ConvSample(NamedTuple):
@@ -1092,6 +1763,10 @@ def parse_probe_output(text: str) -> Tuple[List[Sample], List[Tuple[str, str, in
             if tag == "S" and len(parts) >= 6:
                 samples.append(Sample(parts[1], parts[2], int(parts[3]),
                                       float.fromhex(parts[4]), float.fromhex(parts[5])))
+            elif tag == "M" and len(parts) >= 7:
+                samples.append(Sample(parts[1], parts[2], int(parts[3]),
+                                      float.fromhex(parts[5]), float.fromhex(parts[6]),
+                                      int(parts[4])))
             elif tag == "E" and len(parts) >= 5:
                 failures.append((parts[1], parts[2], int(parts[3]), int(parts[4])))
             elif tag == "C" and len(parts) >= 6:
@@ -1148,17 +1823,24 @@ def evaluate_family(fam: Family, level: str, samples: Sequence[Sample],
         max_ulps = max(max_ulps, u.value if math.isfinite(u.value) else math.inf)
         if j.verdict == "RED":
             verdict = "RED"
-            notes.append("双阈值判红：%s 的第 %d 个样本 rel=%.3e：%s"
-                         % (s.func, s.idx, j.value, j.reason))
+            notes.append("双阈值判红：%s 的第 %d 个样本%s rel=%.3e：%s"
+                         % (s.func, s.idx,
+                            ("（元素 %d）" % s.elem) if s.elem >= 0 else "",
+                            j.value, j.reason))
         if u.verdict == "RED":
             # ULP 档位 0 要求"正确舍入"的参照；弱 oracle 下只报告不判红。
-            if (fam.ulp_n or 0.0) >= 1.0 or level == LEVEL_O1:
+            if (fam.ulp_n or 0.0) >= 1.0 or _is_o1_level(level):
                 verdict = "RED"
-                notes.append("ULP 判红：%s 的第 %d 个样本 %s" % (s.func, s.idx, u.reason))
+                notes.append("ULP 判红：%s 的第 %d 个样本%s %s"
+                             % (s.func, s.idx,
+                                ("（元素 %d）" % s.elem) if s.elem >= 0 else "",
+                                u.reason))
             else:
                 notes.append("ULP 偏差超档位（仅报告不判红，弱 oracle 下 ULP 计数会被参照"
-                             "自身的舍入污染）：%s 的第 %d 个样本 %s"
-                             % (s.func, s.idx, u.reason))
+                             "自身的舍入污染）：%s 的第 %d 个样本%s %s"
+                             % (s.func, s.idx,
+                                ("（元素 %d）" % s.elem) if s.elem >= 0 else "",
+                                u.reason))
 
     order_value: Optional[float] = None
     if fam.levels:
@@ -1176,6 +1858,15 @@ def evaluate_family(fam: Family, level: str, samples: Sequence[Sample],
 
 
 # ── 报告 ─────────────────────────────────────────────────────────────────────
+
+def _is_o1_level(level: str) -> bool:
+    """该 oracle 强度是否属 O1 档（MPFR 正确舍入 / 解析精确参照）。
+
+    矩阵形态的强度标签带后缀（`O1-MPFR` / `O1-解析`），它们与标量形态的 `O1`
+    同属最强一档 ⇒ 不能因为标签不同就判成"弱 oracle"。
+    """
+    return level == LEVEL_O1 or level.startswith(LEVEL_O1 + "-")
+
 
 def _fmt_float(v: float) -> str:
     if v is None:
@@ -1244,7 +1935,7 @@ def run_gate(root: str, registry_path: str) -> int:
     all_funcs = scan_public_functions(include_dir, root)
     funcs = [d for d in all_funcs if d.has_errbound]
     src_defs = scan_src_definitions(os.path.join(root, "src"))
-    cov_errors, cov_warns, _owner = check_coverage(funcs, families, src_defs)
+    cov_errors, cov_warns, _owner = check_coverage(all_funcs, families, src_defs)
     errors += cov_errors
     warns += cov_warns
 
@@ -1255,8 +1946,12 @@ def run_gate(root: str, registry_path: str) -> int:
           % (os.path.relpath(registry_path, root).replace("\\", "/"),
              version if version is not None else "缺", len(families),
              n_impl, n_skel, n_planned))
+    n_declared_entries = sum(len(f.entries) for f in families
+                             if f.entries != (ENTRY_AUTO,))
+    n_exempt_entries = sum(len(f.exempt) for f in families)
     print("  扫描面: include/XMath 下公共函数声明 %d 个，其中带 XmErrBound 出参"
-          "（数值函数）%d 个" % (len(all_funcs), len(funcs)))
+          "（签名形状的数值函数）%d 个；按族表显式登记的受测入口 %d 个 / 豁免入口 %d 个"
+          % (len(all_funcs), len(funcs), n_declared_entries, n_exempt_entries))
     print("  段 1 静态覆盖面: 判红 %d 条，告警 %d 条" % (len(cov_errors) + len(reg_errors),
                                                  len(cov_warns)))
     for w in cov_warns:
@@ -1277,6 +1972,7 @@ def run_gate(root: str, registry_path: str) -> int:
         print("  段 2 动态对账: SKIPPED —— %s" % dynamic_reason)
     else:
         entries: List[ProbeEntry] = []
+        matrix_entries: List[MatrixProbeEntry] = []
         levels_by_family: Dict[str, str] = {}
         build_errors: List[str] = []
         for fam in impl_families:
@@ -1284,6 +1980,37 @@ def run_gate(root: str, registry_path: str) -> int:
             if recipe is None:
                 build_errors.append("族 `%s` 的 oracle `%s` 未登记"
                                     % (fam.name, fam.oracle))
+                continue
+            if fam.oracle == ORACLE_MATRIX:
+                # 矩阵形态：oracle 由**每个调用模板自带**的配方给出
+                # （族级 oracle 只是"本族走矩阵形态"的声明）。
+                fam_levels: List[str] = []
+                for tpl in fam.calls:
+                    try:
+                        mt = parse_matrix_template(tpl)
+                    except ValueError as exc:
+                        build_errors.append("族 `%s` 的矩阵形态调用模板非法：%s"
+                                            % (fam.name, exc))
+                        continue
+                    if mt is None:
+                        build_errors.append("族 `%s` 的 oracle 声明为矩阵形态，"
+                                            "但调用模板 `%s` 不是矩阵形态"
+                                            % (fam.name, tpl))
+                        continue
+                    mrec = MATRIX_ORACLE_RECIPES.get(mt.oracle_id)
+                    if mrec is None:
+                        build_errors.append("族 `%s` 的矩阵模板引用了未登记的 oracle 配方 `%s`"
+                                            % (fam.name, mt.oracle_id))
+                        continue
+                    if mrec["kind"] == "mpfr" and not mpfr["available"]:
+                        build_errors.append(
+                            "族 `%s` 的矩阵入口 %s 需要 MPFR 256 位参照，但本机没有 MPFR："
+                            "不得用弱参照顶替（未跑不等于通过）" % (fam.name, mt.func))
+                        continue
+                    matrix_entries.append(MatrixProbeEntry(fam.name, mt.func, mt, mrec))
+                    fam_levels.append(mrec["level"])
+                if fam_levels:
+                    levels_by_family[fam.name] = "、".join(sorted(set(fam_levels)))
                 continue
             level, block = pick_oracle(fam.oracle, bool(mpfr["available"]))
             if level is None or block is None:
@@ -1318,7 +2045,8 @@ def run_gate(root: str, registry_path: str) -> int:
                 src_path = os.path.join(tmpdir, "numcheck_probe.cpp")
                 bin_path = os.path.join(tmpdir, "numcheck_probe")
                 with open(src_path, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(build_probe_source(entries, bool(mpfr["available"])))
+                    f.write(build_probe_source(entries, bool(mpfr["available"]),
+                                               matrix_entries=matrix_entries))
                 libs = find_static_libs(root)
                 if not libs:
                     dynamic_state = "SKIPPED"
@@ -1356,6 +2084,11 @@ def run_gate(root: str, registry_path: str) -> int:
                                 fam_convs = [c for c in convs if c.family == fam.name]
                                 results.append(evaluate_family(fam, level, fam_samples,
                                                               fam_fail, fam_convs))
+                            n_mat = len([e for e in matrix_entries
+                                         if e.family in [f.name for f in impl_families]])
+                            print("  探针形态: 标量形态 %d 个入口 / 矩阵形态 %d 个入口"
+                                  "（矩阵形态走两段式：先 Query 查容量、再 Factor 填充）"
+                                  % (len(entries), n_mat))
                             dynamic_state = "OK"
                             dynamic_reason = ""
             finally:
@@ -1367,10 +2100,13 @@ def run_gate(root: str, registry_path: str) -> int:
         print_family_table(results)
         used_levels = sorted(set(r.oracle_level for r in results))
         print("  本次使用的 oracle 强度: %s" % "、".join(used_levels))
-        if LEVEL_O1 not in used_levels:
+        if not any(_is_o1_level(lv) for lv in used_levels):
             print("  [注意] 本次**没有使用 O1 强 oracle**（MPFR/Arb 不可得）："
                   "本次使用的是弱 oracle（%s），"
                   "通过结论的强度受此限制" % "、".join(used_levels))
+        for r in results:
+            if r.notes:
+                print("  [%s] %s" % (r.family, "；".join(r.notes)))
     else:
         print_family_table([FamilyResult(f.name, 0, 0.0, 0.0, None,
                                          f.status if f.status != STATUS_IMPLEMENTED
@@ -1461,6 +2197,9 @@ def selftest(root: str) -> int:
       NC14 探针输出解析为空 => 判红
       NC15 oracle 为精确 0 时改用绝对判据
       NC16 端到端（条件执行）：生成探针 -> 编译 -> 运行 -> 解析 -> 判定
+      NC17 矩阵形态模板解析正例（rev2 新增路径）
+      NC18 矩阵形态模板畸形 => 必须抛 ValueError
+      NC19 非矩阵形态模板 => 返回 None
     """
     cases: List[Tuple[str, str, bool, str]] = []
 
@@ -1516,7 +2255,7 @@ def selftest(root: str) -> int:
 
         # NC09 覆盖面缺失：登记表里只有 Sqrt，没有 Add
         _write_text(reg_path, _synth_registry([
-            "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb)"
+            "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb) | auto | -"
             " | 1e-15 | 3 | 1e-16 | 2 | - | - | - | 合成用例",
         ]))
         fams, errs, _ver = load_registry(reg_path)
@@ -1529,7 +2268,7 @@ def selftest(root: str) -> int:
 
         # NC10 族状态未更新：族标 PLANNED 但公共头已声明
         _write_text(reg_path, _synth_registry([
-            "TestSqrt | PLANNED | XmTest_Sqrt* | none | - | TBD | TBD | TBD | TBD"
+            "TestSqrt | PLANNED | XmTest_Sqrt* | none | - | auto | - | TBD | TBD | TBD | TBD"
             " | - | - | - | 合成用例",
         ]))
         fams, errs, _ver = load_registry(reg_path)
@@ -1540,11 +2279,11 @@ def selftest(root: str) -> int:
 
         # NC11 族已登记未声明：只报计数，不判红
         _write_text(reg_path, _synth_registry([
-            "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb)"
+            "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb) | auto | -"
             " | 1e-15 | 3 | 1e-16 | 2 | - | - | - | 合成用例",
-            "TestAdd | IMPLEMENTED | XmTest_Add* | ld_exp | XmTest_Add(x, y, &v, &eb)"
+            "TestAdd | IMPLEMENTED | XmTest_Add* | ld_exp | XmTest_Add(x, y, &v, &eb) | auto | -"
             " | 1e-15 | 3 | 1e-16 | 2 | - | - | - | 合成用例",
-            "Ghost | PLANNED | XmGhost_* | none | - | TBD | TBD | TBD | TBD"
+            "Ghost | PLANNED | XmGhost_* | none | - | auto | - | TBD | TBD | TBD | TBD"
             " | - | - | - | 合成用例",
         ]))
         fams, errs, _ver = load_registry(reg_path)
@@ -1556,7 +2295,7 @@ def selftest(root: str) -> int:
 
         # NC12 IMPLEMENTED 族阈值未配置
         _write_text(reg_path, _synth_registry([
-            "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb)"
+            "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb) | auto | -"
             " | TBD | TBD | TBD | TBD | - | - | - | 合成用例",
         ]))
         fams, errs, _ver = load_registry(reg_path)
@@ -1565,7 +2304,7 @@ def selftest(root: str) -> int:
 
         # NC13 登记表版本不匹配
         _write_text(reg_path, _synth_registry([
-            "TestSqrt | PLANNED | XmTest_Sqrt* | none | - | TBD | TBD | TBD | TBD"
+            "TestSqrt | PLANNED | XmTest_Sqrt* | none | - | auto | - | TBD | TBD | TBD | TBD"
             " | - | - | - | 合成用例",
         ], version=REGISTRY_FORMAT_VERSION + 1))
         fams, errs, ver = load_registry(reg_path)
@@ -1574,7 +2313,8 @@ def selftest(root: str) -> int:
 
         # NC14 探针输出解析为空 => 判红
         fam = Family("Empty", STATUS_IMPLEMENTED, ("X*",), "ld_sqrt",
-                     ("XmTest_Sqrt(x, &v, &eb)",), 1e-15, 3.0, 1e-16, 2.0,
+                     ("XmTest_Sqrt(x, &v, &eb)",), ("auto",), (),
+                     1e-15, 3.0, 1e-16, 2.0,
                      None, None, (), "合成用例", 1)
         r = evaluate_family(fam, LEVEL_O2, [], [], [])
         case("NC14", "探针输出解析为空 => 判红",
@@ -1594,6 +2334,28 @@ def selftest(root: str) -> int:
                  e2e_ok, e2e_detail)
         else:
             print("selftest NC16 SKIPPED: %s（未跑，不是通过）" % e2e_detail)
+
+    # NC17–NC19 矩阵形态的调用模板解析（rev2 新增路径，**必须有自测**：
+    # 解析器坏了不会有任何东西抓住它 —— 矩阵判据会静默退化成"什么都没查"）
+    mt_ok = parse_matrix_template(
+        "@mat:XmLinalgSvdResult:XmLinalg_SvdFactor(&nm_va, &nm_opts, nm_work, &nm_res)"
+        ":svd_known_spectrum")
+    case("NC17", "矩阵形态模板解析正例：四段齐 ⇒ 解析出结果类型/主调用/oracle/函数名",
+         mt_ok is not None
+         and mt_ok.res_type == "XmLinalgSvdResult"
+         and mt_ok.oracle_id == "svd_known_spectrum"
+         and mt_ok.func == "XmLinalg_SvdFactor",
+         "解析结果=%r" % (mt_ok,))
+    raised = False
+    try:
+        parse_matrix_template("@mat:XmLinalgSvdResult:XmLinalg_SvdFactor(&nm_va)")
+    except ValueError:
+        raised = True
+    case("NC18", "矩阵形态模板畸形（缺 oracle 段）=> 必须抛 ValueError（绝不静默跳过）",
+         raised, "未抛异常即等于让新增入口逃过审计")
+    case("NC19", "非矩阵形态模板 => 返回 None（走标量路径，不误判为矩阵）",
+         parse_matrix_template("XmTest_Sqrt(x, &v, &eb)") is None,
+         "标量模板被误判为矩阵形态")
 
     failed = [c for c in cases if not c[2]]
     for cid, desc, ok, detail in cases:
@@ -1644,7 +2406,8 @@ def _selftest_end_to_end(root: str) -> Tuple[bool, bool, str]:
         if problems:
             return True, False, "探针输出解析问题：%s" % problems[0]
         fam = Family("SelfTest", STATUS_IMPLEMENTED, ("XmTest_Sqrt*",), "ld_sqrt",
-                     ("XmTest_Sqrt(x, &v, &eb)",), 1e-15, 3.0, 1e-16, 2.0,
+                     ("XmTest_Sqrt(x, &v, &eb)",), ("auto",), (),
+                     1e-15, 3.0, 1e-16, 2.0,
                      None, None, (), "端到端自测族", 1)
         r = evaluate_family(fam, LEVEL_O2, samples, failures, convs)
         if r.verdict != "GREEN":
