@@ -91,6 +91,44 @@ if(XM_WITH_MKL)
 endif()
 message(STATUS "XMath: 可选后端 = ${XM_BACKEND_LIST}")
 
+# ── 基准 harness 的硬件标识（18 篇 §1.1：没有硬件标识的基线无法跨机解释）────────
+# ⚠ **量具必须说清读的是哪个构建、哪台机器**（XK/XN 的血泪教训）：
+#   基准基线会被原样搬运到别的机器上比对 ⇒ 报告头缺 CPU 型号/核数/频率策略时，
+#   "换了机器读数变慢"会被误判成"代码变慢了"。
+#   ⇒ CPU 型号与核数由 CMake 在**配置期**探测并固化；频率策略与内存带宽档
+#     由使用者显式声明（无法自动探测，且不同机器不可比）。
+find_package(Threads QUIET)
+set(XM_BENCH_CPU_MODEL "unknown")
+set(XM_BENCH_CPU_CORES "unknown")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "/proc/cpuinfo")
+    file(READ "/proc/cpuinfo" _cpuinfo)
+    string(REGEX MATCH "model name[ \t]*:[ \t]*([^\n]+)" _m "${_cpuinfo}")
+    if(CMAKE_MATCH_1)
+        set(XM_BENCH_CPU_MODEL "${CMAKE_MATCH_1}")
+    endif()
+    execute_process(COMMAND "nproc" OUTPUT_VARIABLE _nproc OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET RESULT_VARIABLE _rc)
+    if(_rc EQUAL 0)
+        set(XM_BENCH_CPU_CORES "${_nproc}")
+    endif()
+elseif(WIN32)
+    set(XM_BENCH_CPU_MODEL "$ENV{PROCESSOR_IDENTIFIER}")
+    execute_process(COMMAND "powershell" -NoProfile -Command
+                    "(Get-CimInstance Win32_Processor).NumberOfLogicalProcessors"
+                    OUTPUT_VARIABLE _cores OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(_cores)
+        set(XM_BENCH_CPU_CORES "${_cores}")
+    endif()
+endif()
+# 频率策略与内存带宽档：**不可自动探测**（随机器电源/温度策略变化），
+# 由使用者显式声明；未声明时报告头写 "undeclared"（不猜、不留空）。
+set(XM_BENCH_FREQ_POLICY "undeclared" CACHE STRING
+    "基准测量时的 CPU 频率策略（如 performance/power-saver/固定频率），报告头会带上")
+set(XM_BENCH_MEM_BW_TIER "undeclared" CACHE STRING
+    "基准测量时的内存带宽档（如 DDR5-4800 双通道），报告头会带上")
+message(STATUS "XMath: 基准硬件标识 = ${XM_BENCH_CPU_MODEL} / ${XM_BENCH_CPU_CORES} 核 / "
+               "频率策略=${XM_BENCH_FREQ_POLICY} / 内存档=${XM_BENCH_MEM_BW_TIER}")
+
 # ── 编译期能力宏（公共头据此切换实现分支）──────────────────────────────────
 # 注意：这些宏**只表达"本 TU 具备何种能力"**，不表达"用户想要什么精度"；
 # 后者由运行时/类型层表达（03 篇 §2 精度策略）。

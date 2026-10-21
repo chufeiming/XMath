@@ -19,7 +19,11 @@ target_compile_features(xmath_bench PRIVATE cxx_std_20)
 
 # 构建标识进宏：基准报告头必须写明构型，否则跨构型读数不可比。
 target_compile_definitions(xmath_bench PRIVATE
-    XM_BENCH_BUILD_TAG="${CMAKE_BUILD_TYPE}/${CMAKE_CXX_COMPILER_ID}")
+    XM_BENCH_BUILD_TAG="${CMAKE_BUILD_TYPE}/${CMAKE_CXX_COMPILER_ID}"
+    XM_BENCH_CPU_MODEL="${XM_BENCH_CPU_MODEL}"
+    XM_BENCH_CPU_CORES="${XM_BENCH_CPU_CORES}"
+    XM_BENCH_FREQ_POLICY="${XM_BENCH_FREQ_POLICY}"
+    XM_BENCH_MEM_BW_TIER="${XM_BENCH_MEM_BW_TIER}")
 
 if(NOT MSVC)
     target_compile_options(xmath_bench PRIVATE -Wall -Wextra -Werror)

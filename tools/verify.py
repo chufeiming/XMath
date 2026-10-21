@@ -210,12 +210,18 @@ GATES: Tuple[Gate, ...] = (
         args=("--root", ".",
               "--baseline", "docs/BENCH/current-bench.txt",
               "--threshold", "0.15"),
-        required=True,
-        note="后续批次：G6 性能（Release 黄金基准集，回归 >15% 即失败）。"
-             "**CI 只调 verify.py 一次**（不得在 workflow 里直接写本脚本路径，"
-             "那会触发清单唯一性检查判红）。采样文件由 CI 生成 bench-*.txt，"
-             "本门禁的 --input 缺省即扫描当前目录的 bench-*.txt（best-of-N 取 min）。"
-             "退出码 0/1/2/3；**基线缺失 ⇒ 3（不得静默通过）**",
+        required=False,
+        note="G6 性能回归（18 篇 §1.2/§1.4/§4.2）：解析 xmath_bench 文本表"
+             "（B-xx | suite | value | unit），单位统一换算 ns 后逐套件比**回退比例**"
+             "（本次/基线-1），>15% 判红、5%–15% 告警、≤5% 通过、改善>10% 提示可更新基线；"
+             "多采样取 min（best-of-N）；防作弊四条（基线独有套件告警不判红、新增套件只报告、"
+             "基线耗时≤0 记 missing、单位/数值不可解析记 missing）+ 零可比判红；解析为空判红；"
+             "基线默认 docs/BENCH/current-bench.txt **只读**，--update 只接受单次采样；"
+             "退出码 0/1/2/3（**基线缺失 ⇒ 2 = 未跑不等于通过**）。"
+             "**CI 只调 verify.py --only bench，不得在 workflow 里写本脚本路径**"
+             "（会触发清单唯一性检查判红）。"
+             "**当前 required=false：基准基线尚未生成 ⇒ 空洞**；"
+             "翻转条件 = 各层登记 B-01…B-22 基准并生成基线后改 true",
         overrides={},
     ),
 )
