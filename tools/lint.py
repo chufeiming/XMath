@@ -13,13 +13,25 @@ XMath — 工业级数学库内核引擎
    而噪声的门禁会被整体绕过——那等于没有门禁。
    **豁免只许减不许增**：tools/lint-bless.txt 是登记不是额度，每条豁免都要过
    "悬空/哑豁免"自检（见 check_bless_table）。
-依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）
+   **公开声明抽取器是单一真值源**（rev2）：L002/L006 要看的"函数声明"由
+   tools/gates/ghostapi.py 的抽取器给出——它按括号配对定位参数表，**参数表跨行
+   也不漏**。本文件此前自带的抽取器要求分号与标识符同行，跨行声明整条漏掉
+   （实测同仓 21 条），L002/L006 对其**静默放过**：将来有人写了跨行声明却漏写
+   Doxygen，门禁不会喊疼——那是"没查"伪装成"通过"。plancheck 的镜像判据已于
+   rev2 改用同一个抽取器；两件门禁各写一套解析器，必然出现"这个门禁说 184、
+   那个门禁说 163"的静默分叉，而分叉的方向恰好是"少查的那件门禁全绿"。
+依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）+ 同仓
+        tools/gates/ghostapi.py（公开声明抽取器的**单一真值源**）
 导出:   CLI：lint.py --root <源码根> [--strict] [--bless <台账>] [--selftest]
 不变量: 1) ERROR 级违例使退出码为 1；2) 扫描面为空时退出码为 2（未跑不等于通过）；
-        3) 豁免降级只把 ERROR 变 WARN，绝不删除违规。
+        3) 豁免降级只把 ERROR 变 WARN，绝不删除违规；
+        4) 公开声明抽取器取不到时**判红**（判据失效的默认方向是保守的一侧，
+        不是"没查就是过"）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
+   2026-10-21  rev2  公开声明抽取器改用 tools/gates/ghostapi.py（修"参数表跨行"
+                漏检：L002/L006 此前对跨行声明静默放过）。
 ==============================================================================*/
 """
 
@@ -29,6 +41,24 @@ import re
 import sys
 import tempfile
 from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+
+# dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
+sys.dont_write_bytecode = True
+
+# 公开声明的抽取器取自 tools/gates/ghostapi.py（**单一真值源**，见盒式头说明）。
+# 为什么不自己再写一份：plancheck 的镜像判据（rev2 起）已改用同一个抽取器，
+# 两件门禁各写一套解析器必然出现"这个门禁说 184、那个门禁说 163"的静默分叉。
+# ghostapi **不 import lint** ⇒ 本文件 import 它**无循环依赖**。
+# tools/ 需在 sys.path 上（`from gates import ghostapi`）——与 tools/plancheck.py、
+# tools/gates/headercheck.py 同一手法。抽不到时**判红**，不静默放过。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+try:
+    from gates import ghostapi  # noqa: E402  (tools/ 已在 sys.path 上)
+except ImportError:  # pragma: no cover - 降级路径
+    ghostapi = None  # type: ignore[assignment]
 
 # ── 规则常量 ───────────────────────────────────────────────────────────────
 
@@ -228,51 +258,121 @@ CPP_KEYWORDS = frozenset({
     "typedef", "struct", "union", "enum", "class",
 })
 
+# 通用声明名模式：标识符后紧跟左括号。**排除** `::` / `.` / `->` / `~` 之前的
+# 名字——限定名与成员访问不是自由函数声明（故用负向先行断言挡掉）。
 RE_IDENT_CALL = re.compile(r"(?<![\w:.>~])([A-Za-z_]\w*)\s*\(")
-RE_TYPE_PREFIX = re.compile(r"([A-Za-z_]\w*)\s*[*&]?\s*$")
+# 全大写名是宏（XM_CHECK / XM_OK），不是函数声明。
 RE_MACRO_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
-def iter_fn_declarations(code: str) -> List[Tuple[int, str]]:
-    """产出 (行号, 函数名)：只认**原型声明**，不认调用、宏、函数指针成员。
+# ── 公开函数声明抽取器（单一真值源：tools/gates/ghostapi.py）──────────────
+#
+# **rev2 之前本文件自带一套抽取器**，它要求"分号与标识符同行"，于是**参数表跨行**
+# 的声明整条漏掉（L002/L006 对其静默放过）。现在改用 ghostapi 的抽取器：它按
+# `(` 与 `)` **配对**定位参数表，跨几行都不漏。
+#
+# **为什么不自己再写一份解析器**：plancheck 的镜像判据（rev2 起）已经改用
+# ghostapi 的抽取器。两件门禁各写一套解析器，必然出现"这个门禁说 184、那个门禁
+# 说 163"的静默分叉，而分叉的方向恰好是"少查的那件门禁全绿"。
+#
+# **本函数是两段并集**（缺一不可）：
+#   ① Xm* 公开声明 —— 直接调 ghostapi.scan_header（**与 plancheck 同一个函数、
+#      同一口径**：全文件跨度，不限 extern "C"），故 L002/L006 与镜像判据
+#      天生一致，不会分叉；
+#   ② 非 Xm* 声明 —— L002 的牙齿。命名规则要能管住"根本没有 Xm 前缀"的名字，
+#      而 ghostapi 的抽取器是**导出面**抽取器（只认 Xm*），故这一段复用它的
+#      **判据基元**（括号配对、返回类型成立、typedef/模板语境、函数指针形态），
+#      只把"名字"这一步放宽到任意标识符。
+#
+# 两段按名字前缀天然不相交（Xm* 归①、其余归②），故并集无需去重。
 
-    判据：名字前面紧邻一个类型词（返回类型），且整条语句以 ';' 收尾。
-    这样 `XM_CHECK(a, b);`（宏，全大写）、`x = f(a);`（调用）、`void (*fp)();`
-    （函数指针成员）都不会被当成函数声明。
+def _decls_xm(code: str) -> List[Tuple[int, str]]:
+    """Xm* 公开声明（走 ghostapi 的抽取器；全文件跨度，不限 extern "C"）。
+
+    口径与 tools/plancheck.py 的 header_declarations 第①趟**逐字一致**：
+    两件门禁因此不会各报各的声明数。
     """
-    out: List[Tuple[int, str]] = []
-    in_template = False
-    for lineno, line in enumerate(code.split("\n"), 1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+    if ghostapi is None:
+        return []
+    decls, _outside, _inline = ghostapi.scan_header(code, [(0, len(code))])
+    return [(line, name) for (name, _args, line) in decls]
+
+
+def _directive_lines(code: str) -> Set[int]:
+    """预处理指令所在的行号集合（含反斜杠续行）。
+
+    为什么要单独标出来：`#define` 的宏体里出现的 `名字(...)` 不是函数声明。
+    旧抽取器靠"跳过以 # 开头的行"避开它；这里要把**续行**一起算进去。
+    """
+    out: Set[int] = set()
+    lines = code.split("\n")
+    i = 0
+    while i < len(lines):
+        if not lines[i].lstrip().startswith("#"):
+            i += 1
             continue
-        if stripped.startswith("template"):
-            in_template = True
-            continue
-        for m in RE_IDENT_CALL.finditer(line):
-            name = m.group(1)
-            if name in CPP_KEYWORDS or RE_MACRO_NAME.match(name):
-                continue
-            prefix = line[:m.start()]
-            pm = RE_TYPE_PREFIX.search(prefix)
-            if not pm:
-                continue
-            if pm.group(1) in CPP_KEYWORDS:
-                continue
-            rest = line[m.end():]
-            if rest.lstrip().startswith("{"):
-                continue                      # 头内 inline 定义，不是声明
-            if ";" not in rest:
-                continue                      # 不是原型
-            if in_template:
-                in_template = False           # 模板声明放过（公共 ABI 面禁模板）
-                continue
-            out.append((lineno, name))
+        out.add(i + 1)
+        while i + 1 < len(lines) and lines[i].rstrip().endswith("\\"):
+            i += 1
+            out.add(i + 1)
+        i += 1
     return out
+
+
+def _decls_non_xm(code: str) -> List[Tuple[int, str]]:
+    """非 Xm* 的自由函数声明（L002 的检查面）。"""
+    if ghostapi is None:
+        return []
+    out: List[Tuple[int, str]] = []
+    directives = _directive_lines(code)
+    for m in RE_IDENT_CALL.finditer(code):
+        name = m.group(1)
+        if name.startswith("Xm"):
+            continue                        # Xm* 归 _decls_xm，避免重复计
+        if name in CPP_KEYWORDS or name in ghostapi.NOT_A_TYPE:
+            continue                        # 关键字不是返回类型
+        if RE_MACRO_NAME.match(name):
+            continue                        # 宏调用不是函数声明
+        line = code.count("\n", 0, m.start()) + 1
+        if line in directives:
+            continue                        # 宏体里的调用不是声明
+        open_idx = m.end() - 1              # RE_IDENT_CALL 已吃掉左括号
+        close = ghostapi.match_paren(code, open_idx)
+        if close is None:
+            continue
+        j = close + 1
+        while j < len(code) and code[j] in " \t\r\n":
+            j += 1
+        if j >= len(code) or code[j] != ";":
+            continue                        # 不是原型（是定义或调用）
+        if ghostapi.in_typedef_context(code, m.start()):
+            continue                        # 函数指针 typedef 不是函数声明
+        if ghostapi.RE_FUNC_PTR_TAIL.search(code[max(0, m.start() - 8):m.start()]):
+            continue                        # (*Name) 形态的函数指针类型
+        if not ghostapi.return_type_ok(code, m.start()):
+            continue                        # 返回类型不成立：这是调用不是声明
+        if ghostapi.in_template_context(code, m.start()):
+            continue                        # 模板声明不产生 C 链接符号
+        out.append((line, name))
+    return out
+
+
+def iter_fn_declarations(code: str) -> List[Tuple[int, str]]:
+    """产出 (行号, 函数名)：**全部**函数原型声明，含**参数表跨行**的。
+
+    code 入参是已挖空注释与字符串的代码文本（lint.scan_source 的产物）。
+    判定细则（返回类型成立、不是宏/调用/函数指针/模板）全部取自
+    tools/gates/ghostapi.py 的判据基元——见上文"两段并集"说明。
+    """
+    return sorted(_decls_xm(code) + _decls_non_xm(code))
 
 
 def check_l002(rel: str, text: str) -> List[Violation]:
     """L002（应当级）：公共头自由函数声明须 Xm 前缀大驼峰。"""
+    if ghostapi is None:
+        return [_v("L002", "ERROR", rel, 1,
+                   "判据失效：取不到公开声明抽取器 tools/gates/ghostapi.py"
+                   "（声明集合的单一真值源）——本规则未运行，未跑不等于通过")]
     code, _ = scan_source(text)
     out: List[Violation] = []
     for lineno, name in iter_fn_declarations(code):
@@ -362,6 +462,10 @@ def find_doc_block_above(lines: Sequence[str], lineno: int) -> Optional[str]:
 
 def check_l006(rel: str, text: str) -> List[Violation]:
     """L006（应当级）：公共头每个 Xm* 声明须紧邻 Doxygen 块且含 @brief。"""
+    if ghostapi is None:
+        return [_v("L006", "ERROR", rel, 1,
+                   "判据失效：取不到公开声明抽取器 tools/gates/ghostapi.py"
+                   "（声明集合的单一真值源）——本规则未运行，未跑不等于通过")]
     code, _ = scan_source(text)
     lines = text.split("\n")
     out: List[Violation] = []
@@ -719,9 +823,32 @@ def collect_violations(root: str) -> Tuple[List[Violation], Dict[str, int]]:
     src = [p for p in cpp if p[0].startswith("src/")]
     all_src = cpp + py
 
-    for rel, full in inc:
-        out += check_l002(rel, read_text(full))
-        out += check_l006(rel, read_text(full))
+    # 公开声明抽取数（**可观测的读数**）：与 plancheck 的镜像判据同源同口径，
+    # 两个数天生一致。若哪天它们分叉，读者当场看得见——分叉的方向恰好是
+    # "少查的那件门禁全绿"，那是最坏的一类失效。
+    decl_xm = 0
+    decl_total = 0
+    for _rel, full in inc:
+        code, _c = scan_source(read_text(full))
+        decls = iter_fn_declarations(code)
+        decl_total += len(decls)
+        decl_xm += len([1 for (_ln, name) in decls if name.startswith("Xm")])
+    stats["decl_xm"] = decl_xm
+    stats["decl_total"] = decl_total
+
+    if ghostapi is None:
+        # 判据失效 ⇒ 判红：判据失效的默认方向是保守的一侧，不是"没查就是过"。
+        # 只报一条（不按文件重复报），否则同一条告警会把门禁噪声淹掉。
+        out.append(_v("L002", "ERROR", "tools/lint.py", 1,
+                      "判据失效：取不到公开声明抽取器 tools/gates/ghostapi.py"
+                      "（声明集合的单一真值源）——L002/L006 未运行，未跑不等于通过"))
+        out.append(_v("L006", "ERROR", "tools/lint.py", 1,
+                      "判据失效：取不到公开声明抽取器 tools/gates/ghostapi.py"
+                      "（声明集合的单一真值源）——L002/L006 未运行，未跑不等于通过"))
+    else:
+        for rel, full in inc:
+            out += check_l002(rel, read_text(full))
+            out += check_l006(rel, read_text(full))
     for rel, full in src:
         out += check_l004(rel, read_text(full))
         out += check_l005(rel, read_text(full))
@@ -776,6 +903,8 @@ def selftest() -> int:
         ("L002-N1", "L002", "C API 形态 XmSpecial_Gamma 合法", "XmStatus XmSpecial_Gamma(double x);\n", 0),
         ("L002-N2", "L002", "类型式 XmStatus 合法", "XmStatus XmStatus(void);\n", 0),
         ("L002-N3", "L002", "宏调用不是函数声明", "XM_CHECK(n > 0, XM_BAD_PARAM);\n", 0),
+        ("L002-P2", "L002", "参数表跨行的声明缺 Xm 前缀",
+         "XmStatus helperCross(\n    double x,\n    int32_t n);\n", 1),
         ("L003-P1", "L003", "行宽超限", "x" * 121 + "\n", 1),
         ("L003-P2", "L003", "Tab 缩进", "\tx = 1;\n", 1),
         ("L003-N1", "L003", "行宽在限内", "x" * 120 + "\n", 0),
@@ -793,6 +922,8 @@ def selftest() -> int:
          "/**\n * @param x 输入。\n */\nXmStatus XmA_Foo(double x);\n", 1),
         ("L006-N1", "L006", "相邻 Doxygen 含 @brief",
          "/**\n * @brief 计算。\n */\nXmStatus XmA_Foo(double x);\n", 0),
+        ("L006-P3", "L006", "参数表跨行的声明缺相邻 Doxygen",
+         "XmStatus XmA_Cross(\n    double x,\n    int32_t n);\n", 1),
         ("L008-P1", "L008", "恒真断言", "XM_ASSERT(true);\n", 1),
         ("L008-N1", "L008", "真条件断言", "XM_ASSERT(n > 0);\n", 0),
         ("L010-P1", "L010", "多行块注释中途闭合后仍有文本",
@@ -821,6 +952,50 @@ def selftest() -> int:
             failures += 1
             print("selftest FAILED %s %s：期望命中 %d 条，实得 %d 条"
                   % (cid, desc, expect, got))
+
+    # ── 抽取器：参数表跨行的声明必须被抽到（rev2 的核心验收）──────────────
+    # 旧抽取器要求"分号与标识符同行"，跨行声明整条漏掉 ⇒ L002/L006 对其静默
+    # 放过。旧口径下本例是"抽不到"，而"抽不到"在门禁里表现为**假通过**。
+    cross_xm = ("XmStatus XmA_Cross(\n"
+                "    double x,\n"
+                "    int32_t n);\n")
+    total += 1
+    got = iter_fn_declarations(scan_source(cross_xm)[0])
+    if got != [(1, "XmA_Cross")]:
+        failures += 1
+        print("selftest FAILED DECL-P1：参数表跨行的声明必须被抽到，实得 %r"
+              % (got,))
+
+    # 端到端：真树（临时目录）里的跨行声明 ⇒ 走真实的 collect_violations 路径，
+    # L002 与 L006 都必须判红。夹具在临时目录现场生成、用完即删，不碰仓库文件。
+    with tempfile.TemporaryDirectory(prefix="xmath_lint_cross_") as tmp:
+        inc_dir = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc_dir)
+        with open(os.path.join(inc_dir, "Cross.h"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("XMath — 工业级数学库内核引擎\n"
+                    "文件:   Cross.h\n职责:   跨行声明夹具\n依赖:   无\n"
+                    "导出:   无\n不变量: 无\n线程:   单线程\n"
+                    "变更:   2026-10-21  rev1  初版\n"
+                    "XmStatus XmA_Cross(\n"
+                    "    double x,\n"
+                    "    int32_t n);\n"
+                    "XmStatus helperCross(\n"
+                    "    double x,\n"
+                    "    int32_t n);\n")
+        violations, _stats = collect_violations(tmp)
+        got_l002 = [v for v in violations if v.rule == "L002"]
+        got_l006 = [v for v in violations if v.rule == "L006"]
+        total += 1
+        if len(got_l002) != 1:
+            failures += 1
+            print("selftest FAILED CROSS-E2E-L002：跨行声明的名字无 Xm 前缀，"
+                  "L002 应判红 1 条，实得 %d 条" % len(got_l002))
+        total += 1
+        if len(got_l006) != 1:
+            failures += 1
+            print("selftest FAILED CROSS-E2E-L006：跨行声明缺相邻 Doxygen，"
+                  "L006 应判红 1 条，实得 %d 条" % len(got_l006))
 
     # L007 盒式头（需要完整头文本）
     total += 1
@@ -980,6 +1155,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("lint: 扫描 C/C++ %d 件、Python %d 件；ERROR %d 条、WARN %d 条"
           % (stats.get("cpp_files", 0), stats.get("py_files", 0),
              len(errors), len(warns)))
+    print("lint: 公共头公开声明抽取 %d 个（Xm* %d 个；与 plancheck 镜像判据同源）"
+          % (stats.get("decl_total", 0), stats.get("decl_xm", 0)))
     if stats.get("L011_skipped"):
         print("lint: L011 跳过——仓内暂无 XM_* 定义（无扫描面，不是通过）")
     if stats.get("L013_skipped"):
