@@ -23,6 +23,7 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  三条特征值入口去掉未被消费的配置指针形参（公共面变小）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_EIGEN_H
@@ -54,37 +55,40 @@ typedef struct XmLinalgEigenResult {
 /**
  * @brief 查询特征值分解所需的工作区与结果尺寸（本轮恒失败）。[EVOLVING]
  * @param[in]  a    输入矩阵视图（只读）
- * @param[in]  opts 选项；可为 NULL
  * @param[out] q    容量查询结果（失败时不写）
  * @return XmStatus **恒返回 `XM_NOT_IMPLEMENTED`**。
+ * @note **本入口不接收选项**：本轮恒失败、不做任何计算 ⇒ 选项形参永远不会被消费
+ *       （死配置指针形参）⇒ 公共面上把它去掉（骨架期，公共面越小越好）。
  * @see XmLinalg_SymEigen
  */
-XmStatus XmLinalg_EigenQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLinalgQuery* q);
+XmStatus XmLinalg_EigenQuery(const XmMatrixView* a, XmLinalgQuery* q);
 
 /**
  * @brief 实对称矩阵特征值分解（本轮**未实现**）。[EVOLVING]
  * @param[in]  a      输入矩阵视图（只读）；要求方阵
- * @param[in]  opts   选项；可为 NULL
  * @param[in]  work   工作区缓冲；可为 NULL
  * @param[out] result 结果（失败时不写）
  * @return XmStatus **恒返回 `XM_NOT_IMPLEMENTED`**。
  * @note 规划路径：Householder 三对角化 + 隐式移位 QL 迭代（07 篇 §4.5）。
+ * @note **本入口不接收选项**：本轮恒失败、不做任何计算 ⇒ 选项形参永远不会被消费
+ *       （死配置指针形参）⇒ 公共面上把它去掉（骨架期，公共面越小越好）。
  * @see XmLinalg_NonsymEigen
  */
-XmStatus XmLinalg_SymEigen(const XmMatrixView* a, const XmLinalgOpts* opts, void* work,
+XmStatus XmLinalg_SymEigen(const XmMatrixView* a, void* work,
                             XmLinalgEigenResult* result);
 
 /**
  * @brief 非对称 / 复特征值分解（在范围内但本版不实现）。[EVOLVING]
  * @param[in]  a      输入矩阵视图（只读）
- * @param[in]  opts   选项；可为 NULL
  * @param[in]  work   工作区缓冲；可为 NULL
  * @param[out] result 结果（失败时不写）
  * @return XmStatus **恒返回 `XM_NOT_IMPLEMENTED`**。
  * @note **不得**用实对称路径冒充本入口（07 篇 §4.5、§6 验收锚点 23）。
+ * @note **本入口不接收选项**：本轮恒失败、不做任何计算 ⇒ 选项形参永远不会被消费
+ *       （死配置指针形参）⇒ 公共面上把它去掉（骨架期，公共面越小越好）。
  * @see XmLinalg_SymEigen
  */
-XmStatus XmLinalg_NonsymEigen(const XmMatrixView* a, const XmLinalgOpts* opts, void* work,
+XmStatus XmLinalg_NonsymEigen(const XmMatrixView* a, void* work,
                                XmLinalgEigenResult* result);
 
 #ifdef __cplusplus

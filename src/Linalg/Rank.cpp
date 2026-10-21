@@ -17,13 +17,19 @@
  *
  *      **R3 秩不是误差量**：`err` 恒为 `abs = +inf`（"误差界未知"的诚实出口），
  *      残差型量另立类型（28 篇 D-14）。
+ *
+ *      **R4 判定规则只有一份实现**：`xm::linalg::DecideRank` 是层内**唯一**的秩判定
+ *      实现（随机化 SVD 路径的 `rankDecision` 开关复用它）⇒ 同一矩阵在两个入口上
+ *      的判定结果必然一致，不会因两处各写一遍规则而漂移。
  *------------------------------------------------------------------------------
  *  依赖:   linalg/rank、linalg/svd、linalg/internal/XmI_Linalg.h
- *  导出:   XmLinalg_RankQuery、XmLinalg_RankFactor
+ *  导出:   XmLinalg_RankQuery、XmLinalg_RankFactor；
+ *          xm::linalg::DecideRank（层内私有，声明见 linalg/internal/XmI_Linalg.h）
  *  不变量: rankLow <= rank <= rankHigh；rankHigh - rankLow <= 1；cert != XM_CERT_EXACT
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  判定规则抽成层内唯一的 DecideRank（供 rankDecision 开关复用）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -40,6 +46,64 @@ namespace {
 using xm::linalg::Workspace;
 
 } /* namespace */
+
+namespace xm {
+namespace linalg {
+
+void DecideRank(const double* sigma, int64_t count, int64_t maxDim, XmLinalgRankResult* out)
+{
+    if ((out == nullptr) || (sigma == nullptr) || (count <= 0)) {
+        return;
+    }
+    /* 阈值 τ = max(m,n)·eps·σ₁（07 篇 §4.6）：常数是经验值 ⇒ 结果最多 BOUNDED */
+    const double sigma1 = sigma[0];
+    const double eps = XM_REAL_EPSILON;
+    const double tau = static_cast<double>(maxDim) * eps * sigma1;
+    const double band = 10.0 * eps * sigma1;
+
+    int64_t rank = 0;
+    for (int64_t i = 0; i < count; ++i) {
+        if (sigma[i] > tau) {
+            ++rank;
+        }
+    }
+    int64_t rankLow = rank;
+    int64_t rankHigh = rank;
+    bool inconclusive = false;
+    for (int64_t i = 0; i < count; ++i) {
+        const double diff = sigma[i] - tau;
+        const double adiff = (diff < 0.0) ? -diff : diff;
+        if (adiff < band) {
+            inconclusive = true;
+            const int64_t lo = (sigma[i] > tau) ? (rank - 1) : rank;
+            const int64_t hi = (sigma[i] > tau) ? rank : (rank + 1);
+            if (lo < rankLow) {
+                rankLow = lo;
+            }
+            if (hi > rankHigh) {
+                rankHigh = hi;
+            }
+        }
+    }
+    if (rankLow < 0) {
+        rankLow = 0;
+    }
+    if (rankHigh > count) {
+        rankHigh = count;
+    }
+
+    out->rank = rank;
+    out->rankLow = rankLow;
+    out->rankHigh = rankHigh;
+    out->threshold = tau;
+    out->bandWidth = band;
+    /* 秩是判定量不是误差量（03 篇 §3.4）⇒ 误差界恒为"未知" */
+    FillUnknownBound(&out->err);
+    out->cert = inconclusive ? XM_CERT_INCONCLUSIVE : XM_CERT_BOUNDED;
+}
+
+} /* namespace linalg */
+} /* namespace xm */
 
 XmStatus XmLinalg_RankQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLinalgQuery* q)
 {
@@ -116,48 +180,6 @@ XmStatus XmLinalg_RankFactor(const XmMatrixView* a, const XmLinalgOpts* opts, vo
         return svdSt;
     }
 
-    const double sigma1 = sigBuf[0];
-    const double eps = XM_REAL_EPSILON;
-    const double tau = static_cast<double>(big) * eps * sigma1;
-    const double band = 10.0 * eps * sigma1;
-
-    int64_t rank = 0;
-    for (int64_t i = 0; i < k; ++i) {
-        if (sigBuf[i] > tau) {
-            ++rank;
-        }
-    }
-    int64_t rankLow = rank;
-    int64_t rankHigh = rank;
-    bool inconclusive = false;
-    for (int64_t i = 0; i < k; ++i) {
-        const double diff = sigBuf[i] - tau;
-        const double adiff = (diff < 0.0) ? -diff : diff;
-        if (adiff < band) {
-            inconclusive = true;
-            const int64_t lo = (sigBuf[i] > tau) ? (rank - 1) : rank;
-            const int64_t hi = (sigBuf[i] > tau) ? rank : (rank + 1);
-            if (lo < rankLow) {
-                rankLow = lo;
-            }
-            if (hi > rankHigh) {
-                rankHigh = hi;
-            }
-        }
-    }
-    if (rankLow < 0) {
-        rankLow = 0;
-    }
-    if (rankHigh > k) {
-        rankHigh = k;
-    }
-
-    result->rank = rank;
-    result->rankLow = rankLow;
-    result->rankHigh = rankHigh;
-    result->threshold = tau;
-    result->bandWidth = band;
-    xm::linalg::FillUnknownBound(&result->err);
-    result->cert = inconclusive ? XM_CERT_INCONCLUSIVE : XM_CERT_BOUNDED;
+    xm::linalg::DecideRank(sigBuf, k, big, result);
     return XM_OK;
 }

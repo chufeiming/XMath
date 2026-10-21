@@ -174,7 +174,7 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 |---|---|---|
 | L007 | 盒式头七字段 + 识别串（**复用 `lint.py` 的同一实现**，不复制第二份） | ERROR |
 | L014 | 守卫名三轮判定（形态 → 唯一性 → 路径派生） | ERROR |
-| FANOUT | 目录扇出：src 软 8/硬 12、include 软 12/硬 20、tests+tools 软 8/硬 12 | ERROR / WARN |
+| FANOUT | 目录扇出：src 软 8/硬 12、include 软 12/硬 20、tests 软 8/硬 12、tools 根 软 8/硬 12、**tools/gates 软 16/硬 24**（门禁的**设计归属目录**，数量增长预期内 ⇒ 独立阈值，不靠登记豁免） | ERROR / WARN |
 | FANOUT_EXEMPT | 扇出豁免四条硬核对 | ERROR |
 | DOCIDX | **文档索引一致性**（00 篇 §7 索引表 ↔ `txt/XMath/` 实际 `.md`） | ERROR |
 | EXC | **跨层例外两处一致**（24 篇 §3 在册表 ↔ `tools/depscan.py` 白名单） | ERROR |

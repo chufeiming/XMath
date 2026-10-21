@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   XmI_Linalg.h
  *  模块:   linalg（L3 稠密线性代数） / internal（层内私有辅助）
- *  职责:   层内共享的行主序工作副本、工作区分配器、范数与块内核辅助
+ *  职责:   层内共享的行主序工作副本、工作区分配器、范数与块内核辅助、秩判定规则
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -18,8 +18,9 @@
  *      `XmMem` 分配（调用方不想管容量时）。两条路径都不走裸 `new/delete`
  *      （22 篇 §5）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/precision、core/mem、linalg/matrix、linalg/opts
- *  导出:   xm::linalg 命名空间下的 Workspace、Dense 与数值辅助
+ *  依赖:   core/status、core/precision、core/mem、linalg/matrix、linalg/opts、
+ *          linalg/rank
+ *  导出:   xm::linalg 命名空间下的 Workspace、Dense 与数值辅助、DecideRank
  *  不变量: Dense 的 data 恒为行主序连续缓冲；Workspace 的 Alloc 恒返回不重叠的块
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
@@ -36,6 +37,7 @@
 #include "XMath/Core/Status.h"
 #include "XMath/Linalg/Matrix.h"
 #include "XMath/Linalg/Opts.h"
+#include "XMath/Linalg/Rank.h"
 
 namespace xm {
 namespace linalg {
@@ -231,6 +233,16 @@ void FillAbsBound(XmErrBound* err, double absBound);
 
 /// 后向误差的可判定性：有效误差界 ⇒ XM_CERT_BOUNDED
 XmCert CertForBackwardError();
+
+/// 秩判定（07 篇 §4.6）：由**降序**奇异值序列给出阈值 τ、不可判带 δ、判定秩与
+/// 两个候选秩
+/// @param[in]  sigma  降序奇异值序列（长度 = count）
+/// @param[in]  count  奇异值个数（= min(rows, cols)）
+/// @param[in]  maxDim max(行数, 列数)（τ 的口径：τ = maxDim·eps·σ₁）
+/// @param[out] out    判定结果（`err` 恒为 +inf；`cert` ∈ {BOUNDED, INCONCLUSIVE}）
+/// @note 层内**唯一**的判定实现：秩判定入口与随机化 SVD 的 `rankDecision` 开关
+///       共用它 ⇒ 两个入口的判定结果必然一致。
+void DecideRank(const double* sigma, int64_t count, int64_t maxDim, XmLinalgRankResult* out);
 
 } /* namespace linalg */
 } /* namespace xm */

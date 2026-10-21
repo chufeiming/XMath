@@ -22,7 +22,8 @@
  *      （实现细节，不进公共 ABI），仅供可复现抽样；**不得**把它当作通用随机数能力
  *      对外提供。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts、linalg/status
+ *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts、linalg/rank、
+ *          linalg/status
  *  导出:   XmRandomBound、XmLinalgRandSvdResult、XmLinalg_RandSvdQuery、
  *          XmLinalg_RandSvdFactor
  *  不变量: 成功时 result->prob.delta 落在 [0,1)；result->err.abs 恒为 +inf；
@@ -30,6 +31,7 @@
  *  线程:   reentrant（生成器无全局状态，由种子完全确定）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  过采样数改为单一来源（结构体字段优先）+ 新增秩判定结果字段
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_RANDOMIZED_H
@@ -39,6 +41,7 @@
 #include "XMath/Core/Status.h"
 #include "XMath/Linalg/Matrix.h"
 #include "XMath/Linalg/Opts.h"
+#include "XMath/Linalg/Rank.h"
 
 #include <stdint.h>
 
@@ -60,6 +63,10 @@ typedef struct XmRandomBound {
 /**
  * @brief 随机化 SVD 的结果。[STABLE]
  * @note 分解关系：`A ≈ U · diag(σ) · Vᵀ`，其中 U 为 m×k、V 为 k×n、k = rankGuess。
+ * @note `rankResult` 承载**秩判定**结果（07 篇 §4.6）：只有调用方要求判定时才有
+ *       意义（未要求时为"未判定"状态：秩 0、阈值 0、`cert = XM_CERT_UNVERIFIED`）。
+ *       它的 `err` / `cert` **只针对秩判定**（`cert` ∈ {BOUNDED, INCONCLUSIVE}），
+ *       与外层的概率性误差界无关。
  */
 typedef struct XmLinalgRandSvdResult {
     XmMatrixView u;          ///< 左奇异向量估计（m×k）
@@ -70,18 +77,22 @@ typedef struct XmLinalgRandSvdResult {
     XmRandomBound prob;      ///< **概率界**（与误差界分离）
     XmErrBound err;          ///< **恒为 abs = +inf**（概率界不得塞进误差界）
     XmCert cert;             ///< **恒为 XM_CERT_UNVERIFIED**
+    XmLinalgRankResult rankResult; ///< **秩判定**结果（07 篇 §4.6；未要求判定 ⇒ 未判定态）
 } XmLinalgRandSvdResult;
 
 /**
  * @brief 查询随机化 SVD 所需的工作区与结果尺寸（两段式第一步）。[STABLE]
  * @param[in]  a          输入矩阵视图（只读）
  * @param[in]  rankGuess  目标秩 k；必须 >= 1 且 <= min(rows, cols)
- * @param[in]  oversample 过采样数 ℓ；< 0 ⇒ 实现默认（10）
+ * @param[in]  oversample 过采样数 ℓ；< 0 ⇒ 未指定（交由 `opts->oversample`）
  * @param[in]  opts       选项；可为 NULL（等价全默认）
  * @param[out] q          容量查询结果（失败时不写）
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a 或 q 为空，视图非法，rankGuess 越界，或 opts 不合规。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
+ * @note **过采样数的单一来源**：`opts->oversample`（>= 0）优先，其次本形参
+ *       （>= 0），都没指定才取实现默认 ℓ = 10；**两者都指定且不相等 ⇒
+ *       `XM_BAD_PARAM`**（互斥或一致，不静默取舍）。
  * @see XmLinalg_RandSvdFactor
  */
 XmStatus XmLinalg_RandSvdQuery(const XmMatrixView* a, int64_t rankGuess, int64_t oversample,
@@ -91,7 +102,7 @@ XmStatus XmLinalg_RandSvdQuery(const XmMatrixView* a, int64_t rankGuess, int64_t
  * @brief 执行随机化 SVD（range finder + 幂迭代；两段式第二步）。[STABLE]
  * @param[in]  a          输入矩阵视图（只读）
  * @param[in]  rankGuess  目标秩 k；必须 >= 1 且 <= min(rows, cols)
- * @param[in]  oversample 过采样数 ℓ；< 0 ⇒ 实现默认（10）
+ * @param[in]  oversample 过采样数 ℓ；< 0 ⇒ 未指定（交由 `opts->oversample`）
  * @param[in]  seed       抽样种子；同一 (A, k, ℓ, seed) ⇒ **逐位相同**的结果
  * @param[in]  delta      失败概率上界 δ；落在 [0, 1)
  * @param[in]  opts       选项；可为 NULL（等价全默认）
@@ -99,9 +110,15 @@ XmStatus XmLinalg_RandSvdQuery(const XmMatrixView* a, int64_t rankGuess, int64_t
  * @param[out] result     结果（失败时不写）
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / result 为空，视图非法，rankGuess 越界，delta 越界，
- *                     或工作区容量不足。
+ *                     过采样数两个入口冲突，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @note **过采样数的单一来源**：`opts->oversample`（>= 0）优先，其次本形参
+ *       （>= 0），都没指定才取实现默认 ℓ = 10；**两者都指定且不相等 ⇒
+ *       `XM_BAD_PARAM`**（互斥或一致，不静默取舍）。
+ * @note **秩判定开关**：`opts->rankDecision != 0` 时，本入口额外按 07 篇 §4.6
+ *       给出 A 的秩判定结果（阈值 τ、不可判带 δ、两个候选秩），写入
+ *       `result->rankResult`；判定对象是 A 的精确奇异值 ⇒ **零额外代价**。
  * @note **概率界与误差界分离**：`err.abs` 恒为 +inf、`cert` 恒为 `XM_CERT_UNVERIFIED`；
  *       概率界走 `result->prob`（`bound` 与 `delta` 同时给出）。
  * @note 概率界中的常数取自 HMT 形式的**工程选择**，未直接核对论文原文（标 📚）；

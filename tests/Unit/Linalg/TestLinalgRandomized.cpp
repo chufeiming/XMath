@@ -20,6 +20,11 @@
  *      **质量对照用低秩构造矩阵**：A 的秩为 3 ⇒ range finder 抽到的子空间就是
  *      range(A) ⇒ 捕获的奇异值应精确等于构造时的谱（这验证了算法本身，而
  *      不是只验证"返回了数字"）。
+ *
+ *      **选项字段必须真被消费**：本套件额外断言两件事——① 过采样数 ℓ 的**单一
+ *      来源**规则（结构体字段优先、与显式形参互斥或一致 ⇒ 冲突即坏参数）落地；
+ *      ② 秩判定开关 `opts->rankDecision` 真的触发判定，且判定结果与专门的秩判定
+ *      入口**逐位一致**（同一份判定规则），同时**不改变分解结果**（零数值变化）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Case.h、Unit/Linalg/LinalgTestUtil.h、
  *          Linalg 公共头
@@ -29,12 +34,14 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  补选项字段接线的断言（过采样数单一来源、秩判定开关）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
 #include "XMath/Linalg/Matrix.h"
 #include "XMath/Linalg/Opts.h"
 #include "XMath/Linalg/Randomized.h"
+#include "XMath/Linalg/Rank.h"
 
 #include <cmath>
 #include <cstdint>
@@ -204,6 +211,115 @@ int XmTest_LinalgRandomized_Run(void)
         }
         c.Ulp("锚点 18：同种子的概率界逐位相同", res.prob.bound, res2.prob.bound, 0.0);
         c.Check(res2.prob.seed == res.prob.seed, "锚点 18：种子随结果返回（两次一致）");
+    }
+
+    /* ── 选项字段接线：过采样数 ℓ 的单一来源（结构体字段 vs 显式形参） ── */
+    {
+        /* ① 结构体字段单独指定（显式形参未指定）⇒ 与显式形参同值时口径完全一致 */
+        XmLinalgOpts optsField = {};
+        XmLinalg_OptsInit(&optsField);
+        optsField.oversample = oversample;
+        XmLinalgQuery qf = {};
+        c.Status(XmLinalg_RandSvdQuery(&av, k, -1, &optsField, &qf), XM_OK,
+                 "过采样数：结构体字段单独指定 ⇒ 容量查询成功");
+        c.Check(qf.workspaceWords == q.workspaceWords,
+                "过采样数：结构体字段与显式形参同值 ⇒ 工作区口径一致");
+        c.Check(qf.scalarCount == q.scalarCount,
+                "过采样数：结构体字段与显式形参同值 ⇒ 标量出参个数一致");
+
+        double uBuf3[60];
+        double vBuf3[60];
+        double sigma3[3];
+        XmMatrixView uv3;
+        XmLinalg_MakeRowMajorView(uBuf3, m, k, &uv3);
+        XmMatrixView vv3;
+        XmLinalg_MakeRowMajorView(vBuf3, n, k, &vv3);
+        XmLinalgRandSvdResult res3 = {};
+        res3.u = uv3;
+        res3.v = vv3;
+        res3.singularValues = sigma3;
+        double work3[16384];
+        const XmStatus st3 =
+            XmLinalg_RandSvdFactor(&av, k, -1, seed, delta, &optsField, work3, &res3);
+        c.Status(st3, XM_OK, "过采样数：结构体字段单独指定 ⇒ 随机化 SVD 成功");
+        for (int64_t i = 0; i < k; ++i) {
+            c.Ulp("过采样数：结构体字段指定的 ℓ 与显式形参同值 ⇒ 奇异值逐位相同",
+                  sigma[i], sigma3[i], 0.0);
+        }
+        c.Ulp("过采样数：结构体字段指定的 ℓ 与显式形参同值 ⇒ 概率界逐位相同",
+              res.prob.bound, res3.prob.bound, 0.0);
+
+        /* ② 两个入口都指定且不相等 ⇒ 坏参数（互斥或一致，不静默取舍） */
+        XmLinalgOpts optsConflict = {};
+        XmLinalg_OptsInit(&optsConflict);
+        optsConflict.oversample = oversample + 1;
+        XmLinalgQuery qc = {};
+        c.Status(XmLinalg_RandSvdQuery(&av, k, oversample, &optsConflict, &qc), XM_BAD_PARAM,
+                 "过采样数：结构体字段与显式形参冲突 ⇒ 坏参数");
+        c.Status(XmLinalg_RandSvdFactor(&av, k, oversample, seed, delta, &optsConflict,
+                                         work3, &res3),
+                 XM_BAD_PARAM, "过采样数：结构体字段与显式形参冲突 ⇒ 分解入口同样坏参数");
+
+        /* ③ 结构体字段真的被消费：ℓ 变大 ⇒ 工作区变大（不是"填了没人读"） */
+        XmLinalgOpts optsBig = {};
+        XmLinalg_OptsInit(&optsBig);
+        optsBig.oversample = oversample + 3;
+        XmLinalgQuery qb = {};
+        c.Status(XmLinalg_RandSvdQuery(&av, k, -1, &optsBig, &qb), XM_OK,
+                 "过采样数：结构体字段单独指定（更大）⇒ 容量查询成功");
+        c.Check(qb.workspaceWords > q.workspaceWords,
+                "过采样数：结构体字段被消费（ℓ 变大 ⇒ 工作区变大）");
+    }
+
+    /* ── 选项字段接线：秩判定开关 `opts->rankDecision` ── */
+    {
+        /* ① 默认（rankDecision = 0）⇒ 不判定（"未判定"状态） */
+        c.Check(res.rankResult.cert == XM_CERT_UNVERIFIED,
+                "秩判定开关：未要求判定 ⇒ cert 为 UNVERIFIED（未判定态）");
+        c.Check(res.rankResult.rank == 0, "秩判定开关：未要求判定 ⇒ 判定秩为 0");
+        c.Check(res.rankResult.threshold == 0.0, "秩判定开关：未要求判定 ⇒ 阈值 τ 为 0");
+
+        /* ② 要求判定 ⇒ 给出秩与阈值；与专门的秩判定入口对账（同一份判定规则） */
+        XmLinalgOpts optsRank = {};
+        XmLinalg_OptsInit(&optsRank);
+        optsRank.rankDecision = 1;
+        double uBuf4[60];
+        double vBuf4[60];
+        double sigma4[3];
+        XmMatrixView uv4;
+        XmLinalg_MakeRowMajorView(uBuf4, m, k, &uv4);
+        XmMatrixView vv4;
+        XmLinalg_MakeRowMajorView(vBuf4, n, k, &vv4);
+        XmLinalgRandSvdResult res4 = {};
+        res4.u = uv4;
+        res4.v = vv4;
+        res4.singularValues = sigma4;
+        double work4[16384];
+        const XmStatus st4 =
+            XmLinalg_RandSvdFactor(&av, k, oversample, seed, delta, &optsRank, work4, &res4);
+        c.Status(st4, XM_OK, "秩判定开关：要求判定 ⇒ 随机化 SVD 成功");
+        c.Check(res4.rankResult.rank == 3, "秩判定开关：低秩样本的判定秩 = 3");
+        c.Check(res4.rankResult.threshold > 0.0, "秩判定开关：判定阈值 τ 已给出");
+        c.Check(res4.rankResult.bandWidth > 0.0, "秩判定开关：不可判带半宽 δ 已给出");
+
+        XmLinalgQuery rq = {};
+        c.Status(XmLinalg_RankQuery(&av, &optsRank, &rq), XM_OK, "秩判定容量查询");
+        double rankWork[1024];
+        XmLinalgRankResult rr = {};
+        c.Status(XmLinalg_RankFactor(&av, &optsRank, rankWork, &rr), XM_OK, "秩判定");
+        c.Check(res4.rankResult.rank == rr.rank, "秩判定开关：判定秩与秩判定入口一致");
+        c.Check(res4.rankResult.rankLow == rr.rankLow, "秩判定开关：下界候选秩与秩判定入口一致");
+        c.Check(res4.rankResult.rankHigh == rr.rankHigh, "秩判定开关：上界候选秩与秩判定入口一致");
+        c.Ulp("秩判定开关：阈值 τ 与秩判定入口逐位相同", res4.rankResult.threshold, rr.threshold, 0.0);
+        c.Ulp("秩判定开关：不可判带 δ 与秩判定入口逐位相同", res4.rankResult.bandWidth,
+              rr.bandWidth, 0.0);
+        c.Check(res4.rankResult.cert == rr.cert, "秩判定开关：判定 cert 与秩判定入口一致");
+
+        /* ③ 开关不改变分解结果本身（零数值变化） */
+        for (int64_t i = 0; i < k; ++i) {
+            c.Ulp("秩判定开关：开关不改变奇异值（逐位相同）", sigma[i], sigma4[i], 0.0);
+        }
+        c.Ulp("秩判定开关：开关不改变概率界（逐位相同）", res.prob.bound, res4.prob.bound, 0.0);
     }
 
     return c.Report("LinalgRandomized");

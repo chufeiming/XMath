@@ -204,11 +204,11 @@ int XmTest_LinalgContract_Run(void)
     }
     {
         double value = lt::kSentinel;
-        const XmStatus st = XmLinalg_Condition2Norm(&av, &opts, nullptr, &value, nullptr);
+        const XmStatus st = XmLinalg_Condition2Norm(&av, nullptr, &value, nullptr);
         c.Status(st, XM_BAD_PARAM, "锚点 19：2-范数条件数入口的 err 为空 ⇒ 坏参数");
         c.Check(value == lt::kSentinel, "锚点 19：失败不写出参（value 保持哨兵值）");
         XmErrBound err2 = {};
-        const XmStatus st2 = XmLinalg_Condition2Norm(&av, &opts, nullptr, &value, &err2);
+        const XmStatus st2 = XmLinalg_Condition2Norm(&av, nullptr, &value, &err2);
         c.Status(st2, XM_UNSUPPORTED, "锚点 19：出参齐备时 2-范数条件数显式拒绝（不冒充）");
     }
 
@@ -330,13 +330,13 @@ int XmTest_LinalgContract_Run(void)
     /* ── 锚点 23：特征值入口恒留桩 ── */
     {
         XmLinalgQuery q = {};
-        c.Status(XmLinalg_EigenQuery(&av, &opts, &q), XM_NOT_IMPLEMENTED,
+        c.Status(XmLinalg_EigenQuery(&av, &q), XM_NOT_IMPLEMENTED,
                  "锚点 23：特征值容量查询恒返回未实现");
         XmLinalgEigenResult eres = {};
         double work[1024];
-        c.Status(XmLinalg_SymEigen(&av, &opts, work, &eres), XM_NOT_IMPLEMENTED,
+        c.Status(XmLinalg_SymEigen(&av, work, &eres), XM_NOT_IMPLEMENTED,
                  "锚点 23：实对称特征值入口恒返回未实现");
-        c.Status(XmLinalg_NonsymEigen(&av, &opts, work, &eres), XM_NOT_IMPLEMENTED,
+        c.Status(XmLinalg_NonsymEigen(&av, work, &eres), XM_NOT_IMPLEMENTED,
                  "锚点 23：非对称特征值入口恒返回未实现（不得用实对称路径冒充）");
     }
 

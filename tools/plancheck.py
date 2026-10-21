@@ -10,21 +10,29 @@ XMath — 工业级数学库内核引擎
    五件判据：
      ① L007 盒式头七字段 + 识别串（与 lint.py 同一实现，不复制第二份）；
      ② L014 守卫名三轮判定（形态 → 唯一性 → 路径派生）；
-     ③ 目录扇出阈值（src 软 8/硬 12、include 软 12/硬 20、tests+tools 软 8/硬 12）；
+     ③ 目录扇出阈值（src 软 8/硬 12、include 软 12/硬 20、tests+tools 软 8/硬 12、
+        **tools/gates 软 16/硬 24**）；
      ④ **文档索引一致性**（XMath 专属，XK 没有）：txt/XMath/00 总纲 §7 的索引表
         与 txt/XMath/ 实际 .md 文件逐一对齐；
      ⑤ **公共头 ↔ 实现镜像（函数级）**（XMath 专属）：公共头的每个公开函数声明
         必须在 src/ 有定义，或在头里被显式标注"未实现"。
    ①②③ 是"结构债"的三种经典形态；④⑤ 是**文档与代码互相钉死**的两道——
    XK 的 plancheck 只做结构检查，文档索引表与实际文件可以长期对不上而不被发现。
-依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile + 同目录 lint.py）
+   **⑤ 的声明抽取器不在本文件里**（rev2 起）：它取自 tools/gates/ghostapi.py，
+   **单一真值源**——两件门禁各写一套解析器，必然出现"这个门禁说 110、那个门禁
+   说 130"的静默分叉，而分叉的方向恰好是"少查的那件门禁全绿"。
+依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile + 同目录 lint.py
+        与 depscan.py + **tools/gates/ghostapi.py**（声明抽取器的单一真值源））
 导出:   CLI：plancheck.py --root <源码根> [--selftest]
 不变量: 1) 扫描面为空时退出码 2（未跑不等于通过）；2) 扇出豁免只做减法，
         资格由四条硬核对判定，核对不过照样计入；3) 镜像判据在公共头尚未落地
-        时整体 SKIPPED，不得误判为红（并行期不许假红）。
+        时整体 SKIPPED，不得误判为红（并行期不许假红）；4) 镜像判据的抽取器
+        取不到时**判红**（判据失效的默认方向是保守的一侧，不是"没查就是过"）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
+   2026-10-21  rev2  镜像判据改用 ghostapi 的抽取器（修"参数表跨行"漏检）；
+                tools/gates/ 扇出独立阈值（软 16 / 硬 24，旧值 8/12）。
 ==============================================================================*/
 """
 
@@ -42,6 +50,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lint  # noqa: E402  (路径已就位)
 import depscan  # noqa: E402  (白名单是唯一一份，plancheck 只核对不复制)
 
+# 公开声明的抽取器取自 tools/gates/ghostapi.py（**单一真值源**，见盒式头说明）。
+# 为什么不自己再写一份：镜像判据此前用 lint.iter_fn_declarations 抽取声明，
+# 而那个抽取器要求分号与标识符同行 ⇒ **参数表跨行**的公开声明全部漏掉
+# （Linalg 的 QR/SVD/TriSolve 等处实测 21 条）。漏掉的声明一旦变成幽灵
+# （有声明无定义，调用即链接失败），plancheck 会静默放过。
+# 抽不到时**判红**（判据失效的默认方向是保守的一侧），不是"没查就是过"。
+try:
+    from gates import ghostapi  # noqa: E402  (tools/ 已在 sys.path 上)
+except ImportError:  # pragma: no cover - 降级路径
+    ghostapi = None  # type: ignore[assignment]
+
 # ── 常量 ───────────────────────────────────────────────────────────────────
 
 # 扇出阈值（软阈 = 登记台账，硬阈 = 必须建聚合子目录）。
@@ -51,6 +70,14 @@ FANOUT_INC_SOFT = 12
 FANOUT_INC_HARD = 20
 FANOUT_TOOL_SOFT = 8
 FANOUT_TOOL_HARD = 12
+# tools/gates/ 是**门禁的设计归属目录**（00 篇 §5 已登记，tools/README.md §1
+# 已写明"门禁本体一律在 tools/gates/"），门禁数量增长是**预期内**的 ⇒ 它该有
+# 自己的额度，而不是靠"登记豁免"顶（豁免是负债登记，不是额度；把门禁本体登记
+# 成豁免还会被 FANOUT_EXEMPT 第③条硬核对直接判红）。
+# **旧值：tools/ 根与 tools/gates/ 共用 8/12**（本次变更前）。阈值是受审计的变更，
+# 理由与旧值都记在这里，README 的阈值表也印着同一组数。
+FANOUT_GATES_SOFT = 16
+FANOUT_GATES_HARD = 24
 FANOUT_HEADROOM = 2        # 距硬阈不足这么多名额时额外告警（悬崖要提前出声）
 
 CPP_EXTS = (".h", ".hpp", ".hh", ".cpp", ".cc", ".cxx")
@@ -246,16 +273,28 @@ def check_guards(root: str) -> Tuple[List[Issue], List[Issue]]:
 
 # ── ③ 目录扇出 ────────────────────────────────────────────────────────────
 
-def fanout_thresholds(tree: str) -> Tuple[int, int]:
-    """按**树**选（软阈, 硬阈）。计数与豁免自检共用这一处口径。
+def fanout_thresholds(rel: str) -> Tuple[int, int]:
+    """按**目录相对路径**选（软阈, 硬阈）。计数与豁免自检共用这一处口径。
 
-    入参是树的**首段**（include/src/tests/tools），不是目录路径：目录路径在
-    顶层树下没有尾斜杠（"tools" 而非 "tools/"），按前缀匹配会全部落空——
-    那正是"tools/ 扇出根本没被计数"这类静默失效的来源。
+    入参是目录的**相对路径**（"src"、"src/Core"、"tools"、"tools/gates"），
+    不是树的首段：目录路径在顶层树下没有尾斜杠（"tools" 而非 "tools/"），
+    按前缀匹配会全部落空——那正是"tools/ 扇出根本没被计数"这类静默失效的来源。
+
+    **为什么改口径（rev2）**：阈值要能区分 `tools/` 根与 `tools/gates/`。
+    旧口径只收"树的首段"，两者同为 "tools" ⇒ 只能共用一组阈值，而门禁的
+    设计归属目录不该与编排器目录同额度（理由与旧值见 FANOUT_GATES_* 处的注释）。
     """
+    parts = rel.replace("\\", "/").split("/")
+    tree = parts[0]
     if tree == "include":
         return FANOUT_INC_SOFT, FANOUT_INC_HARD
-    if tree in ("tests", "tools"):
+    if tree == "src":
+        return FANOUT_SRC_SOFT, FANOUT_SRC_HARD
+    if tree == "tests":
+        return FANOUT_TOOL_SOFT, FANOUT_TOOL_HARD
+    if tree == "tools":
+        if len(parts) >= 2 and parts[1] == "gates":
+            return FANOUT_GATES_SOFT, FANOUT_GATES_HARD
         return FANOUT_TOOL_SOFT, FANOUT_TOOL_HARD
     return FANOUT_SRC_SOFT, FANOUT_SRC_HARD
 
@@ -299,7 +338,7 @@ def check_fanout(root: str, exempt: Optional[Dict[str, str]] = None) -> Tuple[Li
             names = sorted(f for f in files if f.endswith(exts))
             if not names:
                 continue
-            soft, hard = fanout_thresholds(tree)
+            soft, hard = fanout_thresholds(rel)
             exempted = sorted(f for f in names if "%s/%s" % (rel, f) in exempt)
             count = len(names) - len(exempted)
             label = rel
@@ -388,7 +427,7 @@ def check_fanout_exempt(root: str, exempt: Optional[Dict[str, str]] = None
                                 "——门禁必须计入扇出" % rel_f))
         warns.append(Issue(rel_f, 1, "FANOUT_EXEMPT", "WARN",
                            "已登记豁免，不计入扇出 —— %s" % reason))
-        soft, _hard = fanout_thresholds(tree_of(parent))
+        soft, _hard = fanout_thresholds(parent)
         try:
             names = [f for f in os.listdir(os.path.join(root, parent.replace("/", os.sep)))
                      if f.endswith(countable_exts(tree_of(parent)))]
@@ -555,6 +594,60 @@ def check_build_dirs(root: str) -> Tuple[List[Issue], List[Issue]]:
     return errors, warns
 
 
+def _public_headers(root: str) -> List[Tuple[str, str]]:
+    """列出公共头 [(仓库相对路径, 绝对路径)]。"""
+    out: List[Tuple[str, str]] = []
+    inc_root = os.path.join(root, "include", "XMath")
+    if not os.path.isdir(inc_root):
+        return out
+    for dirpath, dirs, files in os.walk(inc_root):
+        dirs.sort()
+        for name in sorted(files):
+            if not name.endswith((".h", ".hpp")):
+                continue
+            full = os.path.join(dirpath, name)
+            out.append((rel_of(root, full), full))
+    return out
+
+
+def header_declarations(raw: str) -> Tuple[List[Tuple[str, int]], int]:
+    """抽一个公共头的 Xm* 公开声明。返回 (声明列表[(函数名, 行号)], extern "C" 之外的声明数)。
+
+    **抽取器是 tools/gates/ghostapi.py 的，本文件不写第二套解析器**：
+    ghostapi 按**括号配对**定位参数表，参数表跨行也不漏；lint.iter_fn_declarations
+    要求分号与标识符同行，跨行声明会被整条漏掉。单一真值源 ⇒ 两件门禁的
+    声明数天生一致，不会出现"这个门禁说 110、那个门禁说 130"的静默分叉。
+
+    **两趟扫描**（都走 ghostapi 的抽取器）：
+      ① 全文件跨度 —— 头里**全部** Xm* 声明，这是镜像判据的检查面
+        （判据的口径是"公共头的每个公开函数声明"，**不限于** extern "C"；
+        把口径收窄成 C 链接块等于**少查**，那才是放宽判据）；
+      ② extern "C" 跨度 —— ghostapi 自己的导出面口径，用来报出两者之差，
+        让"两个门禁的计数可能不等"这件事**可见**而不是静默。
+    """
+    if ghostapi is None:
+        return [], 0
+    cm = ghostapi.mask_comments(raw)
+    code = ghostapi.mask_strings(cm)
+    c_spans = ghostapi.extern_c_spans(cm)
+    all_decls, _out_all, _inline = ghostapi.scan_header(code, [(0, len(code))])
+    c_decls, _out_c, _inline2 = ghostapi.scan_header(code, c_spans)
+    decls = [(name, line) for (name, _args, line) in all_decls]
+    return decls, len(all_decls) - len(c_decls)
+
+
+def mirror_declarations(root: str) -> Tuple[Dict[str, List[Tuple[str, int]]], int, int]:
+    """公共头的公开声明清单。返回 (每头声明列表, 公共头数, extern "C" 之外的声明数)。"""
+    out: Dict[str, List[Tuple[str, int]]] = {}
+    outside = 0
+    headers = _public_headers(root)
+    for rel, full in headers:
+        decls, out_cnt = header_declarations(read_text(full))
+        out[rel] = decls
+        outside += out_cnt
+    return out, len(headers), outside
+
+
 def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
     """公共头的每个公开函数声明，必须在 src/<模块>/ 有定义（或头里标注"未实现"）。
 
@@ -564,21 +657,20 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
 
     **并行期不许假红**：公共头尚未落地时（include/XMath/ 下无任何 .h），
     本判据整体返回 SKIPPED 语义（第三个返回值里有说明），不判红。
+    **抽取器取不到时反过来判红**：判据失效的默认方向是保守的一侧。
     """
     errors: List[Issue] = []
     warns: List[Issue] = []
     notes: List[str] = []
-    inc_root = os.path.join(root, "include", "XMath")
-    headers: List[Tuple[str, str]] = []
-    if os.path.isdir(inc_root):
-        for dirpath, dirs, files in os.walk(inc_root):
-            dirs.sort()
-            for name in sorted(files):
-                if not name.endswith((".h", ".hpp")):
-                    continue
-                full = os.path.join(dirpath, name)
-                headers.append((rel_of(root, full), full))
-    if not headers:
+    if ghostapi is None:
+        errors.append(Issue("tools/plancheck.py", 1, "MIRROR", "ERROR",
+                            "判据失效：取不到声明抽取器 tools/gates/ghostapi.py"
+                            "（公开声明的单一真值源）——本判据未运行，"
+                            "未跑不等于通过"))
+        return errors, warns, notes
+
+    decls_by_header, header_count, outside = mirror_declarations(root)
+    if header_count == 0:
         notes.append("公共头↔实现镜像：include/XMath/ 下暂无 .h，本判据跳过"
                      "（无扫描面，不是通过）")
         return errors, warns, notes
@@ -598,15 +690,13 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
 
     checked = 0
     missing = 0
-    for rel, full in headers:
+    for rel in sorted(decls_by_header):
         parts = rel.split("/")
         mod = parts[2] if len(parts) > 3 else ""
-        raw = read_text(full)
+        raw = read_text(os.path.join(root, rel.replace("/", os.sep)))
         code, _comments = lint.scan_source(raw)
         lines = raw.split("\n")
-        decls = [(ln, nm) for ln, nm in lint.iter_fn_declarations(code)
-                 if nm.startswith("Xm")]
-        for lineno, name in decls:
+        for name, lineno in decls_by_header[rel]:
             checked += 1
             pat = re.compile(RE_DEF % re.escape(name))
             if pat.search(code):
@@ -627,6 +717,14 @@ def check_mirror(root: str) -> Tuple[List[Issue], List[Issue], List[str]]:
                                     "（须有实现，或在头里显式标注「未实现」）"
                                     % (name, mod if mod else "?")))
     notes.append("公共头↔实现镜像：检查 %d 个公开声明，缺定义 %d 个" % (checked, missing))
+    if outside:
+        # 可见的差异：这两个数在有 extern "C" 之外的声明时**本来就不该相等**，
+        # 但必须说出来，否则"两个门禁报数不同"又会变成静默分叉。
+        warns.append(Issue("include/XMath", 1, "MIRROR", "WARN",
+                           "公共头里有 %d 处 Xm* 声明在 extern \"C\" 之外，"
+                           "它们计入本判据（检查 %d 个）但不计入 ghostapi 的 C 链接"
+                           "导出面（两门禁报数因此相差 %d）"
+                           % (outside, checked, outside)))
     return errors, warns, notes
 
 
@@ -848,6 +946,39 @@ def selftest() -> int:
         expect(any(e.rule == "FANOUT" and e.level == "WARN" for e in warns),
                "FANOUT-P2：9 件应产生软阈告警")
 
+    # tools/gates/ 有**独立阈值**（软 16 / 硬 24）：它是门禁的设计归属目录，
+    # 门禁数量增长是预期内的，不该与 tools/ 根共用 8/12（旧值）。
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_fan3_") as tmp:
+        d = os.path.join(tmp, "tools", "gates")
+        os.makedirs(d)
+        for i in range(17):
+            _write(os.path.join(d, "g%02d.py" % i), "x = 1\n")
+        errors, warns = check_fanout(tmp)
+        expect(not any(e.rule == "FANOUT" and e.level == "ERROR" for e in errors),
+               "FANOUT-N3：tools/gates/ 17 件（软阈 16 / 硬阈 24）只告警不判红")
+        expect(any(e.rule == "FANOUT" and e.level == "WARN"
+                   and "tools/gates" in e.rel for e in warns),
+               "FANOUT-P3：tools/gates/ 超软阈 16 应告警")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_fan4_") as tmp:
+        d = os.path.join(tmp, "tools", "gates")
+        os.makedirs(d)
+        for i in range(25):
+            _write(os.path.join(d, "g%02d.py" % i), "x = 1\n")
+        errors, warns = check_fanout(tmp)
+        expect(any(e.rule == "FANOUT" and e.level == "ERROR" for e in errors),
+               "FANOUT-P4：tools/gates/ 25 件超硬阈 24 应判红")
+
+    # tools/ 根仍是软 8 / 硬 12（独立阈值只给 tools/gates/，不是给整棵 tools 树）。
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_fan5_") as tmp:
+        d = os.path.join(tmp, "tools")
+        os.makedirs(d)
+        for i in range(13):
+            _write(os.path.join(d, "g%02d.py" % i), "x = 1\n")
+        errors, warns = check_fanout(tmp)
+        expect(any(e.rule == "FANOUT" and e.level == "ERROR" for e in errors),
+               "FANOUT-P5：tools/ 根 13 件仍超硬阈 12 应判红（旧阈值未被放宽）")
+
     # ── 文档索引一致性 ────────────────────────────────────────────────────
     with tempfile.TemporaryDirectory(prefix="xmath_plan_doc_") as tmp:
         d = os.path.join(tmp, "txt", "XMath")
@@ -927,6 +1058,45 @@ def selftest() -> int:
                "MIRROR-N3：公共头尚未落地时不应判红（并行期）")
         expect(any("跳过" in n for n in notes),
                "MIRROR-N3b：公共头尚未落地时应明确输出跳过说明")
+
+    # ── 镜像判据的"参数表跨行"盲区（rev2 的修复点）────────────────────────
+    # 旧实现用 lint.iter_fn_declarations 抽声明，它要求**分号与标识符同行**
+    # ⇒ 参数表跨行的声明整条漏掉 ⇒ 这样的声明变成幽灵（无定义）时门禁静默放过。
+    # 正例：有定义 ⇒ 不判红，且**必须被抽到**——"不判红"在旧实现下是假通过。
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror4_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        src = os.path.join(tmp, "src", "Core")
+        os.makedirs(src)
+        _write(os.path.join(inc, "A.h"), BOX % "A.h" +
+               "int32_t XmCore_Multi(int32_t x,\n"
+               "                  int32_t y);\n")
+        _write(os.path.join(src, "A.cpp"),
+               "int32_t XmCore_Multi(int32_t x,\n"
+               "                    int32_t y) { return x + y; }\n")
+        decls, _nheads, _outside = mirror_declarations(tmp)
+        names = [n for lst in decls.values() for n, _ln in lst]
+        expect("XmCore_Multi" in names,
+               "MIRROR-N4：参数表跨行的公开声明必须被抽到（抽不到就是假绿）")
+        errors, _w, notes = check_mirror(tmp)
+        expect(not any(e.rule == "MIRROR" and "XmCore_Multi" in e.detail
+                       for e in errors),
+               "MIRROR-N4b：跨行声明且 src/ 有定义不应判红")
+        expect(any("检查 1 个公开声明" in n for n in notes),
+               "MIRROR-N4c：镜像读数必须把跨行声明计进去（旧实现读数是 0）")
+
+    # 反例：跨行声明且 src/ **无**定义 ⇒ 必须判红（旧实现完全漏掉这个场景）。
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror5_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        os.makedirs(os.path.join(tmp, "src", "Core"))   # 目录建好、函数没写
+        _write(os.path.join(inc, "A.h"), BOX % "A.h" +
+               "int32_t XmCore_Ghost(int32_t x,\n"
+               "                  int32_t y);\n")
+        errors, _w, _n = check_mirror(tmp)
+        expect(any(e.rule == "MIRROR" and "XmCore_Ghost" in e.detail
+                   for e in errors),
+               "MIRROR-P5：跨行参数表的公开声明无定义必须判红（旧实现静默放过）")
 
     # ── 扇出豁免四条硬核对 ────────────────────────────────────────────────
     with tempfile.TemporaryDirectory(prefix="xmath_plan_exempt_") as tmp:

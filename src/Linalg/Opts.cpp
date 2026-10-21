@@ -37,10 +37,10 @@ void XmLinalg_OptsInit(XmLinalgOpts* opts)
     opts->version = XM_LINALG_OPTS_VERSION;
     opts->blockSize = 0;    /* <= 0 ⇒ 由实现按缓存启发式选取 */
     opts->maxIterations = 0; /* <= 0 ⇒ 实现默认 */
-    opts->oversample = -1;  /* < 0 ⇒ 实现默认 */
-    opts->rankDecision = 0;
+    opts->oversample = -1;  /* < 0 ⇒ 未指定（显式形参 / 实现默认兜底） */
+    opts->rankDecision = 0; /* 0 = 不执行秩判定 */
     opts->precisionTier = XM_LINALG_TIER_F64;
-    opts->pivotMode = 0; /* 部分主元 */
+    opts->pivotMode = 0; /* 预留（当前不生效）：本版只实现部分主元 */
     for (int i = 0; i < 5; ++i) {
         opts->reserved[i] = 0;
     }

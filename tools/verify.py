@@ -201,7 +201,7 @@ GATES: Tuple[Gate, ...] = (
         name="deadopts",
         script="gates/deadopts.py",
         args=("--root", "."),
-        required=False,
+        required=True,
         note="G9 死选项（公共头选项结构体里调用方填了却从未被消费的字段）："
              "类型定向绑定（形参或由它派生的局部副本，同名不同型不算）+ 读写分离"
              "（`o->x = v;` 是写不算消费）+ `(void)o;` 显式丢弃不算消费；"
@@ -209,8 +209,9 @@ GATES: Tuple[Gate, ...] = (
              "四张台账 tools/gates/deadopts-{baseline,reserved,escape,param}.txt（键不依赖行号），"
              "**双登记 fail-closed**：预留豁免须台账登记 + 公共头 doc 自称『预留』，"
              "缺一即照红并单列 MISMATCH；退出码 0/1/2（2 绝不等于通过）。"
-             "**当前 required=false：L3 的 3 个真死选项 + reserved 未双登记 ⇒ 红条待清偿**；"
-             "翻转条件 = 死选项已接线或已按双登记转为预留、且台账由负责人登记后改 true",
+             "**当前 required=true**：L3 的死选项已接线或已按双登记转为预留，"
+             "台账 tools/gates/deadopts-reserved.txt 已由负责人登记（XmLinalgOpts.pivotMode / "
+             "XmLinalgOpts.reserved）⇒ 实测红 0 / 警 0",
         overrides={},
     ),
     Gate(

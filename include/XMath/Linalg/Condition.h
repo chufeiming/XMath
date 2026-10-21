@@ -89,16 +89,17 @@ XmStatus XmLinalg_ConditionEstimate(const XmMatrixView* a, const XmLinalgOpts* o
 /**
  * @brief 请求 2-范数条件数真值（本层不支持，显式拒绝）。[STABLE]
  * @param[in]  a     输入矩阵视图（只读）
- * @param[in]  opts  选项；可为 NULL（等价全默认）
  * @param[in]  work  工作区缓冲；可为 NULL
  * @param[out] value 2-范数条件数（**恒不写**：本入口恒失败）
  * @param[out] err   误差界（**恒不写**）
  * @return XmStatus 必填出参为空时返回 XM_BAD_PARAM；否则**恒返回 `XM_UNSUPPORTED`**。
  * @note 2-范数条件数不可直接计算；本层只提供 1-范数代理估计
  *       （`XmLinalg_ConditionEstimate`），**不冒充**真值（07 篇 §4.8、§5）。
+ * @note **本入口不接收选项**：它恒失败、不做任何计算 ⇒ 传进来的选项永远不会被
+ *       消费（死配置指针形参）⇒ 公共面上把它去掉（骨架期，公共面越小越好）。
  * @see XmLinalg_ConditionEstimate
  */
-XmStatus XmLinalg_Condition2Norm(const XmMatrixView* a, const XmLinalgOpts* opts, void* work,
+XmStatus XmLinalg_Condition2Norm(const XmMatrixView* a, void* work,
                                   double* value, XmErrBound* err);
 
 #ifdef __cplusplus

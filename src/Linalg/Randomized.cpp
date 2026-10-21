@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   Randomized.cpp
  *  模块:   linalg（L3 稠密线性代数） / randomized（随机化 SVD）
- *  职责:   随机化 SVD（range finder + 幂迭代）、层内 counter-based 采样源、概率界
+ *  职责:   随机化 SVD（range finder + 幂迭代）、层内 counter-based 采样源、概率界、
+ *          选项字段（过采样数 ℓ、秩判定开关）的消费点
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -24,13 +25,22 @@
  *      `polylog` 以 `p` 代入（同样为了不依赖 libm 的对数），**具体常数未直接核对
  *      论文原文**（标 📚）。界需要 `σ_{k+1}`、`σ_{ℓ+1}`、`σ₁` ⇒ 内部调用确定性 SVD
  *      路径取得（**代价**：随机化路径的速度优势被让渡给可核验的界口径——已登记）。
+ *
+ *      **R5 选项字段必须真被消费**：本文件是 `opts->oversample` 与
+ *      `opts->rankDecision` 的**读点**。过采样数 ℓ 由 `ResolveOversample`
+ *      **单一来源**解析（结构体字段优先，与显式形参互斥或一致 ⇒ 冲突即
+ *      `XM_BAD_PARAM`，不静默取舍）；秩判定按 07 篇 §4.6 执行，判定对象是
+ *      **A 的精确奇异值**（内部确定性 SVD 已经算出 ⇒ **零额外代价、零数值变化**），
+ *      规则与 `XmLinalg_RankFactor` 共用 `xm::linalg::DecideRank`。
  *------------------------------------------------------------------------------
- *  依赖:   linalg/randomized、linalg/svd、linalg/qr、linalg/internal/XmI_Linalg.h
+ *  依赖:   linalg/randomized、linalg/svd、linalg/qr、linalg/rank、
+ *          linalg/internal/XmI_Linalg.h
  *  导出:   XmLinalg_RandSvdQuery、XmLinalg_RandSvdFactor
  *  不变量: err.abs 恒为 +inf；cert 恒为 XM_CERT_UNVERIFIED；prob.delta ∈ [0,1)
  *  线程:   reentrant（生成器无全局状态，由种子完全确定）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  接线 oversample / rankDecision 两个选项字段（G9 死选项修复）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -110,6 +120,43 @@ int64_t RandWorkspaceWords(int64_t m, int64_t n, int64_t p, int64_t l)
     return detWork + detBuf + qrWork + qrBuf + svdBWork + svdBBuf + scratch;
 }
 
+/// 实现默认的过采样数 ℓ（结构体字段与显式形参都未指定时取它，07 篇 §4.7）
+constexpr int64_t kDefaultOversample = 10;
+
+/// 过采样数 ℓ 的**单一来源解析**：结构体字段优先，显式形参次之
+/// @param[in]  opts             选项结构（可为 NULL）
+/// @param[in]  explicitOversample 显式形参给出的 ℓ（< 0 ⇒ 未指定）
+/// @param[out] out              解析出的 ℓ
+/// @return XmStatus 合法返回 XM_OK。
+/// @retval XM_BAD_PARAM 两个入口都指定了 ℓ 且**不相等**（互斥或一致 ⇒ 冲突即报错）
+/// @note 为什么冲突要报错而不是"结构体字段优先、显式形参作废"：静默作废会让调用方
+///       以为自己传的 ℓ 生效了；本库的分块大小越界也是**不静默钳位**（07 篇 §4.1）。
+XmStatus ResolveOversample(const XmLinalgOpts* opts, int64_t explicitOversample, int64_t* out)
+{
+    if (out == nullptr) {
+        return XM_BAD_PARAM;
+    }
+    const bool hasField = (opts != nullptr) && (opts->oversample >= 0);
+    const bool hasExplicit = (explicitOversample >= 0);
+    if (hasField && hasExplicit) {
+        if (opts->oversample != explicitOversample) {
+            return XM_BAD_PARAM;
+        }
+        *out = opts->oversample;
+        return XM_OK;
+    }
+    if (hasField) {
+        *out = opts->oversample;
+        return XM_OK;
+    }
+    if (hasExplicit) {
+        *out = explicitOversample;
+        return XM_OK;
+    }
+    *out = kDefaultOversample;
+    return XM_OK;
+}
+
 } /* namespace */
 
 XmStatus XmLinalg_RandSvdQuery(const XmMatrixView* a, int64_t rankGuess, int64_t oversample,
@@ -127,15 +174,17 @@ XmStatus XmLinalg_RandSvdQuery(const XmMatrixView* a, int64_t rankGuess, int64_t
     if ((rankGuess < 1) || (rankGuess > (m < n ? m : n))) {
         return XM_BAD_PARAM;
     }
-    if (oversample < 0) {
-        oversample = 10; /* 实现默认 */
+    int64_t oversampleEff = 0;
+    const XmStatus ost = ResolveOversample(opts, oversample, &oversampleEff);
+    if (ost != XM_OK) {
+        return ost;
     }
-    if (rankGuess + oversample > m) {
+    if (rankGuess + oversampleEff > m) {
         /* 采样子空间的宽度不得超过行数（瘦 QR 的前提） */
         return XM_BAD_PARAM;
     }
     XmLinalg_QueryInit(q);
-    q->workspaceWords = RandWorkspaceWords(m, n, rankGuess, oversample);
+    q->workspaceWords = RandWorkspaceWords(m, n, rankGuess, oversampleEff);
     q->factorRows = m;
     q->factorCols = rankGuess;
     q->permLength = 0;
@@ -162,10 +211,12 @@ XmStatus XmLinalg_RandSvdFactor(const XmMatrixView* a, int64_t rankGuess, int64_
     if ((rankGuess < 1) || (rankGuess > kMin)) {
         return XM_BAD_PARAM;
     }
-    if (oversample < 0) {
-        oversample = 10;
+    int64_t oversampleEff = 0;
+    const XmStatus ost = ResolveOversample(opts, oversample, &oversampleEff);
+    if (ost != XM_OK) {
+        return ost;
     }
-    if (rankGuess + oversample > m) {
+    if (rankGuess + oversampleEff > m) {
         return XM_BAD_PARAM;
     }
     if (!(delta >= 0.0) || !(delta < 1.0)) {
@@ -188,14 +239,14 @@ XmStatus XmLinalg_RandSvdFactor(const XmMatrixView* a, int64_t rankGuess, int64_
         return XM_OVERFLOW;
     }
 
-    const int64_t w = rankGuess + oversample;
+    const int64_t w = rankGuess + oversampleEff;
     const int64_t bigA = (m > n) ? m : n;
     const int64_t kA = (m < n) ? m : n;
     const int64_t bigB = (w > n) ? w : n;
     const int64_t kB = (w > n) ? n : w;
 
     Workspace ws;
-    const XmStatus wsSt = ws.Init(work, RandWorkspaceWords(m, n, rankGuess, oversample));
+    const XmStatus wsSt = ws.Init(work, RandWorkspaceWords(m, n, rankGuess, oversampleEff));
     if (wsSt != XM_OK) {
         return wsSt;
     }
@@ -248,7 +299,25 @@ XmStatus XmLinalg_RandSvdFactor(const XmMatrixView* a, int64_t rankGuess, int64_
     }
     const double sigma1 = detSigma[0];
     const double sigmaK1 = (rankGuess < kA) ? detSigma[rankGuess] : 0.0;
-    const double sigmaL1 = (oversample + 1 <= kA) ? detSigma[oversample] : 0.0;
+    const double sigmaL1 = (oversampleEff + 1 <= kA) ? detSigma[oversampleEff] : 0.0;
+
+    /* ── 1b. 秩判定（07 篇 §4.6）：仅在调用方显式要求时执行 ──
+     * 判定对象是 **A 的精确奇异值**（上一步的确定性 SVD 已经算出来 ⇒ 零额外代价）；
+     * 判定规则与 `XmLinalg_RankFactor` 共用 `xm::linalg::DecideRank` ⇒ 两入口一致。
+     * 未要求判定 ⇒ 写"未判定"状态（秩 0、阈值 0、cert = UNVERIFIED）。 */
+    XmLinalgRankResult rankResult;
+    const bool wantRankDecision = (opts != nullptr) && (opts->rankDecision != 0);
+    if (wantRankDecision) {
+        xm::linalg::DecideRank(detSigma, kA, bigA, &rankResult);
+    } else {
+        rankResult.rank = 0;
+        rankResult.rankLow = 0;
+        rankResult.rankHigh = 0;
+        rankResult.threshold = 0.0;
+        rankResult.bandWidth = 0.0;
+        xm::linalg::FillUnknownBound(&rankResult.err);
+        rankResult.cert = XM_CERT_UNVERIFIED;
+    }
 
     /* ── 2. 采样 Ω（层内 counter-based 源） ── */
     CounterRandom rng(seed);
@@ -340,7 +409,7 @@ XmStatus XmLinalg_RandSvdFactor(const XmMatrixView* a, int64_t rankGuess, int64_
 
     /* ── 8. 概率界（HMT 形式的工程取值，见文件头 R4） ── */
     const double pl = static_cast<double>(rankGuess); /* polylog 的工程替代 */
-    const double denom = pl * (pl - static_cast<double>(oversample));
+    const double denom = pl * (pl - static_cast<double>(oversampleEff));
     double tail = 0.0;
     if (denom > 0.0) {
         tail = std::sqrt((sigma1 * sigmaL1 * sigmaL1) / denom);
@@ -374,5 +443,7 @@ XmStatus XmLinalg_RandSvdFactor(const XmMatrixView* a, int64_t rankGuess, int64_
     /* 概率界**不得**塞进误差界（28 篇 D-05） */
     xm::linalg::FillUnknownBound(&result->err);
     result->cert = XM_CERT_UNVERIFIED;
+    /* 秩判定结果（仅在 opts->rankDecision != 0 时有效；未判定时为"未判定"状态） */
+    result->rankResult = rankResult;
     return XM_OK;
 }

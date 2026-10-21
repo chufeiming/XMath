@@ -26,6 +26,7 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  XmLinalg_BandLuSolve 去掉未被消费的配置指针形参
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_TRISOLVE_H
@@ -142,7 +143,6 @@ XmStatus XmLinalg_BandLuFactor(const XmMatrixView* a, int64_t kl, int64_t ku,
 /**
  * @brief 带状回代（用带状 LU 分解结果求解）。[STABLE]
  * @param[in]  lu       带状 LU 分解结果（只读）
- * @param[in]  opts     选项；可为 NULL（等价全默认）
  * @param[in]  b        右端项视图（只读）
  * @param[out] x        解向量视图（写入）
  * @param[out] err      解的误差界（必填出参）：**前向误差界不可得 ⇒ 恒为
@@ -152,9 +152,12 @@ XmStatus XmLinalg_BandLuFactor(const XmMatrixView* a, int64_t kl, int64_t ku,
  * @retval XM_BAD_PARAM lu / b / x / err 为空，或维度与带存储不匹配。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
  * @note 残差按 `b − P⁻¹LUx` 计算：带状分解已覆盖原矩阵 ⇒ 无法再取原 A。
+ * @note **本入口不接收选项**：带状回代的代价由**带宽**决定（O(n·(kl+ku)²)），
+ *       与分块大小无关 ⇒ 选项形参永远不会被消费（死配置指针形参）⇒ 公共面上
+ *       把它去掉；分块参数留给真正分块的稠密路径。
  * @see XmLinalg_BandLuFactor
  */
-XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu, const XmLinalgOpts* opts,
+XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
                                const XmMatrixView* b, XmMatrixView* x, XmErrBound* err,
                                XmLinalgResidual* residual);
 

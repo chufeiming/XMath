@@ -24,6 +24,10 @@
  *
  *      **R4 残差与误差界分开**：解的前向误差界需要 cond 的**上界**（本层不提供）
  *      ⇒ `err.abs` 恒为 +inf；残差另用 `XmLinalgResidual` 承载（28 篇 D-14）。
+ *
+ *      **R5 带状回代不带选项**：带状回代的代价由**带宽**决定（O(n·(kl+ku)²)），
+ *      与分块大小无关 ⇒ 选项形参永远不会被消费（死配置指针形参）⇒ 公共面上
+ *      删掉该形参（骨架期，公共面越小越好）。
  *------------------------------------------------------------------------------
  *  依赖:   linalg/trisolve、linalg/internal/XmI_Linalg.h
  *  导出:   XmLinalg_TriSolve、XmLinalg_BandLuQuery、XmLinalg_BandLuFactor、
@@ -32,6 +36,7 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  XmLinalg_BandLuSolve 去掉未被消费的配置指针形参
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -429,15 +434,15 @@ XmStatus XmLinalg_BandLuFactor(const XmMatrixView* a, int64_t kl, int64_t ku,
     return XM_OK;
 }
 
-XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu, const XmLinalgOpts* opts,
+XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
                                const XmMatrixView* b, XmMatrixView* x, XmErrBound* err,
                                XmLinalgResidual* residual)
 {
     if ((lu == nullptr) || (b == nullptr) || (x == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
     }
-    /* 带状回代不使用分块参数（复杂度由带宽决定，与 blockSize 无关）⇒ 显式忽略 */
-    (void)opts;
+    /* 带状回代不使用分块参数（复杂度由带宽决定，与 blockSize 无关）⇒ 公共面上
+     * 不接收选项形参（骨架期，公共面越小越好） */
     if ((lu->kl < 0) || (lu->ku < 0)) {
         return XM_BAD_PARAM;
     }

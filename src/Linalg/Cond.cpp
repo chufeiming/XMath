@@ -16,6 +16,10 @@
  *
  *      **R3 2-范数真值显式不支持**：调用方若要 2-范数条件数**真值**，返回
  *      `XM_UNSUPPORTED`——**不**用 1-范数代理冒充（07 篇 §4.8、§5）。
+ *
+ *      **R4 恒失败的入口不带选项**：`XmLinalg_Condition2Norm` 恒失败、不做任何计算
+ *      ⇒ 传进来的选项永远不会被消费（死配置指针形参）⇒ 公共面上删掉该形参
+ *      （骨架期，公共面越小越好）。
  *------------------------------------------------------------------------------
  *  依赖:   linalg/condition、linalg/lu、linalg/internal/XmI_Linalg.h
  *  导出:   XmLinalg_ConditionQuery、XmLinalg_ConditionEstimate、
@@ -24,6 +28,7 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  XmLinalg_Condition2Norm 去掉未被消费的配置指针形参
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -141,11 +146,10 @@ XmStatus XmLinalg_ConditionEstimate(const XmMatrixView* a, const XmLinalgOpts* o
     return XM_OK;
 }
 
-XmStatus XmLinalg_Condition2Norm(const XmMatrixView* a, const XmLinalgOpts* opts, void* work,
+XmStatus XmLinalg_Condition2Norm(const XmMatrixView* a, void* work,
                                   double* value, XmErrBound* err)
 {
     (void)a;
-    (void)opts;
     (void)work;
     (void)value;
     (void)err;
