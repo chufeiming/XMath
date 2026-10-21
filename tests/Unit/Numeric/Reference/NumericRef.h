@@ -69,17 +69,22 @@
  *  依赖:   MPFR（算术基元 + exp/sin/cos/zeta）；**零 XMath 依赖**（不引用本库
  *          的任何实现 ⇒ 参照与被测不可能互相污染）
  *  导出:   xmref::GaussLegendreRef / ExpIntegralRef / SqrtIntegralRef /
- *          SinIntegralRef / TailIntegralRef / NewtonInterpRef / CubicRootRef /
+ *          SinIntegralRef / TailIntegralRef / NewtonInterpRef /
+ *          NewtonInterpDerivRef / CubicRootRef /
  *          SinDerivRef / SinSecondDerivRef / Zeta2Ref / Log2Ref / ExpDecayRef /
  *          ChebyshevGaussRef / ChebyshevLobattoRef / UlpDistance /
  *          GaussRuleTrueAbsErr / ChebGaussTrueAbsErr / ChebLobattoTrueAbsErr /
- *          NewtonInterpTrueAbsErr / CubicRootTrueAbsErr / SinDerivTrueAbsErr /
+ *          NewtonInterpTrueAbsErr / NewtonInterpDerivTrueAbsErr /
+ *          CubicRootTrueAbsErr / SinDerivTrueAbsErr /
  *          Zeta2TrueAbsErr / Log2TrueAbsErr / ExpDecayTrueAbsErr
  *  不变量: ① 全部参照值都来自 MPFR 的 256 位计算（不引用被测实现）；
  *          ② 全部 TrueAbsErr* 的返回值是真实绝对误差的**上界**（向上舍入，不低估）
  *  线程:   immutable（每次调用独立取用的 MPFR 变量；无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev3  加**插值导数**的 MPFR 参照（差商表的解析求导）：D-29 裁定
+ *                   要求导数入口的逼近误差**有承载处**⇒ 先补异路参照，才能对账
+ *                   「导数逼近误差是否落在『界 + 估计』之内」。
  *      2026-10-21  rev2  修四处参照侧实现错误：① GL 牛顿的初值公式（(j+3)/4 ⇒
  *                   j+0.75、(n+1)/2 ⇒ n+0.5，早先写法让牛顿发散到 1e+69 且节点
  *                   上下颠倒）；② Chebyshev–Gauss 的权 π/(2n) ⇒ π/n；③ 三次方程
@@ -127,6 +132,16 @@ double TailIntegralRef();
 /// @param[in]  x  求值点
 /// @return 插值多项式在 x 处的值（正确舍入到 double）
 double NewtonInterpRef(const double* xs, const double* ys, int n, double x);
+
+/// Newton 差商插值多项式在 x 处的**导数**（MPFR 参照；差商表的解析求导）
+/// @note 与 `NewtonInterpRef` 同一条差商路径，但走的是「系数递推求导」而非
+///       「Clenshaw 求值」⇒ 与被测的 Chebyshev 谱拟合求导**异路**。
+/// @param[in]  xs 节点（升序；长度 n）
+/// @param[in]  ys 数据（长度 n）
+/// @param[in]  n  数据点数（≥ 1）
+/// @param[in]  x  求值点
+/// @return 插值多项式在 x 处的导数（正确舍入到 double）
+double NewtonInterpDerivRef(const double* xs, const double* ys, int n, double x);
 
 /* ── 求根族 ──────────────────────────────────────────────────────────────── */
 
@@ -191,6 +206,9 @@ double ChebLobattoTrueAbsErr(int n, int index, double got);
 
 /// Newton 插值对真值的真实绝对误差（口径同 GaussRuleTrueAbsErr）
 double NewtonInterpTrueAbsErr(const double* xs, const double* ys, int n, double x, double got);
+
+/// Newton 插值**导数**对真值的真实绝对误差（口径同 GaussRuleTrueAbsErr）
+double NewtonInterpDerivTrueAbsErr(const double* xs, const double* ys, int n, double x, double got);
 
 /// 三次方程根对真值的真实绝对误差（口径同 GaussRuleTrueAbsErr）
 double CubicRootTrueAbsErr(double got);

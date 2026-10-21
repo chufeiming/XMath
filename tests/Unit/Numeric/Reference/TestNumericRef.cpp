@@ -355,26 +355,45 @@ void RunIntegralReconciliation(xmt::Case& c, Stats& stats)
 
 /* ── 插值族 ──────────────────────────────────────────────────────────────── */
 
-/// Chebyshev 谱拟合 vs MPFR 的 **Newton 差商**参照
-void RunInterpolationReconciliation(xmt::Case& c, Stats& stats)
+/// 构造 Chebyshev 插值对象（失败时返回 nullptr，失败已计入台账）
+XmInterp* MakeChebInterp(xmt::Case& c, const std::vector<double>& xs,
+                         const std::vector<double>& ys)
 {
-    const int n = 8;
-    std::vector<double> xs(static_cast<size_t>(n), 0.0);
-    std::vector<double> ys(static_cast<size_t>(n), 0.0);
-    for (int i = 0; i < n; ++i) {
-        /* Chebyshev–Lobatto 型节点（升序） */
-        const double t = static_cast<double>(i) / static_cast<double>(n - 1);
-        xs[static_cast<size_t>(i)] = 0.5 * (1.0 - std::cos(3.14159265358979323846 * t));
-        ys[static_cast<size_t>(i)] = Poly3(xs[static_cast<size_t>(i)]);
-    }
     XmInterp spec = {};
     spec.structSize = static_cast<uint32_t>(sizeof(XmInterp));
     spec.kind = static_cast<uint8_t>(XM_INTERP_CHEBYSHEV);
-    spec.n = n;
+    spec.n = static_cast<int64_t>(xs.size());
     spec.x = xs.data();
     spec.y = ys.data();
     XmInterp* interp = nullptr;
     c.Status(XmInterp_Create(&spec, &interp), XM_OK, "Chebyshev 插值对象创建成功");
+    return interp;
+}
+
+/// Chebyshev–Lobatto 型节点（**升序**；本库的 Chebyshev 逼近以 Lobatto 节点为前提）
+std::vector<double> LobattoNodes(int n, double lo, double hi)
+{
+    std::vector<double> xs(static_cast<size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(n - 1);
+        const double c = std::cos(3.14159265358979323846 * t);
+        /* 取 −cos：i = 0 ⇒ lo，i = n−1 ⇒ hi ⇒ **升序**（节点非升序会被
+         * `XmInterp_Create` 以 XM_BAD_PARAM 拒绝） */
+        xs[static_cast<size_t>(i)] = 0.5 * ((hi + lo) - ((hi - lo) * c));
+    }
+    return xs;
+}
+
+/// Chebyshev 谱拟合 vs MPFR 的 **Newton 差商**参照
+void RunInterpolationReconciliation(xmt::Case& c, Stats& stats)
+{
+    const int n = 8;
+    std::vector<double> xs = LobattoNodes(n, 0.0, 1.0);
+    std::vector<double> ys(static_cast<size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+        ys[static_cast<size_t>(i)] = Poly3(xs[static_cast<size_t>(i)]);
+    }
+    XmInterp* interp = MakeChebInterp(c, xs, ys);
     if (interp == nullptr) {
         return;
     }
@@ -400,6 +419,83 @@ void RunInterpolationReconciliation(xmt::Case& c, Stats& stats)
                 "插值的真实误差落在 E1 上界 + 逼近误差估计之内");
     }
     XmInterp_Destroy(interp);
+}
+
+/// 插值**导数**对账：Chebyshev 谱拟合求导 vs MPFR 的 **Newton 差商导数**参照
+/// @note D-29 裁定的核心：**导数入口的逼近误差必须有承载处**
+///   ① 截断存在时估计**不得为 0**（0 会被读成「这里没有误差」）；
+///   ② 真实逼近误差必须落在「可证上界 `err.abs` + 估计 `errEstimateAbs`」之内。
+void RunInterpolationDerivativeReconciliation(xmt::Case& c, Stats& stats)
+{
+    /* ① 多项式数据（3 次）：两种插值器都精确 ⇒ 导数也精确 */
+    {
+        const int n = 8;
+        std::vector<double> xs = LobattoNodes(n, 0.0, 1.0);
+        std::vector<double> ys(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) {
+            ys[static_cast<size_t>(i)] = Poly3(xs[static_cast<size_t>(i)]);
+        }
+        XmInterp* interp = MakeChebInterp(c, xs, ys);
+        if (interp == nullptr) {
+            return;
+        }
+        const double probes[5] = {0.0, 0.137, 0.5, 0.813, 1.0};
+        for (int i = 0; i < 5; ++i) {
+            const double x = probes[i];
+            XmInterpResult res = {};
+            res.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+            c.Status(XmInterp_Deriv(interp, x, 1, &res), XM_OK, "Chebyshev 插值求导成功");
+            const double ref = xmref::NewtonInterpDerivRef(xs.data(), ys.data(), n, x);
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "插值导数对账（多项式数据 x=%.6g)", x);
+            Track(stats, res.value, ref, msg);
+            c.Near(msg, res.value, ref, 1.0e-12,
+                   "参照 = MPFR 256 位的 **Newton 差商导数**（差商表的解析求导，异路）；"
+                   "被测 = Chebyshev 谱拟合求导；3 次多项式在 8 节点下两者都精确 ⇒ 残差只剩 f64 舍入");
+            c.Check(res.errEstimateAbs >= 0.0, "导数入口必须给出逼近误差的估计（非负）");
+            const double trueErr =
+                xmref::NewtonInterpDerivTrueAbsErr(xs.data(), ys.data(), n, x, res.value);
+            c.Check(trueErr <= (res.err.abs + res.errEstimateAbs),
+                    "导数的真实误差落在 E1 上界 + 逼近误差估计之内");
+        }
+        XmInterp_Destroy(interp);
+    }
+
+    /* ② 正弦数据：逼近误差由**谱尾**主导 ⇒ 估计必须承载它且不得为 0 */
+    {
+        const int n = 8;
+        std::vector<double> xs = LobattoNodes(n, -0.8, 0.8);
+        std::vector<double> ys(static_cast<size_t>(n), 0.0);
+        for (int i = 0; i < n; ++i) {
+            ys[static_cast<size_t>(i)] = std::sin(xs[static_cast<size_t>(i)]);
+        }
+        XmInterp* interp = MakeChebInterp(c, xs, ys);
+        if (interp == nullptr) {
+            return;
+        }
+        const double probes[3] = {-0.5, 0.0, 0.5};
+        for (int i = 0; i < 3; ++i) {
+            const double x = probes[i];
+            XmInterpResult res = {};
+            res.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+            c.Status(XmInterp_Deriv(interp, x, 1, &res), XM_OK,
+                     "Chebyshev 插值求导（正弦数据）成功");
+            const double ref = xmref::NewtonInterpDerivRef(xs.data(), ys.data(), n, x);
+            char msg[128];
+            std::snprintf(msg, sizeof(msg), "插值导数对账（正弦数据 x=%.6g)", x);
+            Track(stats, res.value, ref, msg);
+            c.Near(msg, res.value, ref, 1.0e-12,
+                   "参照 = MPFR 256 位的 **Newton 差商导数**（异路）；被测 = Chebyshev 谱拟合求导；"
+                   "两者是同一组 8 节点上的**不同**插值器 ⇒ 导数之差 = 差一个「在节点上为零的"
+                   "多项式」的导数（实测 ~1e-15 量级）⇒ 容差 1e-12");
+            c.Check(res.errEstimateAbs > 0.0,
+                    "导数入口的逼近误差估计**不得为 0**（D-29：0 会被读成「这里没有误差」）");
+            const double trueErr = xmref::SinDerivTrueAbsErr(x, res.value);
+            c.Check(trueErr <= (res.err.abs + res.errEstimateAbs),
+                    "导数的逼近误差落在 E1 上界 + 谱尾指示估计之内（D-29 的承载处）");
+        }
+        XmInterp_Destroy(interp);
+    }
 }
 
 /* ── 求根族 ──────────────────────────────────────────────────────────────── */
@@ -791,6 +887,7 @@ int SuiteInterpolation()
     xmt::Case c;
     Stats s;
     RunInterpolationReconciliation(c, s);
+    RunInterpolationDerivativeReconciliation(c, s);
     PrintStats("Interpolation", s);
     return c.Report("NumericRefInterpolation");
 }

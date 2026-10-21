@@ -77,6 +77,28 @@ void ReleaseImpl(XmInterpImpl* impl)
     XmMem_Free(impl);
 }
 
+/// 求值点所在的**局部小区间宽度**（曲率代理用；节点严格递增 ⇒ 必有解）
+/// @note 值路径与导数路径共用（避免两份同款二分查找漂移）
+/// @note 节点数 < 2 时没有「小区间」⇒ 返回 0（调用方据此得到 0 估计，
+///       而不会去读越界的 x[1]）
+double LocalCellWidth(const XmInterpImpl* impl, double x)
+{
+    if (impl->n < 2) {
+        return 0.0;
+    }
+    int64_t lo = 0;
+    int64_t hi = impl->n - 1;
+    while ((hi - lo) > 1) {
+        const int64_t mid = lo + ((hi - lo) / 2);
+        if (x < impl->x[mid]) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return impl->x[lo + 1] - impl->x[lo];
+}
+
 /// 求值前的公共校验：对象与结果结构合法、求值点在节点范围内
 XmStatus CheckEval(const XmInterp* interp, double x, XmInterpResult* result,
                     const XmInterpImpl** implOut)
@@ -255,17 +277,7 @@ XmStatus XmInterp_Eval(const XmInterp* interp, double x, XmInterpResult* result)
     }
     /* 逼近误差估计（局部曲率口径）：h²/8·max|二阶导| —— **估计不是上界** */
     if (impl->kind != static_cast<int32_t>(XM_INTERP_CHEBYSHEV)) {
-        int64_t lo = 0;
-        int64_t hi = n - 1;
-        while ((hi - lo) > 1) {
-            const int64_t mid = lo + ((hi - lo) / 2);
-            if (x < impl->x[mid]) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        const double h = impl->x[lo + 1] - impl->x[lo];
+        const double h = LocalCellWidth(impl, x);
         const double curv = std::fabs(d2);
         estimate = (h * h / 8.0) * curv;
     }
@@ -301,14 +313,19 @@ XmStatus XmInterp_Deriv(const XmInterp* interp, double x, int32_t order, XmInter
     double d1 = 0.0;
     double d2 = 0.0;
     double magnitude = 0.0;
+    double estimate = 0.0;  /* 逼近误差的**估计**（D-29：不得为 0） */
     if (impl->kind == static_cast<int32_t>(XM_INTERP_PCHIP)) {
         PchipEval(impl->x, impl->y, impl->coeffs, n, x, &value, &d1, &d2);
         magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
                    (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
+        /* 曲率代理的一阶导口径：h·|f''|/2（**保守**代理，对二阶导亦成立） */
+        estimate = (LocalCellWidth(impl, x) * std::fabs(d2)) / 2.0;
     } else if (impl->kind == static_cast<int32_t>(XM_INTERP_CUBIC)) {
         CubicSplineEval(impl->x, impl->y, impl->coeffs, n, x, &value, &d1, &d2);
         magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
                    (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
+        /* 同上：曲率代理的一阶导口径 */
+        estimate = (LocalCellWidth(impl, x) * std::fabs(d2)) / 2.0;
     } else {
         const double t = ((x - impl->x0) * impl->invSpan) - 1.0;
         ChebyshevFitEval(impl->coeffs, n, t, &value, &d1, &d2);
@@ -320,6 +337,17 @@ XmStatus XmInterp_Deriv(const XmInterp* interp, double x, int32_t order, XmInter
             csum += std::fabs(impl->coeffs[i]);
         }
         magnitude = csum;
+        /* 谱尾指示的**求导版**（D-29）：|c_{n−1}|·(n−1)·链式因子^order
+         * ⚠ 这是**估计不是上界**（数据不光滑时可能低估）⇒ 归 `errEstimateAbs`，
+         *   **不得**进 `err.abs`（03 篇 §3.4：上界与估计必须分字段）。
+         * ⚠ 早先这里硬编码 0 ⇒ 导数的逼近误差**界与估计都无处承载**
+         *   （实测 8 个 Lobatto 节点上 sin 的导数逼近误差 3.11e-8）⇒ 调用方读到
+         *   0 会误判「这里没有误差」⇒ 与 A-036 的 `Xm_UlpSize` 同类缺陷。 */
+        double chainPow = 1.0;
+        for (int32_t k = 0; k < order; ++k) {
+            chainPow *= impl->invSpan;
+        }
+        estimate = std::fabs(impl->coeffs[n - 1]) * static_cast<double>(n - 1) * chainPow;
     }
     if (order == 1) {
         value = d1;
@@ -335,7 +363,8 @@ XmStatus XmInterp_Deriv(const XmInterp* interp, double x, int32_t order, XmInter
     /* 导数的 E1 随阶数放大（每次求导把舍入放大约一个阶） */
     out.err.abs = GammaK(8 + (4 * order)) * magnitude;
     out.err.rel = 0.0;
-    out.errEstimateAbs = 0.0;
+    /* 逼近误差的**估计**（D-29：不得为 0；**不是上界**） */
+    out.errEstimateAbs = estimate;
     out.cert = XM_CERT_UNVERIFIED;
     for (int32_t i = 0; i < 4; ++i) {
         out.reserved[i] = 0;

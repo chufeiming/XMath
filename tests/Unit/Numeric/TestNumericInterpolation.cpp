@@ -177,6 +177,11 @@ void RunChebyshevFit(xmt::Case& c)
     c.Near("Chebyshev 拟合 cos(0.5)", d.value, std::cos(0.5), 1.0e-10,
            "导数取自逼近多项式的解析导数；误差随次数放大 ~n² 倍");
     c.Check(d.cert == XM_CERT_UNVERIFIED, "插值族的 cert 恒为 UNVERIFIED");
+    /* D-29：导数入口的逼近误差**必须有承载处** ⇒ 估计不得为 0
+     * （0 会被读成「这里没有误差」——与 A-036 的 Xm_UlpSize 同类缺陷） */
+    c.Check(d.errEstimateAbs > 0.0,
+            "Chebyshev 导数入口的逼近误差估计不得为 0（D-29：填求导后的谱尾指示）");
+    c.Check(d.err.abs > 0.0, "导数入口的 E1 上界为正（可证的舍入部分）");
     XmInterp_Destroy(interp);
 }
 

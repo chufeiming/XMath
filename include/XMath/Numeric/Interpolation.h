@@ -75,7 +75,7 @@ typedef struct XmInterpResult {
     uint32_t   structSize;     ///< 调用方必须填 sizeof(XmInterpResult)
     double     value;          ///< 求值 / 导数值；失败时不写
     XmErrBound err;            ///< 误差**上界**：只含 E1 舍入部分；失败时不写
-    double     errEstimateAbs; ///< 逼近误差**估计**（**非上界**）；失败时不写
+    double     errEstimateAbs; ///< 逼近误差**估计**（**非上界**，D-29：不得为 0）；失败时不写
     XmCert     cert;           ///< 恒为 XM_CERT_UNVERIFIED（逼近误差不可认证）
     uint8_t    reserved[4];    ///< 保留；调用方必须置 0
 } XmInterpResult;
@@ -130,6 +130,14 @@ XmStatus XmInterp_Eval(const XmInterp* interp, double x, XmInterpResult* result)
  * @retval XM_NUMERIC   求值过程中出现 NaN / ±Inf。
  * @note **导数的误差语义与函数值不同**（10 篇 §2.2）：高阶导的 E1 放大更显著
  *       （每次求导把相对误差放大约一个阶），故 `err` 的口径按阶数分别给出。
+ * @note **逼近误差的「估计」走 `errEstimateAbs`（D-29：不得为 0）**：导数逼近
+ *       原函数的误差**既不进 `err.abs`**（它不是可证的舍入上界），**也不允许被
+ *       报成 0**（0 会被读成「这里没有误差」——与 A-036 的 `Xm_UlpSize` 同类缺陷）。
+ *       取值口径：Chebyshev 形态给**求导后的谱尾指示** `|c_{n−1}|·(n−1)·链式因子^order`；
+ *       PCHIP / 三次样条给**曲率代理** `h·|f''|/2`（`h` = 局部小区间宽度）。
+ * @note ⚠ `errEstimateAbs` 是**估计不是上界**（数据不光滑时可能低估）⇒ 调用方
+ *       **不得**拿它当误差界用；可证的上界只有 `err.abs`（03 篇 §3.4：上界与估计
+ *       必须分字段）。
  * @note PCHIP 是 **C¹ 而非 C²** ⇒ 二阶导在节点处可能不连续（本接口给的是
  *       **区间内**的导数，节点处取右极限）。
  * @see XmInterp_Eval

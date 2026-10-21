@@ -299,6 +299,46 @@ int64_t OrderedKey(double v)
     return (bits < 0) ? (static_cast<int64_t>(INT64_MIN) - bits) : bits;
 }
 
+/// Newton 差商插值多项式在 x 处的**导数**（写入 out）
+/// @note p(t) = Σ_k c_k·P_k(t)，P_k(t) = Π_{j<k}(t − x_j) ⇒
+///       p'(t) = Σ_{k≥1} c_k·P_k'(t)，递推 P_k' = P_{k−1} + (t − x_{k−1})·P_{k−1}'
+/// @note 这是**差商路径**的导数（与被测的「Chebyshev 谱拟合求导」异路）：
+///       参照用差商表的解析求导，被测用 Chebyshev 基下的系数映射 + Clenshaw。
+void NewtonInterpDerivInto(const double* xs, const double* ys, int n, double x, mpfr_ptr out)
+{
+    mpfr_t c[kMaxRefNodes];
+    for (int i = 0; i < n; ++i) {
+        mpfr_init2(c[i], kPrec);
+        SetDouble(c[i], ys[i]);
+    }
+    NewtonCoefficients(n, xs, c);
+    mpfr_t xv;
+    mpfr_t p;
+    mpfr_t dp;
+    mpfr_t acc;
+    mpfr_t t;
+    mpfr_t q;
+    mpfr_inits2(kPrec, xv, p, dp, acc, t, q, nullptr);
+    SetDouble(xv, x);
+    mpfr_set_ui(p, 1, MPFR_RNDN);   /* P_0 = 1 */
+    mpfr_set_ui(dp, 0, MPFR_RNDN);  /* P'_0 = 0 */
+    mpfr_set_ui(acc, 0, MPFR_RNDN);
+    for (int k = 1; k < n; ++k) {
+        mpfr_sub_d(q, xv, xs[k - 1], MPFR_RNDN);  /* t − x_{k−1} */
+        mpfr_mul(t, q, p, MPFR_RNDN);            /* P_k */
+        mpfr_mul(dp, q, dp, MPFR_RNDN);          /* (t − x_{k−1})·P'_{k−1} */
+        mpfr_add(dp, dp, p, MPFR_RNDN);         /* P'_k */
+        mpfr_set(p, t, MPFR_RNDN);
+        mpfr_mul(t, c[k], dp, MPFR_RNDN);        /* c_k·P'_k */
+        mpfr_add(acc, acc, t, MPFR_RNDN);
+    }
+    mpfr_set(out, acc, MPFR_RNDN);
+    mpfr_clears(xv, p, dp, acc, t, q, nullptr);
+    for (int i = 0; i < n; ++i) {
+        mpfr_clear(c[i]);
+    }
+}
+
 } /* namespace */
 
 void GaussLegendreRef(int n, double* x, double* w)
@@ -377,6 +417,32 @@ double TailIntegralRef()
     mpfr_set_ui(one, 1, MPFR_RNDN);
     const double out = ToDouble(one);
     mpfr_clears(one, nullptr);
+    return out;
+}
+
+double NewtonInterpDerivRef(const double* xs, const double* ys, int n, double x)
+{
+    if ((xs == nullptr) || (ys == nullptr) || (n < 1) || (n > kMaxRefNodes)) {
+        return 0.0;
+    }
+    mpfr_t d;
+    mpfr_init2(d, kPrec);
+    NewtonInterpDerivInto(xs, ys, n, x, d);
+    const double out = ToDouble(d);
+    mpfr_clear(d);
+    return out;
+}
+
+double NewtonInterpDerivTrueAbsErr(const double* xs, const double* ys, int n, double x, double got)
+{
+    if ((xs == nullptr) || (ys == nullptr) || (n < 1) || (n > kMaxRefNodes)) {
+        return 0.0;
+    }
+    mpfr_t d;
+    mpfr_init2(d, kPrec);
+    NewtonInterpDerivInto(xs, ys, n, x, d);
+    const double out = AbsDiffRoundedUp(d, got);
+    mpfr_clear(d);
     return out;
 }
 
