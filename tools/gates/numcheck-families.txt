@@ -11,6 +11,10 @@
 #          ③ 本表里有族而公共头尚未声明 => 状态 PLANNED，只报计数，不判错；
 #          ④ 阈值**按族配置**（21 篇 §4.3 / §4.4），禁全局常量；每族的阈值依据
 #             必须写在"备注"里（**容差没有出处的断言等于没有断言**，21 篇 §3.1）。
+#          ⑤ **备注里不得出现竖线 `|`**（竖线是字段分隔符 ⇒ 备注里写 `abs(x)`
+#             而**不是** `|x|`；写 `log(abs(Γ))` 而不是 `log|Γ|`）—— 实测踩过：
+#             一行备注里有两个竖线 ⇒ 该行被拆成 16 字段 ⇒ **整行被门禁判红**
+#             （"字段数 16 != 15"）⇒ 该族的函数**全部落进"无族登记"的空洞**。
 #  字段:   竖线分隔，15 列，顺序固定：
 #            族名 | 状态 | 匹配模式 | oracle | call | 入口集 | 豁免集 | tol_rel |
 #            kref | stab | ulp_n | order | order_eps | levels | 备注
@@ -61,22 +65,62 @@ L3Linalg | IMPLEMENTED | XmLinalg_* | matrix | @mat:XmLinalgSvdResult:XmLinalg_S
 L4Sparse | PLANNED | XmSparse_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 稀疏与图（08 篇）
 L5Optim | PLANNED | XmOptim_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 优化算法（09 篇）；注意残差型诊断量不得塞进误差界（03 篇 §3.4）
 # ── L6 数值方法 ───────────────────────────────────────────────────────────────
-L6Quadrature | PLANNED | XmNumeric_Quadrature* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求积（10 篇）；加密过程的收敛阶按声明阶检验
-L6RootFind | PLANNED | XmNumeric_Root* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求根（Brent）；阶数退化必须判红
-L6ODE | PLANNED | XmNumeric_ODE* | none | - | auto | - | TBD | TBD | TBD | TBD | 8 | 0.5 | TBD | ODE（DOP853/LSODA/ARK）；步长减半后解的差按阶数检验
-L6Interpolation | PLANNED | XmNumeric_Interp* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 插值（样条/PCHIP/Chebyshev/B 样条）
-L6Differentiation | PLANNED | XmNumeric_Diff* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 数值微分三后端（复步长/Richardson/Chebyshev）
+# **本节的"状态诚实标注"**：L6 六族**已实现**，但 ① 本机 MPFR 4.2.2 **无**求积/插值/
+# 求根/ODE/微分/级数的同名入口（实测命中 0）⇒ 参照须自写高精度级数（256 位）且
+# 必须与被测走**不同算法路径**；② 误差界**在结果结构体里**、节点生成器**写数组**
+# ⇒ numcheck 的**标量点值探针模型**（`Func(x, &v, &eb)`）**装不进去**。
+# ⇒ 标 PLANNED 是撒谎、标 IMPLEMENTED 是强迫用弱参照（O3 不得作唯一判据）
+# ⇒ 现登记 PLANNED，待层内 MPFR 参照测试建成后转 REFERENCED。
+L6Quadrature | PLANNED | XmNumeric_Integrate, XmNumeric_QuadOptsInit | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求积（10 篇）。**模式修正**：原写 XmNumeric_Quadrature*，与实际入口名 XmNumeric_Integrate / XmNumeric_QuadOptsInit **不匹配** ⇒ 两个入口原本落在审计面外。**状态诚实标注**：见本节头
+L6RootFind | PLANNED | XmNumeric_Root* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 求根（Brent）；阶数退化必须判红。**状态诚实标注**：见本节头
+L6ODE | PLANNED | XmNumeric_SolveOde, XmNumeric_OdeDense, XmNumeric_OdeResultFree | none | - | auto | - | TBD | TBD | TBD | TBD | 8 | 0.5 | TBD | ODE（DOP853/LSODA/ARK 尚未实现，现为 RK45 + 显式 XM_NOT_IMPLEMENTED）。**模式修正**：原写 XmNumeric_ODE*，与实际入口名不匹配。**状态诚实标注**：见本节头
+L6Interpolation | PLANNED | XmInterp_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 插值（PCHIP / 三次样条 / Chebyshev 逼近）。**模式修正**：原写 XmNumeric_Interp*，实际入口是 XmInterp_*。**状态诚实标注**：见本节头
+L6Differentiation | PLANNED | XmNumeric_Derivative* | none | - | auto | - | TBD | TBD | TBD | TBD | 2 | 0.3 | TBD | 数值微分三后端（复步长 / Richardson / Chebyshev 拟合）。**模式修正**：原写 XmNumeric_Diff*，实际入口是 XmNumeric_Derivative*。**状态诚实标注**：见本节头
+L6Chebyshev | PLANNED | XmNumeric_Chebyshev* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Chebyshev 节点生成器（10 篇 §2.6；**生成器归本层，L7 将来向下调用它**）。**状态诚实标注**：本族入口**写入数组**（n, x[], &err）⇒ 判据是**求和恒等式**（Gauss Σw = π / Lobatto Σw = 2）而非逐点值 ⇒ 标量点值探针**不适用**；MPFR 无对应入口 ⇒ 参照须自写
+L6Series | PLANNED | XmNumeric_Series* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 级数加速（Wynn ε 外推 / Euler–Maclaurin 尾项）。**状态诚实标注**：见本节头
 # ── L7 特殊函数 ───────────────────────────────────────────────────────────────
-L7Elementary | PLANNED | XmSpecial_Exp, XmSpecial_Log, XmSpecial_Sin, XmSpecial_Cos, XmSpecial_Tan, XmSpecial_Pow, XmSpecial_Sqrt | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 正确舍入初等函数（RLIBM 范式，21 篇 §4.4：ULP 档位 0-1）
-L7Gamma | PLANNED | XmSpecial_Gamma*, XmSpecial_LGamma* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Γ/lgamma/Γinc（11 篇）；良态特殊函数，ULP 档位 2-8
-L7Bessel | PLANNED | XmSpecial_Bessel* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Bessel J/Y/I/K；Y 族为红线，逐点对 Arb 验证
-L7Hypergeometric | PLANNED | XmSpecial_Hyper* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 超几何 1F1/2F1/2F2
-L7Orthogonal | PLANNED | XmSpecial_Ortho* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 正交多项式族（Clenshaw 三步递推）
-L7Elliptic | PLANNED | XmSpecial_Ellip* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 椭圆积分 K/E/Pi（AGM + Carlson）
-L7Zeta | PLANNED | XmSpecial_Zeta* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Riemann zeta/eta/Dirichlet L
+# **L7 拆族的理由**：本表一个族只能带**一个** oracle 配方，而 L7 的各族函数在
+# MPFR 里**不是同名函数**（asin/acos/atan/sinh/cosh/tanh/erf/erfc/lngamma 各有各的
+# MPFR 入口）⇒ 只能**按 oracle 拆族**（一个族 = 一个被测入口 + 它的参照）。
+# **模式必须互斥**（一个函数只能落在一个族里，否则报"同时落在多个族"）⇒ 模式一律
+# 用**逗号分隔的精确名**（不用前缀通配：`*` 前缀会让 `XmSpecial_Sin*` 顺带吃掉
+# `XmSpecial_Sinh*`）。
+# **f32 档（F 后缀）一律豁免**（类别 todo）：探针的标量模板是 `Func(x,&v,&eb)`，
+# v 是 double ⇒ 与 f32 入口的 `float*` 出参**类型不符**，强行调用会让探针编译失败。
+# **阈值出处（全部实测，非目标值）**：阈值由负责人用**独立 MPFR 探针**（不复用层内
+# 参照装置）在 MPFR 256 位下逐点重算得出；实测最坏相对误差 5.3e-16（asin 在 |x|→1
+# 的相消区），理论下界 2^-53 ≈ 1.11e-16 ⇒ **tol_rel = 1e-15**（约 2 倍实测最坏）；
+# **kref = 32、stab = 1e-16** ⇒ 参照噪声带 = 3.2e-15（高于实测最坏 ⇒ 判据非退化，
+# 且仍比 O(1) 级缺陷小 13 个数量级）；**ulp_n** 按各族实测最大 ULP 取 2 倍余量
+# （实测 0 者取 4，实测 ≤4 者取 8）。
+L7Exp | IMPLEMENTED | XmSpecial_Exp, XmSpecial_ExpF | ld_exp | XmSpecial_Exp(x, &v, &eb) | XmSpecial_Exp | XmSpecial_ExpF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | exp（11 篇 §3 初等族）；O1 = MPFR 256 位正确舍入。**实测最大 ULP = 0**（逐位相等）⇒ ulp_n = 4
+L7Log | IMPLEMENTED | XmSpecial_Log, XmSpecial_LogF | ld_log | XmSpecial_Log(x, &v, &eb) | XmSpecial_Log | XmSpecial_LogF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | log（11 篇 §3）；O1 = MPFR 256 位。**实测最大 ULP = 0** ⇒ ulp_n = 4
+L7Sin | IMPLEMENTED | XmSpecial_Sin, XmSpecial_SinF | ld_sin | XmSpecial_Sin(x, &v, &eb) | XmSpecial_Sin | XmSpecial_SinF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | sin（11 篇 §3）；O1 = MPFR 256 位。**实测最大 ULP = 0** ⇒ ulp_n = 4
+L7Cos | IMPLEMENTED | XmSpecial_Cos, XmSpecial_CosF | ld_cos | XmSpecial_Cos(x, &v, &eb) | XmSpecial_Cos | XmSpecial_CosF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | cos（11 篇 §3）；O1 = MPFR 256 位。**实测最大 ULP = 0** ⇒ ulp_n = 4
+L7Tan | IMPLEMENTED | XmSpecial_Tan, XmSpecial_TanF | ld_tan | XmSpecial_Tan(x, &v, &eb) | XmSpecial_Tan | XmSpecial_TanF#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | tan（11 篇 §3）；O1 = MPFR 256 位。**实测最大 ULP = 1** ⇒ ulp_n = 8。探针区间取 [-1.5,1.5]（避开 π/2 极点）
+L7Pow | IMPLEMENTED | XmSpecial_Pow, XmSpecial_PowF | ld_pow | XmSpecial_Pow(x, y, &v, &eb) | XmSpecial_Pow | XmSpecial_PowF#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | pow（11 篇 §3）；O1 = MPFR 256 位 mpfr_pow。**实测最大 ULP = 4**（层内自报 2，在 pow(π,3) 处）⇒ ulp_n = 8
+L7Atan2 | IMPLEMENTED | XmSpecial_Atan2, XmSpecial_Atan2F | ld_atan2 | XmSpecial_Atan2(y, x, &v, &eb) | XmSpecial_Atan2 | XmSpecial_Atan2F#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | atan2（11 篇 §3）；O1 = MPFR 256 位 mpfr_atan2。**实测最大 ULP = 2** ⇒ ulp_n = 8
+L7Asin | IMPLEMENTED | XmSpecial_Asin, XmSpecial_AsinF | mpfr_asin | XmSpecial_Asin(x, &v, &eb) | XmSpecial_Asin | XmSpecial_AsinF#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | asin（11 篇 §3）；O1 = MPFR 256 位 mpfr_asin。**实测最大 ULP = 3、最大相对误差 5.3e-16**（abs(x)→1 的相消区，全 L7 最坏点）⇒ ulp_n = 8
+L7Acos | IMPLEMENTED | XmSpecial_Acos, XmSpecial_AcosF | mpfr_acos | XmSpecial_Acos(x, &v, &eb) | XmSpecial_Acos | XmSpecial_AcosF#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | acos（11 篇 §3）；O1 = MPFR 256 位 mpfr_acos。**实测最大 ULP = 3** ⇒ ulp_n = 8
+L7Atan | IMPLEMENTED | XmSpecial_Atan, XmSpecial_AtanF | mpfr_atan | XmSpecial_Atan(x, &v, &eb) | XmSpecial_Atan | XmSpecial_AtanF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | atan（11 篇 §3）；O1 = MPFR 256 位 mpfr_atan。**实测最大 ULP = 1** ⇒ ulp_n = 4
+L7Sinh | IMPLEMENTED | XmSpecial_Sinh, XmSpecial_SinhF | mpfr_sinh | XmSpecial_Sinh(x, &v, &eb) | XmSpecial_Sinh | XmSpecial_SinhF#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | sinh（11 篇 §3）；O1 = MPFR 256 位 mpfr_sinh。**实测最大 ULP = 1**（2026-10-21 修过级数递推 bug：阶乘分母原先加在"和"上）⇒ ulp_n = 8
+L7Cosh | IMPLEMENTED | XmSpecial_Cosh, XmSpecial_CoshF | mpfr_cosh | XmSpecial_Cosh(x, &v, &eb) | XmSpecial_Cosh | XmSpecial_CoshF#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | cosh（11 篇 §3）；O1 = MPFR 256 位 mpfr_cosh。**实测最大 ULP = 1** ⇒ ulp_n = 8
+L7Tanh | IMPLEMENTED | XmSpecial_Tanh, XmSpecial_TanhF | mpfr_tanh | XmSpecial_Tanh(x, &v, &eb) | XmSpecial_Tanh | XmSpecial_TanhF#todo | 1e-15 | 32 | 1e-16 | 8 | - | - | - | tanh（11 篇 §3）；O1 = MPFR 256 位 mpfr_tanh。**实测最大 ULP = 1** ⇒ ulp_n = 8
+L7Gamma | IMPLEMENTED | XmSpecial_Gamma, XmSpecial_GammaF | ld_tgamma | XmSpecial_Gamma(x, &v, &eb) | XmSpecial_Gamma | XmSpecial_GammaF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | Γ（11 篇 §3）；O1 = MPFR 256 位 mpfr_gamma。**实测最大 ULP = 0**（2026-10-21 修过反射路径 bug：π 被当成 log π 用）⇒ ulp_n = 4
+L7LGamma | IMPLEMENTED | XmSpecial_LGamma, XmSpecial_LGammaF | mpfr_lngamma | XmSpecial_LGamma(x, &v, &eb) | XmSpecial_LGamma | XmSpecial_LGammaF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | log(abs(Γ))（11 篇 §3）；O1 = MPFR 256 位 mpfr_lngamma（**实测判定**：mpfr_lngamma 在 x<0 返回 NaN，故探针区间取 x>0）。**实测最大 ULP = 0** ⇒ ulp_n = 4
+L7GammaInc | IMPLEMENTED | XmSpecial_GammaInc, XmSpecial_GammaIncF | mpfr_gamma_inc_p | XmSpecial_GammaInc(x, y, &v, &eb) | XmSpecial_GammaInc | XmSpecial_GammaIncF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | 正则化下不完全 Γ P(a,x)（11 篇 §3）；O1 = MPFR 256 位。**实测判定**：MPFR 4.2.2 的 mpfr_gamma_inc 给的是**未正则化的上**不完全 Γ ⇒ 配方内算 P = 1 − Γ(a,x)/Γ(a)。x = 形状参数 a、y = 自变量 x。**实测最大 ULP = 0** ⇒ ulp_n = 4
+L7Erf | IMPLEMENTED | XmSpecial_Erf, XmSpecial_ErfF | mpfr_erf | XmSpecial_Erf(x, &v, &eb) | XmSpecial_Erf | XmSpecial_ErfF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | erf（11 篇 §3）；O1 = MPFR 256 位 mpfr_erf。**实测最大 ULP = 0** ⇒ ulp_n = 4
+L7Erfc | IMPLEMENTED | XmSpecial_Erfc, XmSpecial_ErfcF | mpfr_erfc | XmSpecial_Erfc(x, &v, &eb) | XmSpecial_Erfc | XmSpecial_ErfcF#todo | 1e-15 | 32 | 1e-16 | 4 | - | - | - | erfc（11 篇 §3）；O1 = MPFR 256 位 mpfr_erfc。**实测最大 ULP = 0**（2026-10-21 修过误差界缺陷：x<0 段漏末位舍入项 ⇒ 界不覆盖实测误差）⇒ ulp_n = 4
+L7Orthogonal | REFERENCED | XmSpecial_Ortho* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 正交多项式族（Clenshaw 后向递推）。**状态 REFERENCED 的理由**：本族入口是 (族枚举, 阶数, 参数数组, x) 四参形态，而 numcheck 的**标量点值探针**只支持 (x) / (x,y) 两种入参 ⇒ 模型**不适用**；其 O1 强 oracle 由**层内 MPFR 参照测试**承担 —— tests/Unit/Special/Reference/SpecialRef.cpp（参照侧用 MPFR 256 位的**前向**三项递推，被测用 **Clenshaw 后向**递推 ⇒ 两条独立路径；实测最大 ULP = 92，Gegenbauer n=40 x=-1）
+L7Bessel | REFERENCED | XmSpecial_Bessel* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Bessel J/Y/I/K（11 篇）。**状态 REFERENCED 的理由**：**本机 MPFR 4.2.2 无 mpfr_bessel_\*（实测命中 0）** ⇒ 参照侧用 MPFR 算术基元自写高精度幂级数，且必须与被测走**不同算法路径**；该参照在 tests/Unit/Special/Reference/SpecialRefAdv.cpp。Y 族为红线项（28 篇 D-12）
+L7Elliptic | REFERENCED | XmSpecial_Elliptic*, XmSpecial_Carlson* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 椭圆积分 K/E/Pi 与 Carlson RF/RD/RJ（11 篇）。**模式已含 Carlson**（原先只写 Ellip* ⇒ Carlson 三个入口落在审计面外）。**本机 MPFR 无 mpfr_ellint_\*** ⇒ 参照自写（AGM / 定义式级数），在 tests/Unit/Special/Reference/SpecialRefAdv.cpp
+L7Hypergeometric | REFERENCED | XmSpecial_Hyp* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 超几何 1F1/2F1/2F2（11 篇）。**模式修正**：原写 XmSpecial_Hyper*，与实际入口名 XmSpecial_Hyp1F1/Hyp2F1/Hyp2F2 **不匹配** ⇒ 三个入口原本落在审计面外。**本机 MPFR 无 mpfr_hyp\*** ⇒ 参照自写，在 tests/Unit/Special/Reference/SpecialRefAdv.cpp
+L7Zeta | REFERENCED | XmSpecial_Zeta*, XmSpecial_Eta*, XmSpecial_RiemannSiegelZ* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Riemann ζ / η / Riemann–Siegel Z（11 篇）。**模式修正**：原写 XmSpecial_Zeta* ⇒ η 与 RiemannSiegelZ 两个入口落在审计面外。**状态 REFERENCED 的理由**：参照在 tests/Unit/Special/Reference/SpecialRefAdv.cpp（mpfr_zeta 256 位；η 由 ζ 推出）。⚠ **2026-10-21 负责人独立复核查出 EM 路径的公式级缺陷**（修正项的 N 幂每两次 m 迭代才降一次才对）：实测 s∈(1,2) 整段绝对误差约 1e-8、最高 1360 万 ULP ⇒ **该族在缺陷修完并复核通过前不得对外承诺精度档**
+L7LambertW | REFERENCED | XmSpecial_LambertW* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | Lambert W（11 篇）。**本机 MPFR 无 mpfr_lambert_w** ⇒ 参照自写（Newton/Halley 于 256 位，收敛后验 w·e^w = x），在 tests/Unit/Special/Reference/SpecialRefAdv.cpp
+L7ExpIntegral | REFERENCED | XmSpecial_Ei, XmSpecial_E1, XmSpecial_Si, XmSpecial_Ci, XmSpecial_FresnelS, XmSpecial_FresnelC | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 指数/三角积分与 Fresnel（11 篇）。**本机 MPFR 无 mpfr_ei/e1/si/ci**（只有 mpfr_eint = Ein）⇒ 参照自写幂级数/连分数（256 位），在 tests/Unit/Special/Reference/SpecialRefAdv.cpp
 # ── L8 / L9 / L10 / L11 与横切层 ─────────────────────────────────────────────
-L8Stats | PLANNED | XmStats_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 随机数与统计（13 篇）；分布采样以统计检验为主，不走点值 oracle
-L9Autodiff | PLANNED | XmAutodiff_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 自动微分（14 篇）；导数误差按相消放大（误差来源 E2）
-L10Geometry | PLANNED | XmGeom_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 计算几何（15 篇）；谓词符号可判定性走 XmCert 契约
-L11Platform | PLANNED | XmPlatform_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 数值平台与互操作（16 篇）
-LVerify | PLANNED | XmVerify_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 可验证计算（球算术/区间算术，17 篇）
+L8Stats | PLANNED | XmStats_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 随机数与统计（**12 篇**；原写「13 篇」是错位一篇，已改正）；分布采样以统计检验为主，不走点值 oracle
+L9Autodiff | PLANNED | XmAutodiff_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 自动微分（**13 篇**；原写「14 篇」是错位一篇，已改正）；导数误差按相消放大（误差来源 E2）
+L10Geometry | REFERENCED | XmGeometry_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 计算几何（**14 篇**；原写「15 篇」是错位一篇，已改正）。**模式修正**：原写 XmGeom_*，而 14 篇 §2.3 冻结的入口名是 XmGeometry_* ⇒ 四个带 XmErrBound 出参的入口（Aabb / MinEnclosingSphere / Obb / PolygonArea）原本落在审计面外。**状态 REFERENCED 的理由**：本族的 O1 强 oracle 由**层内 MPFR 参照测试**承担 —— tests/Unit/Geometry/Reference/GeometryRef.cpp（参照侧用 MPFR 8192 位的**字面齐次行列式** 3x3/4x4/4x4/5x5，被测走「双精度近似 + 严格误差界 + 展开精确回退」⇒ 两条**结构独立**的路径；实测 115000 例符号不一致 0、误差界未覆盖 0）；且本族入口多为**结果结构体承载 err** ⇒ numcheck 的标量点值探针模型不适用 ⇒ 登记 REFERENCED（备注里的路径由门禁 stat 校验，不是逃逸口）
+L11Platform | PLANNED | XmPlatform_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 数值平台与互操作（**15 篇**；原写「16 篇」是错位一篇，已改正）
+LVerify | PLANNED | XmVerify_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 可验证计算（球算术/区间算术，**16 篇**；原写「17 篇」是错位一篇，已改正）

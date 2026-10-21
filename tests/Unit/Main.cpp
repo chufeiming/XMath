@@ -42,6 +42,21 @@ int XmTest_LinalgRank_Run(void);
 int XmTest_LinalgRandomized_Run(void);
 int XmTest_LinalgContract_Run(void);
 int XmTest_LinalgStructure_Run(void);
+int XmTest_SpecialElementary_Run(void);
+int XmTest_SpecialGamma_Run(void);
+int XmTest_SpecialOrthogonal_Run(void);
+int XmTest_SpecialErrorFunction_Run(void);
+int XmTest_NumericChebyshev_Run(void);
+int XmTest_NumericQuadrature_Run(void);
+int XmTest_NumericInterpolation_Run(void);
+int XmTest_NumericRoot_Run(void);
+int XmTest_NumericOde_Run(void);
+int XmTest_NumericDifferentiate_Run(void);
+int XmTest_NumericSeries_Run(void);
+int XmTest_NumericContract_Run(void);
+int XmTest_GeometryPredicate_Run(void);
+int XmTest_GeometryShape_Run(void);
+int XmTest_GeometryConstruction_Run(void);
 
 int main(int argc, char** argv)
 {
@@ -61,6 +76,21 @@ int main(int argc, char** argv)
         {"LinalgRandomized", XmTest_LinalgRandomized_Run},
         {"LinalgContract", XmTest_LinalgContract_Run},
         {"LinalgStructure", XmTest_LinalgStructure_Run},
+        {"SpecialElementary", XmTest_SpecialElementary_Run},
+        {"SpecialGamma", XmTest_SpecialGamma_Run},
+        {"SpecialOrthogonal", XmTest_SpecialOrthogonal_Run},
+        {"SpecialErrorFunction", XmTest_SpecialErrorFunction_Run},
+        {"NumericChebyshev", XmTest_NumericChebyshev_Run},
+        {"NumericQuadrature", XmTest_NumericQuadrature_Run},
+        {"NumericInterpolation", XmTest_NumericInterpolation_Run},
+        {"NumericRoot", XmTest_NumericRoot_Run},
+        {"NumericOde", XmTest_NumericOde_Run},
+        {"NumericDifferentiate", XmTest_NumericDifferentiate_Run},
+        {"NumericSeries", XmTest_NumericSeries_Run},
+        {"NumericContract", XmTest_NumericContract_Run},
+        {"GeometryPredicate", XmTest_GeometryPredicate_Run},
+        {"GeometryShape", XmTest_GeometryShape_Run},
+        {"GeometryConstruction", XmTest_GeometryConstruction_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);

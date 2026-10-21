@@ -114,7 +114,24 @@ FAMILY_FIELDS = 15
 STATUS_PLANNED = "PLANNED"
 STATUS_IMPLEMENTED = "IMPLEMENTED"
 STATUS_SKELETON = "SKELETON"
-FAMILY_STATUS = (STATUS_PLANNED, STATUS_IMPLEMENTED, STATUS_SKELETON)
+# REFERENCED：已实现、但**不进本门禁的标量点值动态对账**，因为它的 O1 参照由
+# **层内的 MPFR 参照测试**承担。
+# 为什么需要这个状态（2026-10-21 补）：本门禁的动态探针是**标量点值**模型
+# （`Func(x, &v, &eb)` ⇒ oracle 是一个逐点的值）。而有两类入口**形状上就装不进去**：
+#   ① 误差界**在结果结构体里**（`XmNumeric_SolveOde` / `XmGeometry_Aabb` …）
+#      ⇒ 探针拿不到"值出参 + 界出参"这一对；
+#   ② 入口**写入数组**（节点生成器 `XmNumeric_ChebyshevNodesGauss(n, x[], &err)`）
+#      ⇒ 判据是**求和恒等式**（Σw = π / 2），不是逐点值。
+# ⇒ 把它们标成 PLANNED 是**撒谎**（"已登记未实现"而它们已实现）⇒ 必然长期报红；
+#   标成 IMPLEMENTED 是**强迫它们用弱参照**（"另一个 double 实现" = O3，
+#   21 篇 §4.1 明写 O3 **不得作为唯一判据**）⇒ 判据被放宽。
+# ⇒ 第三条路：REFERENCED。**它必须自证不是逃逸口**：
+#   ① 备注里必须写明**层内参照测试的仓内路径**，且该路径**必须存在**
+#      （门禁逐个 stat ⇒ "随手写个 REFERENCED 逃掉审计"会被当场抓出来）；
+#   ② 模式互斥、入口登记完整等**其余判据照旧适用**（该豁免的入口仍须显式豁免）。
+STATUS_REFERENCED = "REFERENCED"
+FAMILY_STATUS = (STATUS_PLANNED, STATUS_IMPLEMENTED, STATUS_SKELETON,
+                 STATUS_REFERENCED)
 
 # 入口集的"自动"取值：按签名形状（带 XmErrBound 出参）判定该族的数值函数。
 ENTRY_AUTO = "auto"
@@ -478,7 +495,8 @@ def _to_float(text: str) -> Optional[float]:
         return None
 
 
-def load_registry(path: str, cache: Optional[xmfs.XmSourceCache] = None
+def load_registry(path: str, cache: Optional[xmfs.XmSourceCache] = None,
+                 root: Optional[str] = None
                  ) -> Tuple[List[Family], List[str], Optional[int]]:
     """读族登记表。返回 (族列表, 格式错误, 版本号)。
 
@@ -486,9 +504,15 @@ def load_registry(path: str, cache: Optional[xmfs.XmSourceCache] = None
 
     **抗 TOCTOU**：登记表在读取时被并行删掉 ⇒ 与"读不到"同义（判据无扫描面，
     报出来而不是崩）；权限/编码等其它 IO 错误**照旧抛出**。
+
+    `root` 供 REFERENCED 族校验"层内参照测试路径"是否存在；缺省时按登记表路径
+    （`<root>/tools/gates/numcheck-families.txt`）反推。
     """
     if cache is None:
         cache = new_cache()
+    if root is None:
+        root = os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(path))))
     families: List[Family] = []
     errors: List[str] = []
     version: Optional[int] = None
@@ -570,6 +594,25 @@ def load_registry(path: str, cache: Optional[xmfs.XmSourceCache] = None
                               % (lineno, name, fname, cat, "/".join(sorted(EXEMPT_CATEGORIES))))
                 continue
             exempt.append("%s#%s" % (fname, cat))
+
+        if status == STATUS_REFERENCED:
+            # REFERENCED 必须**自证不是逃逸口**：备注里写明层内参照测试的仓内路径，
+            # 门禁**逐个 stat 它** ⇒ "随手写个 REFERENCED 把族踢出审计"会被当场抓出。
+            cand = re.findall(r"[\w./-]*tests/[\w./-]*[\w./-]", note)
+            cand = [c.rstrip(".,;:)）】") for c in cand]
+            cand = [c for c in cand if c]
+            if not cand:
+                errors.append("族 `%s` 状态为 REFERENCED，但备注里没有写明层内参照测试的"
+                              "仓内路径（须形如 tests/Unit/... ⇒ 门禁会 stat 它，"
+                              "路径不存在即判红）" % name)
+            else:
+                missing = [c for c in cand
+                           if not os.path.exists(os.path.join(root, c))]
+                if missing:
+                    errors.append("族 `%s` 状态为 REFERENCED，但备注里指明的层内参照测试"
+                              "路径在仓内不存在：%s（REFERENCED 不是逃逸口："
+                              "参照测试必须真的在仓里）"
+                              % (name, "、".join(missing)))
 
         if status == STATUS_IMPLEMENTED:
             for label, val in (("tol_rel", tol_rel), ("kref", kref),
@@ -862,6 +905,121 @@ ORACLE_RECIPES: Dict[str, Dict] = {
         },
         "x": (-4.0, 4.0),
         "y": (-4.0, 4.0),
+    },
+    # ── L7 特殊函数缺的标量配方（2026-10-21 补）─────────────────────────────
+    # 为什么补：L7 交付了 Elementary/Gamma/ErrorFunction 三族共 13 个可对账入口，
+    # 但本表原先只有 exp/log/sin/cos/tan/sqrt/gamma/pow/atan2 八个配方 ⇒ 其余入口
+    # 在 numcheck 侧**没有可用参照**（不是"没测"，是"测不了"）。补齐后这 13 个入口
+    # 才能进动态对账（21 篇 §4.2 的 O1 逐点对账）。
+    # **为什么不用 long double 当唯一参照**：各家 libm 的末位差异是常态（03 篇 §6.2），
+    # long double 只在本机 x86-64 上是 80 位扩展，跨平台还会退化 ⇒ O2 只能做**兜底**
+    # （MPFR 不可用时降级），**O1-MPFR 才是判据本体**。
+    "mpfr_asin": {
+        "desc": "asin：O1 = MPFR 256 位正确舍入；O2 = long double asinl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_asin(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = asinl((long double)x);",
+        },
+        "x": (-1.0, 1.0),
+        "y": None,
+    },
+    "mpfr_acos": {
+        "desc": "acos：O1 = MPFR 256 位正确舍入；O2 = long double acosl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_acos(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = acosl((long double)x);",
+        },
+        "x": (-1.0, 1.0),
+        "y": None,
+    },
+    "mpfr_atan": {
+        "desc": "atan：O1 = MPFR 256 位正确舍入；O2 = long double atanl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_atan(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = atanl((long double)x);",
+        },
+        "x": (-10.0, 10.0),
+        "y": None,
+    },
+    "mpfr_sinh": {
+        "desc": "sinh：O1 = MPFR 256 位正确舍入；O2 = long double sinhl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_sinh(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = sinhl((long double)x);",
+        },
+        "x": (-20.0, 20.0),
+        "y": None,
+    },
+    "mpfr_cosh": {
+        "desc": "cosh：O1 = MPFR 256 位正确舍入；O2 = long double coshl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_cosh(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = coshl((long double)x);",
+        },
+        "x": (-20.0, 20.0),
+        "y": None,
+    },
+    "mpfr_tanh": {
+        "desc": "tanh：O1 = MPFR 256 位正确舍入；O2 = long double tanhl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_tanh(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = tanhl((long double)x);",
+        },
+        "x": (-20.0, 20.0),
+        "y": None,
+    },
+    "mpfr_erf": {
+        "desc": "erf：O1 = MPFR 256 位正确舍入；O2 = long double erfl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_erf(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = erfl((long double)x);",
+        },
+        "x": (-6.0, 6.0),
+        "y": None,
+    },
+    "mpfr_erfc": {
+        "desc": "erfc：O1 = MPFR 256 位正确舍入；O2 = long double erfcl",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_erfc(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = erfcl((long double)x);",
+        },
+        "x": (-6.0, 6.0),
+        "y": None,
+    },
+    "mpfr_lngamma": {
+        "desc": "log|Γ|：O1 = MPFR 256 位正确舍入（mpfr_lngamma，x > 0）；"
+                "O2 = long double lgammal",
+        "impl": {
+            LEVEL_O1: _MPFR_HEAD + "mpfr_lngamma(nm_o, nm_o, MPFR_RNDN);\n" + _MPFR_TAIL,
+            LEVEL_O2: "long double oracle_val = lgammal((long double)x);",
+        },
+        "x": (1.0e-8, 1.0e4),
+        "y": None,
+    },
+    "mpfr_gamma_inc_p": {
+        "desc": "正则化下不完全 Γ P(a,x)：O1 = MPFR 256 位；"
+                "P(a,x) = 1 − Γ(a,x)/Γ(a)（mpfr_gamma_inc 给的是**未正则化的上**不完全 Γ，"
+                "已在 MPFR 4.2.2 上实测判定）",
+        "impl": {
+            LEVEL_O1: ("mpfr_t nm_o;\n"
+                       "mpfr_t nm_b;\n"
+                       "mpfr_t nm_g;\n"
+                       "mpfr_init2(nm_o, 256);\n"
+                       "mpfr_init2(nm_b, 256);\n"
+                       "mpfr_init2(nm_g, 256);\n"
+                       "mpfr_set_d(nm_o, (double)(x), MPFR_RNDN);\n"
+                       "mpfr_set_d(nm_b, (double)(y), MPFR_RNDN);\n"
+                       "mpfr_gamma_inc(nm_g, nm_o, nm_b, MPFR_RNDN);\n"
+                       "mpfr_gamma(nm_o, nm_o, MPFR_RNDN);\n"
+                       "mpfr_div(nm_g, nm_g, nm_o, MPFR_RNDN);\n"
+                       "mpfr_ui_sub(nm_o, 1, nm_g, MPFR_RNDN);\n"
+                       "long double oracle_val = (long double)mpfr_get_d(nm_o, MPFR_RNDN);\n"
+                       "mpfr_clear(nm_g);\n"
+                       "mpfr_clear(nm_b);\n"
+                       "mpfr_clear(nm_o);"),
+        },
+        "x": (0.1, 10.0),     # 形状参数 a
+        "y": (0.0, 60.0),     # 自变量 x
     },
     "identity_sin_odd": {
         "desc": "O4 自洽：奇对称 f(-x) = -f(x)（零依赖兜底，非绝对正确性）",
@@ -1344,6 +1502,12 @@ class ProbeEntry(NamedTuple):
     x_range: Optional[Tuple[float, float]]
     y_range: Optional[Tuple[float, float]]
     levels: Tuple[float, ...]
+    # 声明该入口的公共头（仓内相对路径，如 include/XMath/Special/Elementary.h）。
+    # 为什么必须有它：探针的默认前奏只 include 了 Core 的两个头 ⇒ 跨层入口
+    # （XmSpecial_* / XmGeometry_* …）在探针里**未声明** ⇒ 探针编译失败
+    # （实测："XmSpecial_Exp was not declared in this scope"）⇒ 该族的动态对账
+    # **根本没跑** ⇒ 覆盖率上显示"已实现"却零样本 ⇒ 假绿。
+    header: str = ""
 
 
 def _probe_function(idx: int, entry: ProbeEntry) -> str:
@@ -1569,6 +1733,18 @@ def _matrix_probe_function(idx: int, entry: MatrixProbeEntry) -> str:
     return "\n".join(out)
 
 
+def _header_of(func: str, all_funcs: Sequence["FuncDecl"]) -> str:
+    """被测入口的**声明所在公共头**（仓内相对路径）。找不到返回空串。
+
+    为什么要它：探针要在生成时 include 该头，否则跨层入口（XmSpecial_* 等）
+    在探针源码里未声明 ⇒ 编译失败 ⇒ 该族的动态对账根本没跑（假绿）。
+    """
+    for fn in all_funcs:
+        if fn.name == func:
+            return fn.header
+    return ""
+
+
 def build_probe_source(entries: Sequence[ProbeEntry], use_mpfr: bool,
                        extra_code: str = "",
                        matrix_entries: Sequence[MatrixProbeEntry] = ()) -> str:
@@ -1581,6 +1757,20 @@ def build_probe_source(entries: Sequence[ProbeEntry], use_mpfr: bool,
     if use_mpfr:
         parts.append("#define NUMCHECK_WITH_MPFR 1")
     parts.append(PROBE_PRELUDE)
+    # 被测入口所在公共头的 include（否则跨层入口在探针里未声明 ⇒ 编译失败 ⇒
+    # 该族的动态对账根本没跑 ⇒ 覆盖率上显示"已实现"却零样本 ⇒ 假绿）。
+    hdrs: List[str] = []
+    for entry in entries:
+        rel = (entry.header or "").replace("\\", "/")
+        if not rel:
+            continue
+        if rel.startswith("include/"):
+            rel = rel[len("include/"):]
+        inc = '#include "%s"' % rel
+        if inc not in hdrs:
+            hdrs.append(inc)
+    for inc in hdrs:
+        parts.append(inc)
     if matrix_entries:
         parts.append("#define NUMCHECK_MATRIX 1")
         parts.append('#include "XMath/Linalg/Linalg.h"')
@@ -1734,18 +1924,50 @@ def scan_build_configs(root: str, cache: Optional[xmfs.XmSourceCache] = None
     return out
 
 
-def find_static_libs(root: str) -> List[str]:
-    """找已构建的静态库（探针要链接它们）。"""
-    libs: List[str] = []
+def find_static_libs(root: str) -> Tuple[List[str], str]:
+    """找**要链接的**已构建静态库。返回 (库列表, 选中的构型名)。
+
+    ⚠ **为什么必须只选一个构型**（2026-10-21 修）：原实现遍历 `build/` 下**全部**
+    `libxmath*.a` ⇒ 把**消毒器构型**（build/asan、build/ubsan …）的插桩对象
+    也链进来，而探针自己**没有**用 `-fsanitize=...` 编译 ⇒ 链接期报
+    `undefined reference to __asan_init` ⇒ **探针链接失败** ⇒ 该族的动态对账
+    **根本没跑**（此前被"探针编译失败（未声明 XmSpecial_Exp）"掩盖着）。
+    ⇒ 现在：**① 跳过带消毒器的构型**（CMakeCache 里有 `XM_SANITIZE`）；
+    **② 优先 dev 构型**；**③ 只取一个构型的库**（混链不同构型还会引入 ODR 风险）。
+    ⇒ 消毒器构型的职责是"跑消毒器下的测试"，不是"给数值 oracle 提供被测库"。
+    """
     build = os.path.join(root, "build")
     if not os.path.isdir(build):
-        return libs
-    for dirpath, dirs, files in os.walk(build):
-        dirs.sort()
-        for name in sorted(files):
-            if name.startswith("libxmath") and name.endswith(".a"):
-                libs.append(os.path.join(dirpath, name))
-    return libs
+        return [], ""
+    candidates: List[Tuple[str, List[str]]] = []
+    for name in sorted(os.listdir(build)):
+        cfg_dir = os.path.join(build, name)
+        if not os.path.isdir(cfg_dir):
+            continue
+        cache = os.path.join(cfg_dir, "CMakeCache.txt")
+        if not os.path.isfile(cache):
+            continue
+        try:
+            with open(cache, "r", encoding="utf-8", errors="replace") as f:
+                ctext = f.read()
+        except OSError:
+            continue
+        if re.search(r"^XM_SANITIZE:[A-Z]+=\S", ctext, re.M):
+            continue                              # 消毒器构型：跳过（见上）
+        libs: List[str] = []
+        for dirpath, dirs, files in os.walk(cfg_dir):
+            dirs.sort()
+            for lib in sorted(files):
+                if lib.startswith("libxmath") and lib.endswith(".a"):
+                    libs.append(os.path.join(dirpath, lib))
+        if libs:
+            candidates.append((name, libs))
+    if not candidates:
+        return [], ""
+    for name, libs in candidates:
+        if name == "dev":
+            return libs, name
+    return candidates[0][1], candidates[0][0]
 
 
 # ── 探针编译 / 运行 / 解析 ──────────────────────────────────────────────────
@@ -1771,7 +1993,16 @@ def compile_probe(src: str, out: str, include_dir: str, compiler: Dict[str, obje
             cmd += list(mpfr.get("cflags", []))
             cmd += ["-D", "NUMCHECK_WITH_MPFR=1"]
         cmd += [src, "-o", out]
+        # ⚠ **静态库的链接顺序**：归档里的成员只在"当时有未定义符号需要它"时才被
+        #   拉进来 ⇒ 依赖者必须排在依赖者**之前**（如 linalg 要 core 的 XmMem_Alloc，
+        #   core 就必须排在 linalg **后面**）。按名字排序恰好把 core 排在前面 ⇒
+        #   ld 处理 core.a 时探针还不需要它 ⇒ 整个归档被跳过 ⇒ 后来 linalg 要
+        #   XmMem_Alloc 就是 `undefined reference`（实测：探针链接失败 ⇒ 该族的
+        #   动态对账**根本没跑** ⇒ 覆盖率上却显示"已实现" ⇒ 假绿）。
+        # ⇒ 用 `--start-group/--end-group` 让链接器在组内反复解析 ⇒ **顺序无关**。
+        cmd += ["-Wl,--start-group"]
         cmd += list(libs)
+        cmd += ["-Wl,--end-group"]
         if use_mpfr:
             cmd += list(mpfr.get("libs", []))
         cmd += ["-lm"]
@@ -1979,7 +2210,7 @@ def run_gate(root: str, registry_path: str,
     print("           注：O3 外部库仅作差分参考，不得作为唯一判据（21 篇 §4.1）")
 
     # ── 段 1：静态覆盖面 ──
-    families, reg_errors, version = load_registry(registry_path, cache)
+    families, reg_errors, version = load_registry(registry_path, cache, root)
     errors += reg_errors
     if version is None:
         errors.append("族登记表缺少版本行（`# version: N`）：登记表必须版本化")
@@ -2003,10 +2234,12 @@ def run_gate(root: str, registry_path: str,
     n_planned = len([f for f in families if f.status == STATUS_PLANNED])
     n_impl = len([f for f in families if f.status == STATUS_IMPLEMENTED])
     n_skel = len([f for f in families if f.status == STATUS_SKELETON])
-    print("  族登记表: %s（版本 %s）族 %d 条：已实现 %d / 骨架 %d / 规划中 %d"
+    n_ref = len([f for f in families if f.status == STATUS_REFERENCED])
+    print("  族登记表: %s（版本 %s）族 %d 条：已实现 %d / 骨架 %d / 规划中 %d / "
+          "层内参照承担 %d"
           % (os.path.relpath(registry_path, root).replace("\\", "/"),
              version if version is not None else "缺", len(families),
-             n_impl, n_skel, n_planned))
+             n_impl, n_skel, n_planned, n_ref))
     n_declared_entries = sum(len(f.entries) for f in families
                              if f.entries != (ENTRY_AUTO,))
     n_exempt_entries = sum(len(f.exempt) for f in families)
@@ -2095,7 +2328,8 @@ def run_gate(root: str, registry_path: str,
                                         "没给 y 的取值域" % (fam.name, fam.oracle))
                     continue
                 entries.append(ProbeEntry(fam.name, func, tpl, neg_block,
-                                          recipe["x"], recipe["y"], fam.levels))
+                                          recipe["x"], recipe["y"], fam.levels,
+                                          _header_of(func, all_funcs)))
         if build_errors:
             errors += build_errors
             dynamic_state = "RED"
@@ -2108,12 +2342,14 @@ def run_gate(root: str, registry_path: str,
                 with open(src_path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(build_probe_source(entries, bool(mpfr["available"]),
                                                matrix_entries=matrix_entries))
-                libs = find_static_libs(root)
+                libs, lib_cfg = find_static_libs(root)
                 if not libs:
                     dynamic_state = "SKIPPED"
-                    dynamic_reason = ("未找到已构建的静态库（build/ 下无 libxmath*.a）："
-                                      "无法链接探针，未跑不等于通过")
+                    dynamic_reason = ("未找到已构建的静态库（build/ 下无 libxmath*.a，"
+                                      "或只有消毒器构型）：无法链接探针，未跑不等于通过")
                 else:
+                    print("  探针链接构型: build/%s（%d 个静态库；消毒器构型不参与数值对账）"
+                          % (lib_cfg, len(libs)))
                     ok, out = compile_probe(src_path, bin_path, include_dir, compiler,
                                             libs, mpfr, bool(mpfr["available"]))
                     if not ok:
@@ -2319,7 +2555,7 @@ def selftest(root: str) -> int:
             "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb) | auto | -"
             " | 1e-15 | 3 | 1e-16 | 2 | - | - | - | 合成用例",
         ]))
-        fams, errs, _ver = load_registry(reg_path)
+        fams, errs, _ver = load_registry(reg_path, None, tmp)
         funcs = scan_numeric_functions(os.path.join(tmp, "include"), tmp)
         cov_e, cov_w, _own = check_coverage(funcs, fams)
         case("NC09", "覆盖面缺失：公共函数 XmTest_Add 没有族登记 => 判红",
@@ -2332,7 +2568,7 @@ def selftest(root: str) -> int:
             "TestSqrt | PLANNED | XmTest_Sqrt* | none | - | auto | - | TBD | TBD | TBD | TBD"
             " | - | - | - | 合成用例",
         ]))
-        fams, errs, _ver = load_registry(reg_path)
+        fams, errs, _ver = load_registry(reg_path, None, tmp)
         funcs = scan_numeric_functions(os.path.join(tmp, "include"), tmp)
         cov_e, cov_w, _own = check_coverage(funcs, fams)
         case("NC10", "族状态未更新（PLANNED 却已声明）=> 判红",
@@ -2347,7 +2583,7 @@ def selftest(root: str) -> int:
             "Ghost | PLANNED | XmGhost_* | none | - | auto | - | TBD | TBD | TBD | TBD"
             " | - | - | - | 合成用例",
         ]))
-        fams, errs, _ver = load_registry(reg_path)
+        fams, errs, _ver = load_registry(reg_path, None, tmp)
         funcs = scan_numeric_functions(os.path.join(tmp, "include"), tmp)
         cov_e, cov_w, _own = check_coverage(funcs, fams)
         case("NC11", "族已登记但公共头未声明 => 只报计数不判红",
@@ -2359,7 +2595,7 @@ def selftest(root: str) -> int:
             "TestSqrt | IMPLEMENTED | XmTest_Sqrt* | ld_sqrt | XmTest_Sqrt(x, &v, &eb) | auto | -"
             " | TBD | TBD | TBD | TBD | - | - | - | 合成用例",
         ]))
-        fams, errs, _ver = load_registry(reg_path)
+        fams, errs, _ver = load_registry(reg_path, None, tmp)
         case("NC12", "IMPLEMENTED 族阈值未配置 => 判红",
              any("tol_rel" in e for e in errs), "；".join(errs))
 
@@ -2368,9 +2604,50 @@ def selftest(root: str) -> int:
             "TestSqrt | PLANNED | XmTest_Sqrt* | none | - | auto | - | TBD | TBD | TBD | TBD"
             " | - | - | - | 合成用例",
         ], version=REGISTRY_FORMAT_VERSION + 1))
-        fams, errs, ver = load_registry(reg_path)
+        fams, errs, ver = load_registry(reg_path, None, tmp)
         case("NC13", "登记表版本与门禁格式版本不一致 => 判红",
              ver == REGISTRY_FORMAT_VERSION + 1, "version=%s" % ver)
+
+        # ── NC20–NC22：REFERENCED 族必须自证不是逃逸口 ───────────────────────
+        # REFERENCED = 已实现、但参照由**层内**的 MPFR 参照测试承担（本门禁的标量
+        # 点值探针装不下这类入口：误差界在结果结构体里 / 入口写数组）。
+        # ⇒ 它的备注里必须写明**层内参照测试的仓内路径**，且门禁**逐个 stat 它**
+        # ⇒ "随手写个 REFERENCED 把族踢出审计"会被当场抓出。
+        _refdir = os.path.join(tmp, "tests", "Unit", "Ref")
+        os.makedirs(_refdir, exist_ok=True)
+        _write_text(os.path.join(_refdir, "Ref.cpp"), "/* 合成参照 */\n")
+
+        # NC20：REFERENCED 但备注里没有路径 => 判红
+        _write_text(reg_path, _synth_registry([
+            "TestSqrt | REFERENCED | XmTest_Sqrt* | none | - | auto | -"
+            " | TBD | TBD | TBD | TBD | - | - | - | 合成用例：备注里没有路径",
+        ]))
+        fams, errs, _ver = load_registry(reg_path, None, tmp)
+        case("NC20", "REFERENCED 族但备注里没有层内参照测试路径 => 判红",
+             any("REFERENCED" in e and "路径" in e for e in errs), "；".join(errs))
+
+        # NC21：REFERENCED 且路径在仓内不存在 => 判红（REFERENCED 不是逃逸口）
+        _write_text(reg_path, _synth_registry([
+            "TestSqrt | REFERENCED | XmTest_Sqrt* | none | - | auto | -"
+            " | TBD | TBD | TBD | TBD | - | - | - | 合成用例："
+            "参照在 tests/Unit/Ref/Missing.cpp（该文件不存在）",
+        ]))
+        fams, errs, _ver = load_registry(reg_path, None, tmp)
+        case("NC21", "REFERENCED 族指的层内参照测试路径不存在 => 判红",
+             any("REFERENCED" in e and "不存在" in e for e in errs), "；".join(errs))
+
+        # NC22：REFERENCED 且路径存在 => 不判红，且**不报 NC10**（族状态未更新）
+        _write_text(reg_path, _synth_registry([
+            "TestSqrt | REFERENCED | XmTest_Sqrt* | none | - | auto | -"
+            " | TBD | TBD | TBD | TBD | - | - | - | 合成用例："
+            "参照在 tests/Unit/Ref/Ref.cpp",
+        ]))
+        fams, errs, _ver = load_registry(reg_path, None, tmp)
+        funcs = scan_numeric_functions(os.path.join(tmp, "include"), tmp)
+        cov_e, cov_w, _own = check_coverage(funcs, fams)
+        case("NC22", "REFERENCED 族路径存在 => 不判红，且不报「族状态未更新」",
+             not errs and not any("PLANNED" in e for e in cov_e),
+             "errs=%s；cov=%s" % ("；".join(errs), "；".join(cov_e)))
 
         # NC14 探针输出解析为空 => 判红
         fam = Family("Empty", STATUS_IMPLEMENTED, ("X*",), "ld_sqrt",

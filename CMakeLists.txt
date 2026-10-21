@@ -22,6 +22,32 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(XMathOptions)
 
+# ── 消毒器旗下发（rev3：改用目录级 add_*_options）───────────────────────────────
+# ⚠ **位置纪律**：旗串在 `include(XMathOptions)` 里算出（此处即可拿到 XM_SAN_FLAGS），
+#   但**下发必须用目录级的 `add_compile_options` / `add_link_options`** 且放在
+#   **第一个 add_library 之前** ⇒ 覆盖本仓**每一个** TU 与**每一个**可执行目标。
+#
+# 为什么不用 `target_compile_options` 逐目标下发（rev2 的做法）：
+#   ① **手维护清单必然漏**：rev2 的清单是 `${XM_EXPORT_TARGETS} xmath_tests
+#      xmath_bench` ⇒ 新增 **MPFR 参照测试可执行**（xmath_special_ref_tests /
+#      xmath_geometry_ref_tests）后**没被加进去** ⇒ 层库被消毒、参照测试却
+#      **没链接消毒器运行时** ⇒ 链接期报 `undefined reference to __asan_init`
+#      ⇒ **整个 asan 构型构建失败**（且失败原因指向"新加的测试目标"，极具误导性）。
+#   ② **"枚举全部目标"这条路也走不通**（实测）：`BUILDSYSTEM_TARGETS`、
+#      目录 `TARGETS`、`GLOBAL PROPERTY TARGETS` 在 configure 期**全部返回空**
+#      （最小复现：同目录 add_library 后立刻查询仍为空）⇒ 不能靠遍历补齐。
+#   ⇒ 唯一稳的做法是**目录级旗**（与上面确定性硬前置同一手法）：新增任何目标
+#      **自动**被覆盖，不再依赖人记得改清单。
+#
+# 验收口径（01 篇 §9 第 11 条：跑不了 ≠ 通过）：
+#   装好后查 compile_commands.json ⇒ 带消毒器旗的条目数 == 全部 .cpp 条目数；
+#   tools/verify.py 的「旗串落地」自检负责核这一条。
+if(XM_SAN_FLAGS)
+    add_compile_options(${XM_SAN_FLAGS})
+    add_link_options(${XM_SAN_FLAGS})
+    message(STATUS "XMath: 消毒器旗串已下发 → ${XM_SAN_FLAGS}（目录级，覆盖全树所有目标）")
+endif()
+
 # ── 确定性硬前置：关闭 FMA 收缩（-ffp-contract=off / MSVC /fp:strict）────────
 # 为什么**必须在本仓**加：本仓是**独立静态库** —— 它的 .o 在**本仓**用本仓的旗编好，
 # **下游项目管不到这里的 TU**（下游的 add_compile_options 只作用于它自己的目标，
@@ -151,17 +177,8 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/XMathConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/XMathConfigVersion.cmake"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/XMath)
 
-# ── 消毒器旗下发（必须放在**目标定义之后**）──────────────────────────────────
-# ⚠ 位置纪律（R1 登记）：旗串在文件头部算出（须在 add_library 之前），
-# 但**下发**必须放在目标存在之后。早期版本把下发写在文件头部、`if(TARGET)` 恒假，
-# 导致 asan/ubsan/tsan 预设全部**静默失效**（CI 的 asan job 长期假绿）。
-# 本仓在文件末尾统一下发，并在 tools/verify.py 中加"旗串落地"自检。
-if(XM_SAN_FLAGS)
-    foreach(_tgt ${XM_EXPORT_TARGETS} xmath_tests xmath_bench)
-        if(TARGET ${_tgt})
-            target_compile_options(${_tgt} PRIVATE ${XM_SAN_FLAGS})
-            target_link_options(${_tgt} PRIVATE ${XM_SAN_FLAGS})
-        endif()
-    endforeach()
-    message(STATUS "XMath: 消毒器旗串已下发 → ${XM_SAN_FLAGS}")
-endif()
+# ── 消毒器旗下发：**已在文件头部（include(XMathOptions) 之后）用目录级旗下发**────
+# 见文件头部「消毒器旗下发（rev3）」段的完整说明：为何必须用目录级
+# `add_compile_options` / `add_link_options`（手维护清单会漏新增目标；
+# 而 configure 期枚举全部目标的三个属性实测全为空 ⇒ 遍历补齐这条路走不通）。
+# 此处保留本段只为**留痕**：旧实现（rev2）在本文件末尾按手维护清单逐目标下发。

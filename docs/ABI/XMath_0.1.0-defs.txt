@@ -1,7 +1,7 @@
 XMath ABI DEFINED SET
 version: 0.1.0
 generator: tools/gates/abi.py
-count: 130
+count: 175
 ---
 XmArena_Alloc
 XmArena_AskUsage
@@ -60,6 +60,10 @@ XmFixed_Sign
 XmFixed_Sub
 XmFixed_ToI64
 XmFixed_Units
+XmInterp_Create
+XmInterp_Deriv
+XmInterp_Destroy
+XmInterp_Eval
 XmLinalg_BackendQuery
 XmLinalg_BandLuFactor
 XmLinalg_BandLuQuery
@@ -102,6 +106,19 @@ XmMem_Alloc
 XmMem_Free
 XmMem_Realloc
 XmMem_SetAllocator
+XmNumeric_ChebyshevClenshaw
+XmNumeric_ChebyshevNodesGauss
+XmNumeric_ChebyshevNodesLobatto
+XmNumeric_Derivative
+XmNumeric_DerivativeC
+XmNumeric_Integrate
+XmNumeric_OdeDense
+XmNumeric_OdeResultFree
+XmNumeric_QuadOptsInit
+XmNumeric_RootBrent
+XmNumeric_SeriesEulerMaclaurin
+XmNumeric_SeriesWynn
+XmNumeric_SolveOde
 XmParallel_AskMode
 XmParallel_AskThreads
 XmParallel_For
@@ -123,6 +140,34 @@ XmRational_Release
 XmRational_Sign
 XmRational_Sub
 XmRational_ToStr
+XmSpecial_BesselI
+XmSpecial_BesselJ
+XmSpecial_BesselK
+XmSpecial_BesselY
+XmSpecial_CarlsonRD
+XmSpecial_CarlsonRF
+XmSpecial_CarlsonRJ
+XmSpecial_Ci
+XmSpecial_ConstCatalan
+XmSpecial_ConstE
+XmSpecial_ConstEuler
+XmSpecial_ConstGlaisher
+XmSpecial_ConstPi
+XmSpecial_E1
+XmSpecial_Ei
+XmSpecial_EllipticE
+XmSpecial_EllipticK
+XmSpecial_EllipticPi
+XmSpecial_Eta
+XmSpecial_FresnelC
+XmSpecial_FresnelS
+XmSpecial_Hyp1F1
+XmSpecial_Hyp2F1
+XmSpecial_Hyp2F2
+XmSpecial_LambertW
+XmSpecial_RiemannSiegelZ
+XmSpecial_Si
+XmSpecial_Zeta
 XmStatus_Number
 XmStatus_Segment
 XmStatus_Severity
