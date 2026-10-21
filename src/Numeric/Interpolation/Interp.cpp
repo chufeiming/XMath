@@ -1,0 +1,345 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Interp.cpp
+ *  模块:   numeric（L6 数值方法） / interp（插值对象生命周期与分派）
+ *  职责:   XmInterp_Create / Destroy / Eval / Deriv：对象生命周期、形态分派、
+ *          外插拒绝与结果组装
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **R1 对象持有数据自有副本**：创建成功后对象不再引用调用方的 x / y ⇒
+ *      调用方可立即释放原缓冲；这也让「对象生命周期」与「调用方缓冲生命周期」
+ *      解耦（否则对象变成悬垂引用的温床）。
+ *
+ *      **R2 外插一律拒绝**：超出节点范围即 `XM_DOMAIN`。外插的多项式在端点外
+ *      必然振荡，属于「静默给出错值」（10 篇 §4.4 明确不承诺外插）。
+ *
+ *      **R3 内存只走 XmMem**：01 篇 §5 禁裸 new/delete；系数缓冲与数据副本
+ *      全部经 `XmMem_Alloc` / `XmMem_Free` ⇒ 宿主可注入内存池，且没有泄漏
+ *      路径（创建失败时逐个释放已分配块）。
+ *------------------------------------------------------------------------------
+ *  依赖:   numeric/interpolation、numeric/internal/XmI_Numeric.h
+ *  导出:   XmInterp_Create、XmInterp_Destroy、XmInterp_Eval、XmInterp_Deriv
+ *  不变量: 创建成功后 pub.x / pub.y 指向对象自有副本；失败时不产生半成品对象
+ *  线程:   reentrant（对象创建后只读 ⇒ 可并发求值）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
+ *============================================================================*/
+
+#include "XMath/Numeric/Interpolation.h"
+
+#include "XMath/Core/Mem.h"
+
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "../Internal/XmI_Numeric.h"
+
+namespace {
+
+using xm::numeric::ChebyshevFit;
+using xm::numeric::ChebyshevFitEval;
+using xm::numeric::CubicSplineEval;
+using xm::numeric::CubicSplineSecondDerivs;
+using xm::numeric::GammaK;
+using xm::numeric::PchipDerivatives;
+using xm::numeric::PchipEval;
+using xm::numeric::XmInterpImpl;
+
+static_assert(offsetof(XmInterpImpl, pub) == 0,
+              "公共句柄必须是内部实现的第一个成员（地址相同才能反推）");
+
+/// 公共句柄 → 内部实现（只读视图）
+const XmInterpImpl* ImplOf(const XmInterp* interp)
+{
+    return reinterpret_cast<const XmInterpImpl*>(interp);
+}
+
+/// 公共句柄 → 内部实现（可写视图；仅销毁路径使用）
+XmInterpImpl* ImplOfMut(XmInterp* interp)
+{
+    return reinterpret_cast<XmInterpImpl*>(interp);
+}
+
+/// 释放对象与其缓冲（创建失败路径与销毁路径共用）
+void ReleaseImpl(XmInterpImpl* impl)
+{
+    if (impl == nullptr) {
+        return;
+    }
+    XmMem_Free(impl->coeffs);
+    XmMem_Free(impl->y);
+    XmMem_Free(impl->x);
+    XmMem_Free(impl);
+}
+
+/// 求值前的公共校验：对象与结果结构合法、求值点在节点范围内
+XmStatus CheckEval(const XmInterp* interp, double x, XmInterpResult* result,
+                    const XmInterpImpl** implOut)
+{
+    if ((interp == nullptr) || (result == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (result->structSize != static_cast<uint32_t>(sizeof(XmInterpResult))) {
+        return XM_BAD_PARAM;
+    }
+    const XmInterpImpl* impl = ImplOf(interp);
+    if ((impl == nullptr) || (impl->x == nullptr) || (impl->n < 1)) {
+        return XM_INVALID_STATE;
+    }
+    if (Xm_IsNaN(x)) {
+        return XM_BAD_PARAM;
+    }
+    /* 外插拒绝（盒式头 R2） */
+    if ((x < impl->x[0]) || (x > impl->x[impl->n - 1])) {
+        return XM_DOMAIN;
+    }
+    *implOut = impl;
+    return XM_OK;
+}
+
+} /* namespace */
+
+XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out)
+{
+    if ((spec == nullptr) || (out == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (spec->structSize != static_cast<uint32_t>(sizeof(XmInterp))) {
+        return XM_BAD_PARAM;
+    }
+    if ((spec->n < 1) || (spec->x == nullptr) || (spec->y == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (spec->kind > static_cast<uint8_t>(XM_INTERP_CUBIC)) {
+        return XM_BAD_PARAM;
+    }
+    if (spec->kind == static_cast<uint8_t>(XM_INTERP_FMM)) {
+        return XM_NOT_IMPLEMENTED;
+    }
+    const int64_t n = spec->n;
+    /* 节点与数据的合法性（NaN 数据按 03 篇 §5.1 判坏参数） */
+    for (int64_t i = 0; i < n; ++i) {
+        if (Xm_IsNaN(spec->x[i]) || Xm_IsNaN(spec->y[i])) {
+            return XM_BAD_PARAM;
+        }
+        if (i > 0 && !(spec->x[i] > spec->x[i - 1])) {
+            return XM_BAD_PARAM;
+        }
+    }
+    if (n < 2) {
+        return XM_BAD_PARAM;  /* 插值至少要有两个节点 */
+    }
+
+    void* raw = nullptr;
+    XmStatus st = XmMem_Alloc(sizeof(XmInterpImpl), &raw);
+    if (st != XM_OK) {
+        return st;
+    }
+    XmInterpImpl* impl = static_cast<XmInterpImpl*>(raw);
+    impl->n = n;
+    impl->x = nullptr;
+    impl->y = nullptr;
+    impl->coeffs = nullptr;
+    impl->coeffsCap = n;
+    impl->kind = static_cast<int32_t>(spec->kind);
+    impl->x0 = spec->x[0];
+    impl->invSpan = 2.0 / (spec->x[n - 1] - spec->x[0]);
+
+    void* buf = nullptr;
+    st = XmMem_Alloc(static_cast<size_t>(n) * sizeof(double), &buf);
+    if (st != XM_OK) {
+        ReleaseImpl(impl);
+        return st;
+    }
+    impl->x = static_cast<double*>(buf);
+    for (int64_t i = 0; i < n; ++i) {
+        impl->x[i] = spec->x[i];
+    }
+    st = XmMem_Alloc(static_cast<size_t>(n) * sizeof(double), &buf);
+    if (st != XM_OK) {
+        ReleaseImpl(impl);
+        return st;
+    }
+    impl->y = static_cast<double*>(buf);
+    for (int64_t i = 0; i < n; ++i) {
+        impl->y[i] = spec->y[i];
+    }
+    st = XmMem_Alloc(static_cast<size_t>(n) * sizeof(double), &buf);
+    if (st != XM_OK) {
+        ReleaseImpl(impl);
+        return st;
+    }
+    impl->coeffs = static_cast<double*>(buf);
+    for (int64_t i = 0; i < n; ++i) {
+        impl->coeffs[i] = 0.0;
+    }
+
+    bool built = false;
+    if (impl->kind == static_cast<int32_t>(XM_INTERP_PCHIP)) {
+        built = PchipDerivatives(impl->x, impl->y, n, impl->coeffs);
+    } else if (impl->kind == static_cast<int32_t>(XM_INTERP_CUBIC)) {
+        built = CubicSplineSecondDerivs(impl->x, impl->y, n, impl->coeffs);
+    } else {
+        built = ChebyshevFit(impl->x, impl->y, n, impl->coeffs);
+    }
+    if (!built) {
+        ReleaseImpl(impl);
+        return XM_NUMERIC;
+    }
+
+    impl->pub.structSize = static_cast<uint32_t>(sizeof(XmInterp));
+    impl->pub.kind = spec->kind;
+    impl->pub.n = n;
+    impl->pub.x = impl->x;
+    impl->pub.y = impl->y;
+    impl->pub.coeffs = impl->coeffs;
+    impl->pub.coeffsCap = impl->coeffsCap;
+    for (int32_t i = 0; i < 7; ++i) {
+        impl->pub.reserved[i] = 0;
+    }
+    *out = &impl->pub;
+    return XM_OK;
+}
+
+void XmInterp_Destroy(XmInterp* interp)
+{
+    if (interp == nullptr) {
+        return;
+    }
+    ReleaseImpl(ImplOfMut(interp));
+}
+
+XmStatus XmInterp_Eval(const XmInterp* interp, double x, XmInterpResult* result)
+{
+    const XmInterpImpl* impl = nullptr;
+    XmStatus st = CheckEval(interp, x, result, &impl);
+    if (st != XM_OK) {
+        return st;
+    }
+    const int64_t n = impl->n;
+    double value = 0.0;
+    double d1 = 0.0;
+    double d2 = 0.0;
+    double magnitude = 0.0;
+    double estimate = 0.0;
+    if (impl->kind == static_cast<int32_t>(XM_INTERP_PCHIP)) {
+        PchipEval(impl->x, impl->y, impl->coeffs, n, x, &value, &d1, &d2);
+        /* E1：Hermite 四项的绝对值和 */
+        magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
+                   (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
+    } else if (impl->kind == static_cast<int32_t>(XM_INTERP_CUBIC)) {
+        CubicSplineEval(impl->x, impl->y, impl->coeffs, n, x, &value, &d1, &d2);
+        magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
+                   (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
+    } else {
+        const double t = ((x - impl->x0) * impl->invSpan) - 1.0;
+        ChebyshevFitEval(impl->coeffs, n, t, &value, &d1, &d2);
+        /* 链式因子：d/dx = (2/(x_{n−1}−x_0))·d/dt */
+        d1 *= impl->invSpan;
+        d2 *= impl->invSpan * impl->invSpan;
+        double csum = 0.0;
+        for (int64_t i = 0; i < n; ++i) {
+            csum += std::fabs(impl->coeffs[i]);
+        }
+        magnitude = csum;
+        /* 谱尾指示：最高次系数的大小（经典谱逼近误差指示） */
+        estimate = std::fabs(impl->coeffs[n - 1]);
+    }
+    if (!Xm_IsFinite(value)) {
+        return XM_NUMERIC;
+    }
+    /* 逼近误差估计（局部曲率口径）：h²/8·max|二阶导| —— **估计不是上界** */
+    if (impl->kind != static_cast<int32_t>(XM_INTERP_CHEBYSHEV)) {
+        int64_t lo = 0;
+        int64_t hi = n - 1;
+        while ((hi - lo) > 1) {
+            const int64_t mid = lo + ((hi - lo) / 2);
+            if (x < impl->x[mid]) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        const double h = impl->x[lo + 1] - impl->x[lo];
+        const double curv = std::fabs(d2);
+        estimate = (h * h / 8.0) * curv;
+    }
+    XmInterpResult out = {};
+    out.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+    out.value = value;
+    out.err.abs = GammaK(8) * magnitude;
+    out.err.rel = 0.0;
+    out.errEstimateAbs = estimate;
+    out.cert = XM_CERT_UNVERIFIED;
+    for (int32_t i = 0; i < 4; ++i) {
+        out.reserved[i] = 0;
+    }
+    *result = out;
+    return XM_OK;
+}
+
+XmStatus XmInterp_Deriv(const XmInterp* interp, double x, int32_t order, XmInterpResult* result)
+{
+    const XmInterpImpl* impl = nullptr;
+    XmStatus st = CheckEval(interp, x, result, &impl);
+    if (st != XM_OK) {
+        return st;
+    }
+    if ((order < 0) || (order > 3)) {
+        return XM_UNSUPPORTED;
+    }
+    if ((impl->kind != static_cast<int32_t>(XM_INTERP_CHEBYSHEV)) && (order > 2)) {
+        return XM_UNSUPPORTED;
+    }
+    const int64_t n = impl->n;
+    double value = 0.0;
+    double d1 = 0.0;
+    double d2 = 0.0;
+    double magnitude = 0.0;
+    if (impl->kind == static_cast<int32_t>(XM_INTERP_PCHIP)) {
+        PchipEval(impl->x, impl->y, impl->coeffs, n, x, &value, &d1, &d2);
+        magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
+                   (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
+    } else if (impl->kind == static_cast<int32_t>(XM_INTERP_CUBIC)) {
+        CubicSplineEval(impl->x, impl->y, impl->coeffs, n, x, &value, &d1, &d2);
+        magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
+                   (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
+    } else {
+        const double t = ((x - impl->x0) * impl->invSpan) - 1.0;
+        ChebyshevFitEval(impl->coeffs, n, t, &value, &d1, &d2);
+        /* 链式因子：d/dx = (2/(x_{n−1}−x_0))·d/dt */
+        d1 *= impl->invSpan;
+        d2 *= impl->invSpan * impl->invSpan;
+        double csum = 0.0;
+        for (int64_t i = 0; i < n; ++i) {
+            csum += std::fabs(impl->coeffs[i]);
+        }
+        magnitude = csum;
+    }
+    if (order == 1) {
+        value = d1;
+    } else if (order == 2) {
+        value = d2;
+    }
+    if (!Xm_IsFinite(value)) {
+        return XM_NUMERIC;
+    }
+    XmInterpResult out = {};
+    out.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+    out.value = value;
+    /* 导数的 E1 随阶数放大（每次求导把舍入放大约一个阶） */
+    out.err.abs = GammaK(8 + (4 * order)) * magnitude;
+    out.err.rel = 0.0;
+    out.errEstimateAbs = 0.0;
+    out.cert = XM_CERT_UNVERIFIED;
+    for (int32_t i = 0; i < 4; ++i) {
+        out.reserved[i] = 0;
+    }
+    *result = out;
+    return XM_OK;
+}

@@ -1,0 +1,200 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Ode.h
+ *  模块:   numeric（L6 数值方法） / ode（常微分方程初值问题）
+ *  职责:   显式 Runge–Kutta 初值积分：PI 步长控制、嵌入对误差估计、稠密输出
+ *          与事件零穿越定位
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **R1 本层给「步长减半收敛性证据」，不给认证全局界**：ODE 的全局截断
+ *      误差需要解的稳定性信息（Lipshitz 常数 / 条件数），调用方一般给不出
+ *      （10 篇 §4.6）⇒ `err` 只承载**可算的 E1 舍入累积上界**，全局截断误差
+ *      走 `errEstimateAbs`（**估计**），`cert` 恒为 `XM_CERT_UNVERIFIED`。
+ *
+ *      **R2 稠密输出按需构造，不作每步默认成本**：每步多算一个插值多项式是纯
+ *      浪费 ⇒ 只在用户请求插值（`XmNumeric_OdeDense`）或事件定位需要时构造。
+ *      稠密输出的误差**在步内最大**（端点处等于端点值）⇒ 头注释写明「步内取值
+ *      的精度劣于步端」。
+ *
+ *      **R3 事件检测只认「符号变化」**：切向零点（相切、不变号）**不会被发现**
+ *      （10 篇 §4.6 的明确限制）⇒ 头注释必须声明；一步内多次穿越只可靠地检出
+ *      奇数次 ⇒ 需要时由调用方细分步长。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/precision、core/status
+ *  导出:   XmOdeMethod、XmOdeStopReason、XmOdeRhs、XmOdeEventFn、XmOdeOptions、
+ *          XmOdeResult、XmNumeric_SolveOde、XmNumeric_OdeDense、
+ *          XmNumeric_OdeResultFree
+ *  不变量: 成功时 result->steps > 0 且 result->rhsEvals >= 7·result->steps；
+ *          result->cert 恒为 XM_CERT_UNVERIFIED；失败时 result 不被改写
+ *  线程:   confined（一次求解内的状态在求解器对象里；不同求解互不共享）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
+ *============================================================================*/
+#ifndef XMATH_NUMERIC_ODE_H
+#define XMATH_NUMERIC_ODE_H
+
+#include "XMath/Core/Precision.h"
+#include "XMath/Core/Status.h"
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// ODE 积分格式（枚举即 ABI；值一经发布不改）
+typedef enum XmOdeMethod {
+    XM_ODE_DOP853   = 0, ///< 显式 RK 8(5,3)；**本版未实现**
+    XM_ODE_LSODA    = 1, ///< Stiff / 非 Stiff 自动切换；**本版未实现**
+    XM_ODE_ARK_IMEX = 2, ///< 成对隐式-显式（刚性 + 多物理场）；**本版未实现**
+    XM_ODE_RK45     = 3  ///< 显式 RK 5(4)（Dormand–Prince）；**本版唯一实现**
+} XmOdeMethod;
+
+/// ODE 停止原因（枚举即 ABI；值一经发布不改）
+typedef enum XmOdeStopReason {
+    XM_ODE_END_TIME    = 0, ///< 积分到目标时刻
+    XM_ODE_EVENT       = 1, ///< 事件触发终止
+    XM_ODE_MAX_STEPS   = 2, ///< 步数上限（XM_CONVERGENCE）
+    XM_ODE_MIN_STEP    = 3, ///< 步长触及下限（XM_CONVERGENCE）
+    XM_ODE_NONFINITE   = 4, ///< 出现非有限值（XM_NUMERIC）
+    XM_ODE_SOLVER_FAIL = 5  ///< 内部求解失败（XM_NUMERIC）
+} XmOdeStopReason;
+
+/**
+ * @brief 右端项回调。[STABLE]
+ * @param[in]  t        当前时刻。
+ * @param[in]  y        状态向量（长度 n）。
+ * @param[out] dy       导数输出（长度 n）。
+ * @param[in]  userData 调用方上下文（原样回传）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @note 回调返回非 `XM_OK` ⇒ 库**立即中止并原样传播**该状态码。
+ */
+typedef XmStatus (*XmOdeRhs)(double t, const double* y, double* dy, void* userData);
+
+/**
+ * @brief 事件函数回调（g(t, y) 的零点即事件时刻）。[STABLE]
+ * @param[in]  t        当前时刻。
+ * @param[in]  y        状态向量（长度 n）。
+ * @param[in]  n        分量数。
+ * @param[out] g        事件函数值（**单个标量**）。
+ * @param[in]  userData 调用方上下文（原样回传）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @note 事件按**符号变化**判定 ⇒ 切向零点（不变号）不会被检出。
+ */
+typedef XmStatus (*XmOdeEventFn)(double t, const double* y, int64_t n, double* g, void* userData);
+
+/**
+ * @brief ODE 求解选项与问题描述（版本化结构；调用方必须填 `structSize`）。[STABLE]
+ * @note 端点、初值与回调都放在本结构里：22 篇 §3 的「参数 ≤ 5 个」是必须级，
+ *       而 10 篇 §2.4 的提案签名有 8 个形参 ⇒ 合并为单一版本化结构。
+ *       已登记为待裁项交负责人裁定。
+ */
+typedef struct XmOdeOptions {
+    uint32_t      structSize; ///< 调用方必须填 sizeof(XmOdeOptions)
+    XmOdeRhs      rhs;        ///< 右端项回调；不可为 NULL
+    void*         rhsData;    ///< 右端项上下文（原样回传）
+    XmOdeEventFn  event;      ///< 事件函数；可为 NULL（不检测事件）
+    void*         eventData;  ///< 事件函数上下文（原样回传）
+    const double* y0;         ///< 初值向量（长度 n）；不可为 NULL
+    double        t0;         ///< 起始时刻
+    double        tEnd;       ///< 终止时刻（须与 t0 不同）
+    double        rtol;       ///< 相对容差；> 0
+    double        atol;       ///< 绝对容差；> 0
+    double        minStep;    ///< 最小步长；> 0（触及 ⇒ XM_CONVERGENCE）
+    int64_t       n;          ///< 解分量数；> 0
+    int64_t       maxSteps;   ///< 最大步数；> 0（超限 ⇒ XM_CONVERGENCE）
+    uint8_t       method;     ///< XmOdeMethod；取值须落在枚举内
+    uint8_t       stiffHint;  ///< 1 = 调用方声明刚性（**本版据此返回 XM_UNSUPPORTED**）
+    uint8_t       reserved[6];///< 保留；调用方必须置 0
+} XmOdeOptions;
+
+/**
+ * @brief ODE 求解结果（版本化结构；调用方必须填 `structSize`）。[STABLE]
+ */
+typedef struct XmOdeResult {
+    uint32_t        structSize;    ///< 调用方必须填 sizeof(XmOdeResult)
+    double*         y;             ///< 解缓冲（**调用方提供**；长度 n）
+    int64_t         yCap;          ///< y 的容量（元素个数）；< n ⇒ XM_OVERFLOW
+    int64_t         n;             ///< 解分量数
+    XmErrBound      err;           ///< 误差**上界**：只含 E1 舍入累积部分
+    double          errEstimateAbs;///< 全局截断误差**估计**（**非上界**）
+    double          tEnd;          ///< 终止时刻
+    double          eventTime;     ///< 事件时刻（未触发事件时为 NaN）
+    int64_t         steps;         ///< 接受步数
+    int64_t         rejected;      ///< 拒步数
+    int64_t         rhsEvals;      ///< 右端项求值次数
+    XmOdeStopReason reason;        ///< 停止原因
+    XmCert          cert;          ///< 恒为 XM_CERT_UNVERIFIED（全局误差不可认证）
+    void*           dense;         ///< 稠密输出状态（**库分配**；须经
+                                    ///< XmNumeric_OdeResultFree 释放）
+    uint8_t         reserved[4];   ///< 保留；调用方必须置 0
+} XmOdeResult;
+
+/**
+ * @brief 求解常微分方程初值问题。[STABLE]
+ * @param[in]  opt    选项与问题描述；不可为 NULL。
+ * @param[out] result 结果；失败时**不写任何字段**。
+ * @param[out] reason 停止原因（**诊断出参**：成功与失败**都**写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM opt / result 为空；structSize 不匹配；n <= 0；
+ *                容差非正；maxSteps <= 0；minStep <= 0；t0 == tEnd；y0 为空。
+ * @retval XM_OVERFLOW result->y 为空或 result->yCap < n（此时写入 result->n
+ *                = 所需元素数，调用方扩容后重试）。
+ * @retval XM_UNSUPPORTED 请求的格式本版未实现（XM_ODE_DOP853 / LSODA /
+ *                ARK_IMEX），或 stiffHint = 1（本版只实现非刚性显式格式）。
+ * @retval XM_CONVERGENCE 步数上限耗尽，或步长触及 minStep 下限。
+ * @retval XM_NUMERIC 右端项或事件函数产生非有限值，或回调返回非 XM_OK
+ *                （该状态码**原样传播**）。
+ * @note **`err` 只含 E1 舍入量**（各步局部舍入上界的累加，**不含**误差沿解的
+ *       传播放大 ⇒ 严格意义上**不是**全局误差上界）；全局截断误差在
+ *       `errEstimateAbs`（**估计**），`cert` 恒为 `XM_CERT_UNVERIFIED`
+ *       （盒式头 R1）。传播放大需要解的 Lipschitz 信息，调用方一般给不出
+ *       ⇒ 本层不宣称全局误差界。
+ * @note **有效上界取宽松者**：按 03 篇 §3.1 的 D-22 裁定，用
+ *       `max(err.abs, err.rel·|value|)` 判「误差是否落在界内」。
+ * @note 事件按**符号变化**判定 ⇒ 切向零点不被检出（盒式头 R3）。
+ * @note **失败路径也写 `reason`**：失败时 `result` 一个字段都不写（22 篇
+ *       §3.1），但停止原因（步数上限 / 步长下限 / 非有限值）需要可观测 ⇒
+ *       走**独立诊断出参**，成功与失败都写（10 篇 §2.4「停止原因走独立出参」）。
+ * @note 复用同一个 result 结构前须先调 `XmNumeric_OdeResultFree`（释放稠密
+ *       输出状态），否则旧状态泄漏。
+ * @see XmNumeric_OdeDense, XmNumeric_OdeResultFree
+ */
+XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeStopReason* reason);
+
+/**
+ * @brief 稠密输出：取步内任意时刻的解。[STABLE]
+ * @param[in]  r    求解结果（须含稠密输出状态；即刚完成的求解）。
+ * @param[in]  t    求值时刻（须落在**最后一步**的时间跨度内）。
+ * @param[out] y    解输出（**调用方提供**；长度 r->n）。
+ * @param[out] err  误差上界；成功时恒被写入，失败时不写。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM r / y / err 为空，或 r->n <= 0。
+ * @retval XM_DOMAIN    t 不在最后一步的时间跨度内。
+ * @retval XM_NUMERIC   插值过程中出现非有限值。
+ * @note 稠密输出为**三次 Hermite** 插值（端点值 + 端点导数）⇒ 精度为 O(h⁴)，
+ *       **步内最大误差出现在步中**（端点处等于端点值）⇒ 步内取值的精度**劣于
+ *       步端**（盒式头 R2）。
+ * @note `err` 只含**插值运算的 E1 舍入上界**；插值本身的截断误差属 E4 离散化，
+ *       **不可认证** ⇒ 本接口不宣称误差界（`cert` 恒 UNVERIFIED）。
+ * @see XmNumeric_SolveOde
+ */
+XmStatus XmNumeric_OdeDense(const XmOdeResult* r, double t, double* y, XmErrBound* err);
+
+/**
+ * @brief 释放求解结果持有的库内资源（稠密输出状态）。[STABLE]
+ * @param[in,out] result 目标结果；NULL 时无操作。
+ * @note 释放后 `result->dense` 置 NULL；其余字段**保持不变**（不写结果语义）。
+ * @note 重复调用安全（第二次是空操作）。
+ * @see XmNumeric_SolveOde
+ */
+void XmNumeric_OdeResultFree(XmOdeResult* result);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XMATH_NUMERIC_ODE_H */

@@ -93,8 +93,21 @@ if(XM_MPFR_FOUND)
     target_link_libraries(xmath_geometry_ref_tests PRIVATE xmath_geom ${XM_MPFR_LIBRARIES})
     add_test(NAME xmath_geometry_ref_tests COMMAND xmath_geometry_ref_tests)
     message(STATUS "XMath: L10 的 MPFR 谓词对账已启用（MPFR ${XM_MPFR_VERSION}）")
+
+    # L6 数值方法的层内 MPFR 参照（求积 / 插值 / 求根 / ODE / 微分 / 级数 /
+    # Chebyshev 节点：参照侧用解析可算的闭式值与自写高精度递推）
+    add_executable(xmath_numeric_ref_tests
+        Unit/Numeric/Reference/NumericRef.cpp
+        Unit/Numeric/Reference/TestNumericRef.cpp
+    )
+    target_include_directories(xmath_numeric_ref_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(xmath_numeric_ref_tests PRIVATE ${XM_MPFR_INCLUDE_DIRS})
+    target_link_directories(xmath_numeric_ref_tests PRIVATE ${XM_MPFR_LIBRARY_DIRS})
+    target_link_libraries(xmath_numeric_ref_tests PRIVATE xmath_numeric ${XM_MPFR_LIBRARIES})
+    add_test(NAME xmath_numeric_ref_tests COMMAND xmath_numeric_ref_tests)
+    message(STATUS "XMath: L6 的 MPFR 参照对账已启用（MPFR ${XM_MPFR_VERSION}）")
 else()
-    message(STATUS "XMath: 未找到 MPFR ⇒ L7/L10 的 O1 逐点对账**不构建**（不是通过）")
+    message(STATUS "XMath: 未找到 MPFR ⇒ L6/L7/L10 的 O1 逐点对账**不构建**（不是通过）")
 endif()
 
 # L3 的结构纪律断言（07 篇 §6 锚点 27–29）要扫描源码目录 ⇒ 注入源码根目录
