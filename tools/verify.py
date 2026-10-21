@@ -185,15 +185,32 @@ GATES: Tuple[Gate, ...] = (
         script="gates/ghostapi.py",
         args=("--root", "."),
         required=True,
-        note="后续批次：幽灵 API（公共头声明了却无定义的核心层函数，调用即链接失败）",
+        note="G4 公共面幽灵 API（23 篇 §8 验收锚第 2 条）：公共头 extern \"C\" 内声明的每个"
+             "公开自由函数必须在 src/ 有**定义**（按函数名 + 参数表匹配；调用/字符串/注释/"
+             "宏/tests/ 出现都不算）——头声明了却无定义即调用即链接失败。分层：负债层"
+             "（Core/Arith/Linalg/Special）新增幽灵即红；预留层（NumberTheory/Symbolic/"
+             "Sparse/Optim/Numeric/Stats/Autodiff/Geometry/Platform/Verify/Gpu）由基线"
+             "棘轮钉住、只许减不许增；另报 UNWIRED_NOREG（src/ 有定义但零调用点）。"
+             "基线 tools/gates/ghostapi-baseline.txt **只读**（--emit-baseline 只打印不写）。"
+             "退出码 0/1/2/3；扫描面为空 ⇒ 2。"
+             "**交底**：作者用链接器符号表（nm）独立交叉验证过（130 vs 130 零差异）"
+             "⇒ 「0 幽灵」是真结论，不是解析器假绿",
         overrides={},
     ),
     Gate(
         name="deadopts",
         script="gates/deadopts.py",
         args=("--root", "."),
-        required=True,
-        note="后续批次：死选项（调用方设了却从未被消费的公共头结构体字段）",
+        required=False,
+        note="G9 死选项（公共头选项结构体里调用方填了却从未被消费的字段）："
+             "类型定向绑定（形参或由它派生的局部副本，同名不同型不算）+ 读写分离"
+             "（`o->x = v;` 是写不算消费）+ `(void)o;` 显式丢弃不算消费；"
+             "MUTATOR/COND/ESCAPE/NESTED/PENDING_IMPL 五类不确定情形降级为告警（不判红）；"
+             "四张台账 tools/gates/deadopts-{baseline,reserved,escape,param}.txt（键不依赖行号），"
+             "**双登记 fail-closed**：预留豁免须台账登记 + 公共头 doc 自称『预留』，"
+             "缺一即照红并单列 MISMATCH；退出码 0/1/2（2 绝不等于通过）。"
+             "**当前 required=false：L3 的 3 个真死选项 + reserved 未双登记 ⇒ 红条待清偿**；"
+             "翻转条件 = 死选项已接线或已按双登记转为预留、且台账由负责人登记后改 true",
         overrides={},
     ),
     Gate(

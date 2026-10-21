@@ -13,19 +13,31 @@ CMake 在配置期执行 `verify.py --list` 解析出门禁名并逐件注册 ct
 ```
 tools/
 ├── verify.py          门禁编排器（GATES 表 = 唯一真值源）
-├── lint.py            静态规范门禁
-├── depscan.py         依赖方向门禁
-├── plancheck.py       结构门禁 + 文档索引一致性
+├── lint.py            静态规范门禁（G3）
+├── depscan.py         依赖方向门禁（G3）
+├── plancheck.py       结构门禁 + 文档索引一致性 + 构建目录收敛（L015）
 ├── gbkscan.py         门禁脚本自身的编码可打印性
 ├── lint-bless.txt     豁免台账（当前零数据行）
 ├── README.md          本文件
-└── gates/             后续批次门禁的落位目录（当前只有包标记）
-    └── __init__.py
+└── gates/             ★ 门禁本体的落位目录（每件门禁一个脚本）
+    ├── abi.py         G5 ABI 快照冻结
+    ├── headercheck.py G4 公共头自足性
+    ├── numcheck.py    G7 数值正确性（oracle 交叉校验 + ULP + 收敛阶）
+    ├── bitwise.py     G8 位级可复现
+    ├── ghostapi.py    G4 幽灵 API
+    ├── deadopts.py    G9 死选项
+    ├── benchgate.py   G6 性能回归
+    └── __init__.py    包标记
 ```
 
 XK 的教训：`tools/` 扇出已顶到硬阈 12，之后被迫把新门禁挪进 `tools/gates/`。
-XMath **从一开始就把后续批次的门禁预留在 `tools/gates/`**（GATES 表里它们的
+XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它们的
 `script` 字段一律写成 `gates/<name>.py`），避免重蹈。
+
+`tools/` 根只留**编排器与跨门禁工具**；**门禁本体一律在 `tools/gates/`**。
+`tools/gates/` 是**门禁的设计归属目录**（00 篇 §5 已登记），其数量增长是预期内的
+⇒ plancheck 给它**独立扇出阈值**（软 16 / 硬 24），不靠"登记豁免"
+（豁免是负债登记，不是额度）。
 
 本批次四件门禁按交付清单留在 `tools/` 根：当前 `tools/` 根只有 5 个 `.py`
 （4 件门禁 + 1 个编排器），扣除编排器豁免后计 4 件，**远未触及软阈 8**；
@@ -252,19 +264,16 @@ XMath **从一开始就把后续批次的门禁预留在 `tools/gates/`**（GATE
 
 ## 5. 后续批次（已在 GATES 表留位，**脚本未落地 ⇒ 跳过并报 SKIPPED**）
 
-| 门禁 | 内容 | 落位 |
-|---|---|---|
-| `abi` | G5 ABI 快照冻结（公共头契约与快照逐条比对） | `tools/gates/abi.py` |
-| `ghostapi` | 幽灵 API（声明了却无定义的核心层函数，调用即链接失败） | `tools/gates/ghostapi.py` |
-| `deadopts` | 死选项（调用方设了却从未被消费的公共头结构体字段） | `tools/gates/deadopts.py` |
-| `numcheck` | G7 数值正确性（oracle 交叉校验 + ULP 误差上界 + 收敛阶检验） | `tools/gates/numcheck.py` |
-| `bitwise` | G8 一致性（跨编译器/跨优化级别的位级可复现比对） | `tools/gates/bitwise.py` |
-| `asan` | G2 消毒器（ASan/UBSan/TSan 全绿 + 旗串落地自证） | `tools/gates/asan_gate.py` |
-| `bench` | G6 性能（Release 黄金基准集，回归 > 15% 即失败） | `tools/gates/benchgate.py` |
+| 门禁 | 内容 | 落位 | 状态 |
+|---|---|---|---|
+| `asan` | G2 消毒器（ASan/UBSan/TSan 全绿 + 旗串落地自证） | `tools/gates/asan_gate.py` | **预留**（脚本未落地） |
 
-**这些条目此刻不出现在 `verify.py --list` 里**（CMake 会按 `--list` 逐条注册 ctest，
-指向不存在的脚本会失败）。落地一件就从 GATES 表摘掉"后续批次"标记，
-`--list` 即自动包含它。
+已落地的门禁（`--list` 自动包含，`verify.py` 的 GATES 表是唯一真值源）：
+`plancheck` · `depscan` · `lint` · `gbkscan` · `abi` · `headercheck` ·
+`numcheck` · `bitwise` · `ghostapi` · `deadopts` · `bench`。
+其中 `numcheck` / `bitwise` / `deadopts` / `bench` 标 `required=false`
+——不是"不重要"，而是**当前跑不出结论或红条待清偿**（空洞期，报出、不阻断、
+**绝不被当作通过**；清偿条件写在各自 note 与 26 篇台账）。
 
 ---
 
