@@ -215,6 +215,26 @@ GATES: Tuple[Gate, ...] = (
         overrides={},
     ),
     Gate(
+        name="buildgraph",
+        script="gates/buildgraph.py",
+        args=("--root", "."),
+        required=True,
+        note="G4 构建图（24 篇 §2 = 模块依赖面的范围唯一事实源）："
+             "BG-DEP-1 依赖只向下（每条 CMake 边须 层号(依赖) ≤ 层号(自身)，"
+             "横切层 Verify/Gpu 不参与判定——00 篇 §3.2「层号不表达其依赖次序」）；"
+             "BG-DEP-2 CMake 边集与 24 篇 §2 依赖表**逐条一致**（少一条/多一条都报，"
+             "§3 在册 allow 例外只豁免「多一条」）；BG-DEP-3 层号表每个模块"
+             "**有且仅有一个**构建目标（缺失即「文档说 12 层、构建只做 11 层」）；"
+             "BG-DEP-4 构建自称的层号须等于 tools/depscan.py 的 LAYERS[模块]；"
+             "BG-REG **在盘 .cpp 必须逐个登记进本层册**（禁 glob 的反面：漏登记 ⇒ "
+             "该实现永不编译 ⇒ 功能静默缺失）+ BG-REG-STALE 反向查陈旧登记；"
+             "判据失效（表读不出/列不齐/层号表取不到）一律**判红**不静默放过；"
+             "退出码 0/1/2/3。**required=true**：本门禁报的都是真缺陷，"
+             "不是「跑不出结论」的空洞（2026-10-21 实测：它当场抓出了 D-23 的"
+             "L5→L6 向上依赖残留与 L1 数论无构建目标两个真缺陷）",
+        overrides={},
+    ),
+    Gate(
         name="asan",
         script="gates/asan_gate.py",
         args=("--root", "."),

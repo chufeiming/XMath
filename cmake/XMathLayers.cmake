@@ -130,7 +130,7 @@ xmath_finalize_layer(xmath_gpu)
 #
 # ⚠ **本表必须与 `txt/XMath/24_内核边界评审与模块归属.md` §2 的依赖表逐条一致**
 #   —— 24 篇 §2 是模块依赖面的**范围唯一事实源**。两者不一致时以 24 篇 §2 为准，
-#   并由层序门禁 `tools/gates/layerdeps.py` 判红（此前无门禁覆盖 CMake 层图，
+#   并由构建图门禁 `tools/gates/buildgraph.py` 判红（此前无门禁覆盖 CMake 层图，
 #   致使 24 篇早已"R2 修正"删掉的 L5→L6 向上依赖边一直留在构建里，见 D-23）。
 target_link_libraries(xmath_arith     PUBLIC xmath_core)
 target_link_libraries(xmath_numtheory PUBLIC xmath_core xmath_arith)
