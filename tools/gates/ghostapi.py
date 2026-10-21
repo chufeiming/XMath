@@ -24,16 +24,37 @@ XMath — 工业级数学库内核引擎
     基线即红并指名是哪个头新增的；低于基线不判红，那是清偿）。基线**只由人更新**
     （--emit-baseline 只打印候选行、不写文件）：基线自 rewrite 即假绿，XK 栽过
     "基线被工具自己重新生成，于是门禁转绿"。
+
+    **通用声明面上提（rev2）**：命名规范要管住"根本没有 Xm 前缀"的名字，而导出面
+    抽取器只认 Xm*。这段扫描原先住在 tools/lint.py 里，等于给仓库埋下**第三套解析
+    器**的种子：下一个消费者会再写一份，两份口径迟早分叉，而分叉的方向恰好是
+    "少查的那件门禁全绿"。故上提为公开函数 scan_declarations，与导出面共用同一
+    个 Xm* 候选扫描器与同一批判据基元（括号配对、返回类型成立、typedef/模板语境、
+    函数指针形态）。
+
+    **抗 TOCTOU（rev2）**：门禁与并行组员同时跑在同一棵树上，组员删文件（合并、
+    改名）会让"列目录 → 读文件"之间的窗口里文件消失 ⇒ 未捕获的 FileNotFoundError
+    ⇒ **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清是
+    "判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。故读文件时**只吞
+    FileNotFoundError**（跳过该文件并计数），权限/编码等其它 IO 错误照旧抛出。
 依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）+ 同仓 tools/depscan.py
         （层号表，单一真值源；读不到时按最严一侧降级）
 导出:   CLI：ghostapi.py --root <源码根> [--emit-baseline] [--selftest]
+        公开函数（供其它门禁复用，**单一真值源**）：scan_header（导出面）、
+        scan_declarations（通用声明面，不限名字前缀）、type_span_before（返回类
+        型文本的跨度）、read_text_or_none（抗 TOCTOU 读）
 不变量: 1) 扫描面为空（0 个公共头或 0 个导出符号）时退出码为 2（未跑不等于通过）；
         2) 基线**只读**：--emit-baseline 只打印不写文件；
         3) 判定只认"函数名 + 参数表"的**定义**，调用/字符串/注释/宏/tests/ 出现不算；
-        4) 打印字面量只含 GBK 可编码字符（管道下不崩）。
+        4) 打印字面量只含 GBK 可编码字符（管道下不崩）；
+        5) 列举后文件消失 ⇒ 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）；
+        6) scan_header 与 scan_declarations 共用同一个 Xm* 候选扫描器（同源同口径）。
 线程:   单线程（离线工具）
 变更:
     2026-10-21  rev1  初版（G4 幽灵 API：声明-定义镜像 + 分层棘轮 + 未接线导出）。
+    2026-10-21  rev2  新增公开 scan_declarations（通用声明面，自 tools/lint.py 上提，
+                消灭第三套解析器）+ 声明带"语句首行"锚点 + 抗 TOCTOU（文件消失即
+                跳过并计数，不崩）。
 ==============================================================================*/
 """
 
@@ -42,7 +63,7 @@ import os
 import re
 import sys
 import tempfile
-from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 # dont_write_bytecode：门禁跑完不该在仓里落下 __pycache__（构建产物不入源码树）。
 sys.dont_write_bytecode = True
@@ -155,6 +176,19 @@ class Export(NamedTuple):
     line: int                  # 声明所在行号（1 基）
 
 
+class Declaration(NamedTuple):
+    """一条自由函数声明（原型）。
+
+    line   = **函数名**所在行（1 基）——"声明在哪一行"的既有口径。
+    anchor = **语句首行**（返回类型所在行）——Doxygen 邻接判定的锚点。
+            两者不同的情形：返回类型单独占一行（Doxygen 块紧邻的是**语句**，
+            不是函数名）。锚在函数名上会把这种写法判成"缺 Doxygen"——假红。
+    """
+    name: str
+    line: int
+    anchor: int
+
+
 class Issue(NamedTuple):
     """一条判据发现。"""
     rule: str
@@ -184,6 +218,7 @@ class ScanResult(NamedTuple):
     def_internal: int           # 其中不是公共面导出的（内部辅助）数量
     decl_outside_extern_c: int  # extern "C" 之外的 Xm* 声明数（不计入导出面）
     inline_in_header: int       # 头内 inline 定义数（不计入导出面）
+    vanished: Tuple[str, ...] = ()   # 列举后消失、因而未读到的文件（TOCTOU）
 
 
 # ── 通用工具 ───────────────────────────────────────────────────────────────
@@ -192,6 +227,22 @@ def read_text(path: str) -> str:
     """读文件（UTF-8，坏字节替换）。门禁不因编码问题崩掉。"""
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         return f.read()
+
+
+def read_text_or_none(path: str) -> Optional[str]:
+    """读文件；文件**已消失**（FileNotFoundError）时返回 None。
+
+    为什么要有它：门禁与并行组员同时跑在同一棵树上，"列目录 → 读文件"之间组员
+    删了文件（合并、改名）⇒ 未捕获的 FileNotFoundError ⇒ **门禁崩掉**（退出码
+    非 0、无任何报告）。上层看到的是"门禁红了"，却分不清是"判据失败"还是
+    "工具崩了"——那是最坏的一类不可诊断失败。
+    **只吞 FileNotFoundError**：权限、编码等其它 IO 错误照旧抛出——吞掉它们
+    等于把"读不到"伪装成"读过了"。
+    """
+    try:
+        return read_text(path)
+    except FileNotFoundError:
+        return None
 
 
 def rel_of(root: str, path: str) -> str:
@@ -299,8 +350,19 @@ def match_paren(code: str, open_idx: int) -> Optional[int]:
     return None
 
 
-def type_text_before(code: str, name_start: int) -> str:
-    """取函数名之前的**返回类型文本**（从名字往回扫类型字符）。
+def type_span_before(code: str, name_start: int) -> Tuple[int, int]:
+    """取函数名之前**返回类型文本**在 code 中的 (起, 止) 下标（止为开区间）。
+
+    为什么要有"起"：Doxygen 邻接判定的锚点是**语句首行**（返回类型所在行），
+    不是函数名所在行。返回类型单独占一行时
+
+        /**
+         * @brief ...
+         */
+        XmStatus
+        XmA_Cross(int32_t x);
+
+    Doxygen 块紧邻的是**语句**；锚在函数名上会判"缺 Doxygen"——假红。
 
     为什么不能用"上一个分号"当语句起点：预处理指令与文件开头都没有分号，往回
     找分号会一路跨过 #include 与盒式头，把返回类型算成一堆无关文本，于是文件
@@ -324,6 +386,15 @@ def type_text_before(code: str, name_start: int) -> str:
             start = i + 1
             continue
         break
+    return start, end
+
+
+def type_text_before(code: str, name_start: int) -> str:
+    """取函数名之前的**返回类型文本**（从名字往回扫类型字符）。
+
+    扫描规则见 type_span_before（本函数是它的文本视图）。
+    """
+    start, end = type_span_before(code, name_start)
     return code[start:end]
 
 
@@ -453,21 +524,28 @@ def body_follows(code: str, close_idx: int) -> bool:
 
 # ── 公共头扫描：导出面 ─────────────────────────────────────────────────────
 
-def scan_header(code: str, raw_spans: Sequence[Tuple[int, int]]) -> Tuple[List[Tuple[str, str, int]],
-                                                                       int, int]:
-    """扫一个公共头的导出面。
+class _XmCandidate(NamedTuple):
+    """一个 Xm* 声明候选（尚未按跨度/语境过滤）。"""
+    name: str
+    args: str          # 参数表原文
+    line: int          # 函数名所在行
+    anchor: int        # 语句首行（返回类型所在行）
+    in_span: bool      # 是否落在给定的 extern "C" 跨度内
+    is_decl: bool      # 参数表之后是 ';'（原型）
+    is_def: bool       # 参数表之后是 '{'（头内 inline 定义）
+    typedef_ctx: bool  # 函数指针 typedef 语境
+    func_ptr: bool     # (*Name) 形态的函数指针类型
+    type_ok: bool      # 返回类型成立（否则是调用不是声明）
+    template_ctx: bool # 模板语境
 
-    返回 (声明列表[(函数名, 参数表原文, 行号)], extern "C" 之外的声明数,
-    头内 inline 定义数)。
+
+def _iter_xm_candidates(code: str, spans: Sequence[Tuple[int, int]]) -> Iterator[_XmCandidate]:
+    """扫 Xm* 声明候选。**唯一实现**。
+
+    为什么抽出来：scan_header（导出面）与 scan_declarations（通用声明面）是两个
+    消费方，各写一套解析器必然出现"这个门禁说 184、那个门禁说 163"的静默分叉，
+    而分叉的方向恰好是"少查的那件门禁全绿"。
     """
-    decls: List[Tuple[str, str, int]] = []
-    outside = 0
-    inline_defs = 0
-    spans = list(raw_spans)
-
-    def in_span(pos: int) -> bool:
-        return any(s <= pos < e for (s, e) in spans)
-
     for m in RE_XM_CALL.finditer(code):
         name = m.group(0)
         k = m.end()
@@ -483,26 +561,159 @@ def scan_header(code: str, raw_spans: Sequence[Tuple[int, int]]) -> Tuple[List[T
             j += 1
         if j >= len(code):
             continue
-        is_decl = (code[j] == ";")
-        is_def = body_follows(code, close)
-        if is_def:
+        line = code.count("\n", 0, m.start()) + 1
+        tstart, tend = type_span_before(code, m.start())
+        # 语句首行 = 返回类型文本的所在行；类型文本为空（不是声明）时退回函数名行。
+        anchor = (code.count("\n", 0, tstart) + 1) if tend > tstart else line
+        yield _XmCandidate(
+            name=name,
+            args=code[k + 1:close],
+            line=line,
+            anchor=anchor,
+            in_span=any(s <= m.start() < e for (s, e) in spans),
+            is_decl=(code[j] == ";"),
+            is_def=body_follows(code, close),
+            typedef_ctx=in_typedef_context(code, m.start()),
+            func_ptr=bool(RE_FUNC_PTR_TAIL.search(code[max(0, m.start() - 8):m.start()])),
+            type_ok=return_type_ok(code, m.start()),
+            template_ctx=in_template_context(code, m.start()),
+        )
+
+
+def scan_header(code: str, raw_spans: Sequence[Tuple[int, int]]) -> Tuple[List[Tuple[str, str, int]],
+                                                                       int, int]:
+    """扫一个公共头的导出面。
+
+    返回 (声明列表[(函数名, 参数表原文, 行号)], extern "C" 之外的声明数,
+    头内 inline 定义数)。
+    """
+    decls: List[Tuple[str, str, int]] = []
+    outside = 0
+    inline_defs = 0
+    for c in _iter_xm_candidates(code, raw_spans):
+        if c.is_def:
             inline_defs += 1
-        if not is_decl:
+        if not c.is_decl:
             continue
-        if in_typedef_context(code, m.start()):
+        if c.typedef_ctx:
             continue                                  # 函数指针 typedef 不是函数声明
-        if RE_FUNC_PTR_TAIL.search(code[max(0, m.start() - 8):m.start()]):
+        if c.func_ptr:
             continue                                  # (*Name) 形态的函数指针类型
-        if not return_type_ok(code, m.start()):
+        if not c.type_ok:
             continue                                  # 返回类型不成立：这是调用不是声明
-        if in_template_context(code, m.start()):
+        if c.template_ctx:
             continue                                  # 模板声明不产生 C 链接符号
-        if not in_span(m.start()):
+        if not c.in_span:
             outside += 1
             continue
-        line = code.count("\n", 0, m.start()) + 1
-        decls.append((name, code[k + 1:close], line))
+        decls.append((c.name, c.args, c.line))
     return decls, outside, inline_defs
+
+
+# ── 通用声明面（不限名字前缀）──────────────────────────────────────────────
+
+# 通用声明名模式：标识符后紧跟左括号。**排除** `::` / `.` / `->` / `~` 之前的
+# 名字——限定名与成员访问不是自由函数声明（故用负向先行断言挡掉）。
+RE_IDENT_CALL = re.compile(r"(?<![\w:.>~])([A-Za-z_]\w*)\s*\(")
+# 全大写名是宏（XM_CHECK / XM_OK），不是函数声明。
+RE_MACRO_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+# 不得当函数名的 C++ 关键字：**NOT_A_TYPE 与关键字表的并集**。
+# 为什么是并集：少收一个关键字，就可能把"类/命名空间/模板形参"之类的构造当成
+# 自由函数声明——那是**放宽判据**（假红）。两份表各管一段（NOT_A_TYPE 管"出现在
+# 返回类型位置"的关键字，本表管"出现在名字位置"的关键字），合起来才是完整的
+# 名字黑名单。
+CPP_RESERVED_NAMES: FrozenSet[str] = frozenset(NOT_A_TYPE) | frozenset({
+    "try", "catch", "public", "private", "protected", "friend", "using",
+    "namespace", "typedef", "struct", "union", "enum", "class",
+})
+
+
+def _directive_lines(code: str) -> Set[int]:
+    """预处理指令所在的行号集合（含反斜杠续行）。
+
+    为什么要单独标出来：`#define` 的宏体里出现的 `名字(...)` 不是函数声明。
+    """
+    out: Set[int] = set()
+    lines = code.split("\n")
+    i = 0
+    while i < len(lines):
+        if not lines[i].lstrip().startswith("#"):
+            i += 1
+            continue
+        out.add(i + 1)
+        while i + 1 < len(lines) and lines[i].rstrip().endswith("\\"):
+            i += 1
+            out.add(i + 1)
+        i += 1
+    return out
+
+
+def _scan_generic_decls(code: str) -> List[Declaration]:
+    """非 Xm* 的自由函数声明（命名规范的检查面）。
+
+    判据与 Xm* 那一段**同源**：同一个括号配对、同一个返回类型成立判据、同一批
+    语境排除（typedef / 函数指针 / 模板），只把"名字"这一步放宽到任意标识符。
+    """
+    out: List[Declaration] = []
+    directives = _directive_lines(code)
+    for m in RE_IDENT_CALL.finditer(code):
+        name = m.group(1)
+        if name.startswith("Xm"):
+            continue                        # Xm* 归导出面扫描，避免重复计
+        if name in CPP_RESERVED_NAMES:
+            continue                        # 关键字不是函数名
+        if RE_MACRO_NAME.match(name):
+            continue                        # 宏调用不是函数声明
+        line = code.count("\n", 0, m.start()) + 1
+        if line in directives:
+            continue                        # 宏体里的调用不是声明
+        open_idx = m.end() - 1              # RE_IDENT_CALL 已吃掉左括号
+        close = match_paren(code, open_idx)
+        if close is None:
+            continue
+        j = close + 1
+        while j < len(code) and code[j] in " \t\r\n":
+            j += 1
+        if j >= len(code) or code[j] != ";":
+            continue                        # 不是原型（是定义或调用）
+        if in_typedef_context(code, m.start()):
+            continue                        # 函数指针 typedef 不是函数声明
+        if RE_FUNC_PTR_TAIL.search(code[max(0, m.start() - 8):m.start()]):
+            continue                        # (*Name) 形态的函数指针类型
+        if not return_type_ok(code, m.start()):
+            continue                        # 返回类型不成立：这是调用不是声明
+        if in_template_context(code, m.start()):
+            continue                        # 模板声明不产生 C 链接符号
+        tstart, tend = type_span_before(code, m.start())
+        anchor = (code.count("\n", 0, tstart) + 1) if tend > tstart else line
+        out.append(Declaration(name, line, anchor))
+    return out
+
+
+def scan_declarations(code: str) -> List[Declaration]:
+    """扫一份代码里**全部**自由函数声明（**不限名字前缀**）。
+
+    返回 Declaration 列表，按 (函数名所在行, 函数名) 排序。
+
+    **为什么要公开**：命名规范（tools/lint.py 的 L002）要管住"根本没有 Xm 前缀"
+    的名字，而导出面抽取器只认 Xm*。这段扫描原先住在 lint.py 里，等于给仓库埋下
+    **第三套解析器**的种子：下一个消费者会再写一份，两份口径迟早分叉，而分叉的
+    方向恰好是"少查的那件门禁全绿"。故上提到本模块，与导出面共用同一个 Xm* 候选
+    扫描器和同一批判据基元。
+
+    与 scan_header 的口径差：scan_header 只认 Xm* 且按 extern "C" 跨度分导出面；
+    本函数认**全部**自由函数声明（Xm* 与非 Xm* 都算），跨度不限（全文件）。
+    """
+    out: List[Declaration] = []
+    for c in _iter_xm_candidates(code, [(0, len(code))]):
+        if not c.is_decl:
+            continue
+        if c.typedef_ctx or c.func_ptr or not c.type_ok or c.template_ctx:
+            continue
+        out.append(Declaration(c.name, c.line, c.anchor))
+    out.extend(_scan_generic_decls(code))
+    return sorted(out, key=lambda d: (d.line, d.name))
 
 
 # ── src/ 扫描：定义与调用点 ────────────────────────────────────────────────
@@ -578,9 +789,15 @@ def list_sources(root: str) -> List[Tuple[str, str]]:
 # ── 主扫描 ─────────────────────────────────────────────────────────────────
 
 def scan_repo(root: str) -> ScanResult:
-    """扫全仓：公共头导出面 vs src/ 定义面。"""
+    """扫全仓：公共头导出面 vs src/ 定义面。
+
+    **抗 TOCTOU**：文件在"列举 → 读取"之间被并行组员删掉时**跳过该文件**并
+    记进 vanished（报告里会有一条汇总提示），**不得崩**——崩掉的话上层只看到
+    "门禁红了"，分不清是判据失败还是工具崩了。
+    """
     headers = list_public_headers(root)
     sources = list_sources(root)
+    vanished: List[str] = []
 
     # ① 公共头：导出面
     raw: Dict[str, Tuple[str, str, int]] = {}       # (name, sig) -> (header, args, line)
@@ -588,7 +805,10 @@ def scan_repo(root: str) -> ScanResult:
     outside = 0
     inline_defs = 0
     for rel, full in headers:
-        rawtext = read_text(full)
+        rawtext = read_text_or_none(full)
+        if rawtext is None:
+            vanished.append(rel)                     # 文件已消失：跳过，不崩
+            continue
         cm = mask_comments(rawtext)
         code = mask_strings(cm)
         spans = extern_c_spans(cm)
@@ -615,7 +835,11 @@ def scan_repo(root: str) -> ScanResult:
     defs: Dict[Tuple[str, Tuple[str, ...]], List[str]] = {}
     calls: Dict[str, int] = {}
     for rel, full in sources:
-        code = mask_strings(mask_comments(read_text(full)))
+        text = read_text_or_none(full)
+        if text is None:
+            vanished.append(rel)                     # 文件已消失：跳过，不崩
+            continue
+        code = mask_strings(mask_comments(text))
         f_defs, f_calls = scan_source_defs(code)
         for key, where in f_defs.items():
             defs.setdefault(key, []).append(rel)
@@ -669,7 +893,8 @@ def scan_repo(root: str) -> ScanResult:
                       unwired=unwired, header_count=len(headers),
                       src_file_count=len(sources), def_total=def_total,
                       def_internal=def_internal,
-                      decl_outside_extern_c=outside, inline_in_header=inline_defs)
+                      decl_outside_extern_c=outside, inline_in_header=inline_defs,
+                      vanished=tuple(sorted(vanished)))
 
 
 # ── 基线 ───────────────────────────────────────────────────────────────────
@@ -777,6 +1002,11 @@ def report(scan: ScanResult, issues: Sequence[Issue], root: str) -> None:
     if scan.inline_in_header:
         print("ghostapi: 注意：头内 inline 定义 %d 个，不计入导出面"
               % scan.inline_in_header)
+    if scan.vanished:
+        # 汇总提示：不得因为并行组员删了文件就崩（崩了上层分不清"判红"与"崩了"）。
+        print("ghostapi: 跳过 %d 个已消失的文件（列举与读取之间被并行删除；"
+              "按未读处理，不判红）：%s"
+              % (len(scan.vanished), "、".join(scan.vanished)))
 
     # ── 分层分类结果 ──
     debt_mods = sorted(m for m, c in LAYER_CLASS.items() if c == CLASS_DEBT)
@@ -1114,6 +1344,50 @@ def selftest() -> int:
                            "int32_t XmCore_Wired(int32_t x)\n{\n    return x;\n}\n"})
         expect(run(root, [], quiet=True) == EXIT_PASS,
                "GR-N1：声明与实现齐备时必须返回退出码 0")
+
+    # ── GS：通用声明面（scan_declarations）——"单一真值源"的自证 ──
+    # ① 非 Xm 前缀的声明必须被抽到（命名规范的牙齿）；
+    # ② Xm* 那一段的条数必须与 scan_header 一致（同源同口径，不分叉）；
+    # ③ 锚点必须是**语句首行**（返回类型所在行），不是函数名所在行。
+    expect(any(d.name == "helperFn"
+               for d in scan_declarations("void helperFn(int32_t x);\n")),
+           "GS-P1：scan_declarations 必须抽到非 Xm 前缀的自由函数声明")
+    probe = mask_strings(mask_comments(
+        _hdr("Probe", "int32_t XmCore_Probe(int32_t x);\n")))
+    hdr_decls, _out_probe, _inl_probe = scan_header(probe, [(0, len(probe))])
+    gen_xm = [d for d in scan_declarations(probe) if d.name.startswith("Xm")]
+    expect(len(gen_xm) == len(hdr_decls),
+           "GS-N1：scan_declarations 的 Xm* 条数必须与 scan_header 相同")
+    expect([(d.name, d.line, d.anchor)
+            for d in scan_declarations("XmStatus\nXmA_Cross(int32_t x);\n")]
+           == [("XmA_Cross", 2, 1)],
+           "GS-P2：锚点必须是语句首行（返回类型所在行），不是函数名所在行")
+
+    # ── GT：TOCTOU——文件在"列举后、读取前"被删 ⇒ 不得崩溃 ──
+    with tempfile.TemporaryDirectory(prefix="xmath_ghostapi_st_gt_") as tmp:
+        root = _make_repo(tmp,
+                          {"include/XMath/Core/Wired.h": decl_with_def},
+                          {"src/Core/Wired.cpp":
+                           BOX % "Wired.cpp" +
+                           "int32_t XmCore_Wired(int32_t x)\n{\n    return x;\n}\n"})
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            res = scan_repo(root)
+        finally:
+            globals()["read_text"] = orig_read
+        expect(len(res.vanished) == 2,
+               "GT-P1：两个被删文件都必须被记为已消失（且不得崩溃）")
+        expect(len(res.exports) == 0,
+               "GT-N1：没读到公共头 ⇒ 不得报幽灵（读不到 ≠ 缺定义）")
 
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))

@@ -20,18 +20,46 @@ XMath — 工业级数学库内核引擎
    Doxygen，门禁不会喊疼——那是"没查"伪装成"通过"。plancheck 的镜像判据已于
    rev2 改用同一个抽取器；两件门禁各写一套解析器，必然出现"这个门禁说 184、
    那个门禁说 163"的静默分叉，而分叉的方向恰好是"少查的那件门禁全绿"。
+
+   **通用声明面已上提（rev3）**：非 Xm* 的自由函数声明扫描（rev2 起住在本文件里）
+   等于给仓库埋下**第三套解析器**的种子——下一个消费者会再写一份，两份口径迟早
+   分叉，而分叉的方向恰好是"少查的那件门禁全绿"。现改为调用 tools/gates/
+   ghostapi.py 的公开函数 scan_declarations：它与导出面共用同一个 Xm* 候选扫描
+   器和同一批判据基元（括号配对、返回类型成立、typedef/模板语境、函数指针形态）。
+
+   **Doxygen 邻接锚到语句首行（rev3）**：返回类型单独占一行时
+
+       /**
+        * @brief ...
+        */
+       XmStatus
+       XmA_Cross(int32_t x);
+
+   Doxygen 块紧邻的是**语句**而不是函数名。锚在函数名所在行会判"缺 Doxygen"
+   ——那是假红（当前仓内 36 个公共头 0 处此写法，故是**潜伏**假红点而非现红）。
+
+   **抗 TOCTOU（rev3）**：门禁与并行组员同时跑在同一棵树上，组员删文件（合并、
+   改名）会让"列目录 → 读文件"之间的窗口里文件消失 ⇒ 未捕获的 FileNotFoundError
+   ⇒ **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+   是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。故读文件时**只吞
+   FileNotFoundError**（跳过该文件并在报告里给一条汇总提示），权限/编码等其它
+   IO 错误照旧抛出（吞掉它们等于把"读不到"伪装成"读过了"）。
 依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）+ 同仓
         tools/gates/ghostapi.py（公开声明抽取器的**单一真值源**）
 导出:   CLI：lint.py --root <源码根> [--strict] [--bless <台账>] [--selftest]
 不变量: 1) ERROR 级违例使退出码为 1；2) 扫描面为空时退出码为 2（未跑不等于通过）；
         3) 豁免降级只把 ERROR 变 WARN，绝不删除违规；
         4) 公开声明抽取器取不到时**判红**（判据失效的默认方向是保守的一侧，
-        不是"没查就是过"）。
+        不是"没查就是过"）；
+        5) 文件在列举后消失 ⇒ 跳过并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
    2026-10-21  rev2  公开声明抽取器改用 tools/gates/ghostapi.py（修"参数表跨行"
                 漏检：L002/L006 此前对跨行声明静默放过）。
+   2026-10-21  rev3  通用声明面上提到 ghostapi.scan_declarations（消灭第三套解析
+                器）+ Doxygen 邻接锚到语句首行（修跨行返回类型的假红）+ 抗 TOCTOU
+                （文件在列举后消失 ⇒ 跳过并计数，不崩）。
 ==============================================================================*/
 """
 
@@ -109,6 +137,55 @@ def read_text(path: str) -> str:
     """读文件（UTF-8，坏字节替换）。门禁不因编码问题崩掉。"""
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         return f.read()
+
+
+class SourceCache:
+    """源文本缓存；文件在"列举后、读取前"被删时**跳过并记账**，不得崩。
+
+    为什么要有它：门禁与并行组员同时跑在同一棵树上，组员删文件（合并、改名）
+    会让"列目录 → 读文件"之间的窗口里文件消失 ⇒ 未捕获的 FileNotFoundError ⇒
+    **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清是
+    "判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+
+    **只吞 FileNotFoundError**：权限、编码等其它 IO 错误照旧抛出——吞掉它们
+    等于把"读不到"伪装成"读过了"，那比崩掉更坏（崩掉至少看得见）。
+
+    顺带的好处：一个文件只读一次（此前每个文件被重复读 2~5 遍）。
+    """
+
+    def __init__(self) -> None:
+        self._text: Dict[str, Optional[str]] = {}
+        self.vanished: Set[str] = set()
+
+    def get(self, rel: str, full: str) -> Optional[str]:
+        """取源文本；文件已消失时返回 None（并记进 vanished）。"""
+        if rel in self._text:
+            return self._text[rel]
+        try:
+            text = read_text(full)
+        except FileNotFoundError:
+            self.vanished.add(rel)
+            text = None
+        self._text[rel] = text
+        return text
+
+
+def vanished_hint(files: Sequence[str]) -> str:
+    """已消失文件的汇总提示（**不判红**：并行改动中的瞬时状态，不是代码缺陷）。
+
+    为什么只提示不判红：文件被删是**别的组员**正在干活，不是本仓的代码缺陷；
+    判红会让并行期噪声淹没真违规。但也**不能一声不响**——"没查"必须与"通过"
+    区分得开。
+    """
+    n = len(files)
+    if not n:
+        return ""
+    names = sorted(files)
+    shown = names[:5]
+    more = " 等" if n > len(shown) else ""
+    return ("lint: 跳过 %d 个已消失的文件（列举与读取之间被并行删除；"
+            "按未读处理，不判红）：%s%s"
+            % (n, "、".join(shown), more))
 
 
 class Comment(NamedTuple):
@@ -248,123 +325,55 @@ def is_xm_name(name: str) -> bool:
             return False
     return True
 
-# 关键字：出现在"返回类型位置"时不是类型，不能当声明判据。
-CPP_KEYWORDS = frozenset({
-    "if", "for", "while", "switch", "return", "sizeof", "new", "delete", "throw",
-    "try", "catch", "case", "do", "else", "break", "continue", "defined",
-    "static_assert", "decltype", "noexcept", "alignof", "operator", "template",
-    "typename", "requires", "co_await", "co_yield", "and", "or", "not",
-    "public", "private", "protected", "friend", "using", "namespace",
-    "typedef", "struct", "union", "enum", "class",
-})
-
-# 通用声明名模式：标识符后紧跟左括号。**排除** `::` / `.` / `->` / `~` 之前的
-# 名字——限定名与成员访问不是自由函数声明（故用负向先行断言挡掉）。
-RE_IDENT_CALL = re.compile(r"(?<![\w:.>~])([A-Za-z_]\w*)\s*\(")
-# 全大写名是宏（XM_CHECK / XM_OK），不是函数声明。
-RE_MACRO_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# 关键字黑名单、通用声明名模式、全大写宏名模式：**rev3 起已上提到
+# tools/gates/ghostapi.py**（CPP_RESERVED_NAMES / RE_IDENT_CALL / RE_MACRO_NAME）。
+# 为什么上提：它们是"通用声明面"扫描的一部分，留在本文件里就等于给仓库留一份
+# 可以被第三个消费者复制的副本——副本一多，口径迟早分叉。
 
 
 # ── 公开函数声明抽取器（单一真值源：tools/gates/ghostapi.py）──────────────
 #
 # **rev2 之前本文件自带一套抽取器**，它要求"分号与标识符同行"，于是**参数表跨行**
-# 的声明整条漏掉（L002/L006 对其静默放过）。现在改用 ghostapi 的抽取器：它按
+# 的声明整条漏掉（L002/L006 对其静默放过）。rev2 起改用 ghostapi 的抽取器：它按
 # `(` 与 `)` **配对**定位参数表，跨几行都不漏。
 #
 # **为什么不自己再写一份解析器**：plancheck 的镜像判据（rev2 起）已经改用
 # ghostapi 的抽取器。两件门禁各写一套解析器，必然出现"这个门禁说 184、那个门禁
 # 说 163"的静默分叉，而分叉的方向恰好是"少查的那件门禁全绿"。
 #
-# **本函数是两段并集**（缺一不可）：
-#   ① Xm* 公开声明 —— 直接调 ghostapi.scan_header（**与 plancheck 同一个函数、
-#      同一口径**：全文件跨度，不限 extern "C"），故 L002/L006 与镜像判据
-#      天生一致，不会分叉；
-#   ② 非 Xm* 声明 —— L002 的牙齿。命名规则要能管住"根本没有 Xm 前缀"的名字，
-#      而 ghostapi 的抽取器是**导出面**抽取器（只认 Xm*），故这一段复用它的
-#      **判据基元**（括号配对、返回类型成立、typedef/模板语境、函数指针形态），
-#      只把"名字"这一步放宽到任意标识符。
+# **rev3：通用声明面也上提了**。非 Xm* 的自由函数声明扫描（rev2 起住在本文件
+# 里）等于给仓库埋下**第三套解析器**的种子：下一个消费者会再写一份，两份口径迟早
+# 分叉，而分叉的方向恰好是"少查的那件门禁全绿"。现在两段都在
+# ghostapi.scan_declarations 里（Xm* 与非 Xm* 共用同一个候选扫描器、同一批判据
+# 基元），本文件只做调用。随之移走的还有 RE_IDENT_CALL / RE_MACRO_NAME /
+# CPP_KEYWORDS（关键字黑名单 = ghostapi.NOT_A_TYPE ∪ ghostapi.CPP_RESERVED_NAMES，
+# **并集**是判据强度所在，少收一个关键字就可能造出假红）。
 #
-# 两段按名字前缀天然不相交（Xm* 归①、其余归②），故并集无需去重。
+# **变异测试替换点**：iter_declarations 是"公开声明抽取器"的**唯一入口**；把它换回
+# rev2 之前的旧实现（`git show HEAD~1:tools/lint.py`）⇒ 跨行声明漏检的 5 条用例
+# （L002-P2 / L006-P3 / DECL-P1 / CROSS-E2E-L002 / CROSS-E2E-L006）必须失败。
+# 判据只有一个入口 ⇒ 变异点唯一 ⇒ 变异结果可复现。
 
-def _decls_xm(code: str) -> List[Tuple[int, str]]:
-    """Xm* 公开声明（走 ghostapi 的抽取器；全文件跨度，不限 extern "C"）。
+def iter_declarations(code: str) -> List["ghostapi.Declaration"]:
+    """全部自由函数声明（含**参数表跨行**的），带"名字行"与"语句首行"锚点。
 
-    口径与 tools/plancheck.py 的 header_declarations 第①趟**逐字一致**：
-    两件门禁因此不会各报各的声明数。
+    code 入参是已挖空注释与字符串的代码文本（lint.scan_source 的产物）。
+    判定细则（返回类型成立、不是宏/调用/函数指针/模板）全部取自
+    tools/gates/ghostapi.py 的判据基元——见上文"单一真值源"说明。
     """
     if ghostapi is None:
         return []
-    decls, _outside, _inline = ghostapi.scan_header(code, [(0, len(code))])
-    return [(line, name) for (name, _args, line) in decls]
-
-
-def _directive_lines(code: str) -> Set[int]:
-    """预处理指令所在的行号集合（含反斜杠续行）。
-
-    为什么要单独标出来：`#define` 的宏体里出现的 `名字(...)` 不是函数声明。
-    旧抽取器靠"跳过以 # 开头的行"避开它；这里要把**续行**一起算进去。
-    """
-    out: Set[int] = set()
-    lines = code.split("\n")
-    i = 0
-    while i < len(lines):
-        if not lines[i].lstrip().startswith("#"):
-            i += 1
-            continue
-        out.add(i + 1)
-        while i + 1 < len(lines) and lines[i].rstrip().endswith("\\"):
-            i += 1
-            out.add(i + 1)
-        i += 1
-    return out
-
-
-def _decls_non_xm(code: str) -> List[Tuple[int, str]]:
-    """非 Xm* 的自由函数声明（L002 的检查面）。"""
-    if ghostapi is None:
-        return []
-    out: List[Tuple[int, str]] = []
-    directives = _directive_lines(code)
-    for m in RE_IDENT_CALL.finditer(code):
-        name = m.group(1)
-        if name.startswith("Xm"):
-            continue                        # Xm* 归 _decls_xm，避免重复计
-        if name in CPP_KEYWORDS or name in ghostapi.NOT_A_TYPE:
-            continue                        # 关键字不是返回类型
-        if RE_MACRO_NAME.match(name):
-            continue                        # 宏调用不是函数声明
-        line = code.count("\n", 0, m.start()) + 1
-        if line in directives:
-            continue                        # 宏体里的调用不是声明
-        open_idx = m.end() - 1              # RE_IDENT_CALL 已吃掉左括号
-        close = ghostapi.match_paren(code, open_idx)
-        if close is None:
-            continue
-        j = close + 1
-        while j < len(code) and code[j] in " \t\r\n":
-            j += 1
-        if j >= len(code) or code[j] != ";":
-            continue                        # 不是原型（是定义或调用）
-        if ghostapi.in_typedef_context(code, m.start()):
-            continue                        # 函数指针 typedef 不是函数声明
-        if ghostapi.RE_FUNC_PTR_TAIL.search(code[max(0, m.start() - 8):m.start()]):
-            continue                        # (*Name) 形态的函数指针类型
-        if not ghostapi.return_type_ok(code, m.start()):
-            continue                        # 返回类型不成立：这是调用不是声明
-        if ghostapi.in_template_context(code, m.start()):
-            continue                        # 模板声明不产生 C 链接符号
-        out.append((line, name))
-    return out
+    return ghostapi.scan_declarations(code)
 
 
 def iter_fn_declarations(code: str) -> List[Tuple[int, str]]:
     """产出 (行号, 函数名)：**全部**函数原型声明，含**参数表跨行**的。
 
-    code 入参是已挖空注释与字符串的代码文本（lint.scan_source 的产物）。
-    判定细则（返回类型成立、不是宏/调用/函数指针/模板）全部取自
-    tools/gates/ghostapi.py 的判据基元——见上文"两段并集"说明。
+    行号 = **函数名所在行**（既有口径，L002 的报告行用它）。
+    L006 的 Doxygen 邻接锚点用 iter_declarations 的 anchor（**语句首行**，
+    即返回类型所在行）——见 check_l006。
     """
-    return sorted(_decls_xm(code) + _decls_non_xm(code))
+    return [(d.line, d.name) for d in iter_declarations(code)]
 
 
 def check_l002(rel: str, text: str) -> List[Violation]:
@@ -461,7 +470,15 @@ def find_doc_block_above(lines: Sequence[str], lineno: int) -> Optional[str]:
 
 
 def check_l006(rel: str, text: str) -> List[Violation]:
-    """L006（应当级）：公共头每个 Xm* 声明须紧邻 Doxygen 块且含 @brief。"""
+    """L006（应当级）：公共头每个 Xm* 声明须紧邻 Doxygen 块且含 @brief。
+
+    **邻接锚点是语句首行**（返回类型所在行），不是函数名所在行：返回类型单独
+    占一行时，Doxygen 块紧邻的是**语句**而不是函数名。锚在函数名上会判"缺
+    Doxygen"——那是假红（当前仓内 36 个公共头 0 处此写法，故是潜伏假红点）。
+
+    **空行是否算断开保持既有行为**：find_doc_block_above 向上找注释块时会跳过
+    空行，故"Doxygen 块 + 空行 + 声明"仍算紧邻——本条不改动那个语义。
+    """
     if ghostapi is None:
         return [_v("L006", "ERROR", rel, 1,
                    "判据失效：取不到公开声明抽取器 tools/gates/ghostapi.py"
@@ -469,16 +486,16 @@ def check_l006(rel: str, text: str) -> List[Violation]:
     code, _ = scan_source(text)
     lines = text.split("\n")
     out: List[Violation] = []
-    for lineno, name in iter_fn_declarations(code):
-        if not name.startswith("Xm"):
+    for decl in iter_declarations(code):
+        if not decl.name.startswith("Xm"):
             continue
-        block = find_doc_block_above(lines, lineno)
+        block = find_doc_block_above(lines, decl.anchor)
         if block is None:
-            out.append(_v("L006", "WARN", rel, lineno,
-                          "`%s` 缺相邻 Doxygen 块（01 篇 §3.2.1）" % name))
+            out.append(_v("L006", "WARN", rel, decl.anchor,
+                          "`%s` 缺相邻 Doxygen 块（01 篇 §3.2.1）" % decl.name))
         elif "@brief" not in block:
-            out.append(_v("L006", "WARN", rel, lineno,
-                          "`%s` 的相邻 Doxygen 块缺 @brief" % name))
+            out.append(_v("L006", "WARN", rel, decl.anchor,
+                          "`%s` 的相邻 Doxygen 块缺 @brief" % decl.name))
     return out
 
 
@@ -614,12 +631,17 @@ def extract_string_contents(text: str) -> List[str]:
     return out
 
 
-def collect_defined_symbols(root: str) -> Set[str]:
+def collect_defined_symbols(root: str,
+                            cache: Optional[SourceCache] = None) -> Set[str]:
     """仓内**代码**里出现过的 XM_* 标识符集合（含字符串字面量里的文本）。"""
+    if cache is None:
+        cache = SourceCache()
     defined: Set[str] = set()
     cpp, _ = collect_files(root)
-    for _rel, full in cpp:
-        raw = read_text(full)
+    for rel, full in cpp:
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                            # 文件已消失：跳过，不崩
         code, _c = scan_source(raw)
         defined |= set(RE_XM_SYMBOL.findall(code))
         for lit in extract_string_contents(raw):
@@ -691,12 +713,18 @@ def check_l012(rel: str, text: str) -> List[Violation]:
 RE_STRUCT_DEF = re.compile(r"\b(?:struct|class)\s+([A-Za-z_]\w*)\s*(?::[^{;]*)?\{")
 
 
-def collect_versioned_types(root: str) -> Set[str]:
+def collect_versioned_types(root: str,
+                            cache: Optional[SourceCache] = None) -> Set[str]:
     """带 structSize 字段的类型集合（版本化结构）。"""
+    if cache is None:
+        cache = SourceCache()
     types: Set[str] = set()
     cpp, _ = collect_files(root)
-    for _rel, full in cpp:
-        code, _c = scan_source(read_text(full))
+    for rel, full in cpp:
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                            # 文件已消失：跳过，不崩
+        code, _c = scan_source(raw)
         for m in RE_STRUCT_DEF.finditer(code):
             name = m.group(1)
             depth = 0
@@ -751,18 +779,24 @@ def check_l013(rel: str, text: str, types: Set[str]) -> List[Violation]:
 
 # ── 豁免台账 ───────────────────────────────────────────────────────────────
 
-def load_bless(path: str) -> List[Tuple[int, str]]:
-    """读台账：只取非空且不以 '#' 开头的行（注释与空行不参与匹配）。"""
+def load_bless(path: str) -> Tuple[List[Tuple[int, str]], bool]:
+    """读台账：只取非空且不以 '#' 开头的行（注释与空行不参与匹配）。
+
+    返回 (数据行, 文件是否缺失)。文件在检查期间被并行删掉 ⇒ 缺失=True 且**不
+    崩**：台账读不到意味着豁免无法应用，必须**说出来**（不能静默按"无豁免"处
+    理——那等于把"没查"伪装成"通过"）。
+    """
     rows: List[Tuple[int, str]] = []
-    if not os.path.isfile(path):
-        return rows
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for lineno, raw in enumerate(f, 1):
-            text = raw.strip()
-            if not text or text.startswith("#"):
-                continue
-            rows.append((lineno, text))
-    return rows
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for lineno, raw in enumerate(f, 1):
+                text = raw.strip()
+                if not text or text.startswith("#"):
+                    continue
+                rows.append((lineno, text))
+    except FileNotFoundError:
+        return [], True
+    return rows, False
 
 
 def bless_matches(viol_text: str, row_text: str) -> bool:
@@ -775,14 +809,18 @@ def bless_matches(viol_text: str, row_text: str) -> bool:
     return all(tok in v for tok in row_text.replace("\\", "/").split())
 
 
-def apply_bless(root: str, bless_path: str,
-                violations: List[Violation]) -> Tuple[List[Violation], List[Violation]]:
-    """应用豁免并做台账自检。返回 (降级后的违例, 台账自检错误)。
+def apply_bless(root: str, bless_path: str, violations: List[Violation],
+                missing_at_start: bool = False
+                ) -> Tuple[List[Violation], List[Violation]]:
+    """应用豁免并做台账自检。返回 (降级后的违例, 台账自检问题)。
 
     顺序是纪律：**降级之后**才做自检。自检判红用的必须是**降级前**的真实违规集，
     否则被降级的违规会把台账自检自己也赦免掉（恒绿且看不出来）。
+
+    missing_at_start：调用方开跑前就知道台账不存在（那种情况由调用方自己提示，
+    此处不重复报）。此处只报**检查期间消失**的竞态。
     """
-    rows = load_bless(bless_path)
+    rows, missing = load_bless(bless_path)
     downgraded: List[Violation] = []
     for v in violations:
         if any(bless_matches(v.text(), row) for _ln, row in rows):
@@ -791,6 +829,12 @@ def apply_bless(root: str, bless_path: str,
             downgraded.append(v)
 
     errors: List[Violation] = []
+    if missing and not missing_at_start:
+        # 台账在检查期间消失：豁免一条也没应用。必须报出来（WARN 级：并行改动
+        # 的瞬时状态，不是代码缺陷），否则"豁免没生效"会被静默吞掉。
+        errors.append(_v("BLESS", "WARN", "tools/lint-bless.txt", 1,
+                         "豁免台账在检查期间消失（并行改动），本次未应用任何豁免"
+                         "——不是通过"))
     for lineno, text in rows:
         toks = text.split()
         if len(toks) != 3:
@@ -813,9 +857,17 @@ def apply_bless(root: str, bless_path: str,
 
 # ── 规则调度 ───────────────────────────────────────────────────────────────
 
-def collect_violations(root: str) -> Tuple[List[Violation], Dict[str, int]]:
-    """跑全部规则，返回 (违例列表, 各规则扫描面统计)。"""
+def collect_violations(root: str,
+                       cache: Optional[SourceCache] = None
+                       ) -> Tuple[List[Violation], Dict[str, int]]:
+    """跑全部规则，返回 (违例列表, 各规则扫描面统计)。
+
+    cache 缺省时自建一个；调用方若要拿到"已消失文件"的清单，把自己的 cache 传
+    进来即可（main 就是这么做的——它要在报告里给一条汇总提示）。
+    """
     cpp, py = collect_files(root)
+    if cache is None:
+        cache = SourceCache()
     out: List[Violation] = []
     stats: Dict[str, int] = {}
 
@@ -829,7 +881,10 @@ def collect_violations(root: str) -> Tuple[List[Violation], Dict[str, int]]:
     decl_xm = 0
     decl_total = 0
     for _rel, full in inc:
-        code, _c = scan_source(read_text(full))
+        raw = cache.get(_rel, full)
+        if raw is None:
+            continue                            # 文件已消失：跳过，不崩
+        code, _c = scan_source(raw)
         decls = iter_fn_declarations(code)
         decl_total += len(decls)
         decl_xm += len([1 for (_ln, name) in decls if name.startswith("Xm")])
@@ -847,37 +902,53 @@ def collect_violations(root: str) -> Tuple[List[Violation], Dict[str, int]]:
                       "（声明集合的单一真值源）——L002/L006 未运行，未跑不等于通过"))
     else:
         for rel, full in inc:
-            out += check_l002(rel, read_text(full))
-            out += check_l006(rel, read_text(full))
+            raw = cache.get(rel, full)
+            if raw is None:
+                continue                        # 文件已消失：跳过，不崩
+            out += check_l002(rel, raw)
+            out += check_l006(rel, raw)
     for rel, full in src:
-        out += check_l004(rel, read_text(full))
-        out += check_l005(rel, read_text(full))
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                            # 文件已消失：跳过，不崩
+        out += check_l004(rel, raw)
+        out += check_l005(rel, raw)
     for rel, full in all_src:
-        out += check_l003(rel, read_text(full))
-        out += check_box_header(rel, read_text(full))
-        out += check_l008(rel, read_text(full))
-        out += check_l010(rel, read_text(full))
+        raw = cache.get(rel, full)
+        if raw is None:
+            continue                            # 文件已消失：跳过，不崩
+        out += check_l003(rel, raw)
+        out += check_box_header(rel, raw)
+        out += check_l008(rel, raw)
+        out += check_l010(rel, raw)
         if rel.endswith(CPP_EXTS):
-            out += check_l012(rel, read_text(full))
+            out += check_l012(rel, raw)
 
-    defined = collect_defined_symbols(root)
+    defined = collect_defined_symbols(root, cache)
     stats["L011_defined"] = len(defined)
     if defined:
         for rel, full in all_src:
-            out += check_l011(rel, read_text(full), defined)
+            raw = cache.get(rel, full)
+            if raw is None:
+                continue                        # 文件已消失：跳过，不崩
+            out += check_l011(rel, raw, defined)
     else:
         stats["L011_skipped"] = 1
 
-    versioned = collect_versioned_types(root)
+    versioned = collect_versioned_types(root, cache)
     stats["L013_types"] = len(versioned)
     if versioned:
         for rel, full in cpp:
-            out += check_l013(rel, read_text(full), versioned)
+            raw = cache.get(rel, full)
+            if raw is None:
+                continue                        # 文件已消失：跳过，不崩
+            out += check_l013(rel, raw, versioned)
     else:
         stats["L013_skipped"] = 1
 
     stats["cpp_files"] = len(cpp)
     stats["py_files"] = len(py)
+    stats["vanished"] = len(cache.vanished)
     return out, stats
 
 
@@ -924,6 +995,10 @@ def selftest() -> int:
          "/**\n * @brief 计算。\n */\nXmStatus XmA_Foo(double x);\n", 0),
         ("L006-P3", "L006", "参数表跨行的声明缺相邻 Doxygen",
          "XmStatus XmA_Cross(\n    double x,\n    int32_t n);\n", 1),
+        ("L006-N2", "L006", "返回类型单独占一行时 Doxygen 仍算相邻（锚点=语句首行）",
+         "/**\n * @brief 计算。\n */\nXmStatus\nXmA_Cross(int32_t x);\n", 0),
+        ("L006-N3", "L006", "Doxygen 与声明之间的空行不算断开（既有语义不变）",
+         "/**\n * @brief 计算。\n */\n\nXmStatus XmA_Foo(double x);\n", 0),
         ("L008-P1", "L008", "恒真断言", "XM_ASSERT(true);\n", 1),
         ("L008-N1", "L008", "真条件断言", "XM_ASSERT(n > 0);\n", 0),
         ("L010-P1", "L010", "多行块注释中途闭合后仍有文本",
@@ -996,6 +1071,108 @@ def selftest() -> int:
             failures += 1
             print("selftest FAILED CROSS-E2E-L006：跨行声明缺相邻 Doxygen，"
                   "L006 应判红 1 条，实得 %d 条" % len(got_l006))
+
+    # 端到端：返回类型单独占一行的公共头 ⇒ 走真实的 collect_violations 路径，
+    # L006 **不得**判红（这是潜伏假红点：Doxygen 块紧邻的是语句，不是函数名）。
+    with tempfile.TemporaryDirectory(prefix="xmath_lint_rettype_") as tmp:
+        inc_dir = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc_dir)
+        with open(os.path.join(inc_dir, "RetType.h"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("XMath — 工业级数学库内核引擎\n"
+                    "文件:   RetType.h\n职责:   跨行返回类型夹具\n依赖:   无\n"
+                    "导出:   无\n不变量: 无\n线程:   单线程\n"
+                    "变更:   2026-10-21  rev1  初版\n"
+                    "/**\n * @brief 跨行返回类型的声明。\n */\n"
+                    "XmStatus\n"
+                    "XmA_RetType(int32_t x);\n")
+        violations, _stats = collect_violations(tmp)
+        got_l006 = [v for v in violations if v.rule == "L006"]
+        total += 1
+        if len(got_l006) != 0:
+            failures += 1
+            print("selftest FAILED CROSS-E2E-L006-N2：返回类型单独占一行时，"
+                  "Doxygen 块紧邻的是语句 ⇒ L006 不得判红，实得 %d 条" % len(got_l006))
+
+    # ── TOCTOU：文件在"列举后、读取前"被删 ⇒ 不得崩溃 ──
+    # 为什么要专门造这个场景：门禁与并行组员同时跑在同一棵树上，组员删文件会让
+    # "列目录 → 读文件"之间的窗口里文件消失 ⇒ 未捕获的 FileNotFoundError ⇒
+    # **门禁崩掉**（退出码非 0、无任何报告）。上层看到的是"门禁红了"，却分不清
+    # 是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_lint_vanish_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        with open(os.path.join(inc, "Vanish.h"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("XMath — 工业级数学库内核引擎\n文件: Vanish.h\n职责: 做事\n"
+                    "依赖: 无\n导出: 无\n不变量: 无\n线程: 单线程\n"
+                    "变更: 2026-10-21 rev1 初版\n")
+        src = os.path.join(tmp, "src", "Core")
+        os.makedirs(src)
+        with open(os.path.join(src, "Vanish.cpp"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("void f() {}\n")
+
+        orig_read = read_text
+
+        def vanishing_read(path: str) -> str:
+            try:
+                os.remove(path)      # 模拟并行组员在列举与读取之间删掉了文件
+            except OSError:
+                pass
+            return orig_read(path)
+
+        globals()["read_text"] = vanishing_read
+        try:
+            cache = SourceCache()
+            total += 1
+            crashed = False
+            try:
+                _viol, _stats = collect_violations(tmp, cache)
+            except Exception as exc:          # 崩了就是失败（不是"没发现问题"）
+                crashed = True
+                failures += 1
+                print("selftest FAILED TOCTOU-P1：文件在列举后消失时门禁不得崩溃，"
+                      "实得异常 %r" % (exc,))
+            total += 1
+            if not crashed and len(cache.vanished) < 1:
+                failures += 1
+                print("selftest FAILED TOCTOU-P2：消失的文件必须被跳过并记账，"
+                      "实得 vanished=%d 条" % len(cache.vanished))
+            total += 1
+            hint = vanished_hint(sorted(cache.vanished))
+            if "跳过" not in hint:
+                failures += 1
+                print("selftest FAILED TOCTOU-P3：汇总提示必须说明跳过了几个文件，"
+                      "实得 %r" % hint)
+        finally:
+            globals()["read_text"] = orig_read
+
+    # 其它 IO 错误（权限、编码）**不得**一并吞掉：吞掉它们等于把"读不到"伪装成
+    # "读过了"，那比崩掉更坏（崩掉至少看得见）。
+    total += 1
+    with tempfile.TemporaryDirectory(prefix="xmath_lint_denied_") as tmp:
+        inc = os.path.join(tmp, "include", "XMath", "Core")
+        os.makedirs(inc)
+        with open(os.path.join(inc, "Denied.h"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("XmStatus XmA_Denied(int32_t x);\n")
+        orig_read = read_text
+
+        def denied_read(path: str) -> str:
+            raise PermissionError(13, "Permission denied", path)
+
+        globals()["read_text"] = denied_read
+        try:
+            collect_violations(tmp)
+        except PermissionError:
+            pass
+        else:
+            failures += 1
+            print("selftest FAILED TOCTOU-P4：非 FileNotFoundError 的 IO 错误"
+                  "必须照旧抛出（不得一并吞掉）")
+        finally:
+            globals()["read_text"] = orig_read
 
     # L007 盒式头（需要完整头文本）
     total += 1
@@ -1133,16 +1310,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("ERROR: 仓库根不存在: %s" % root)
         return 3
     bless = args.bless or os.path.join(root, "tools", "lint-bless.txt")
-    if not os.path.isfile(bless):
+    bless_missing = not os.path.isfile(bless)
+    if bless_missing:
         print("WARN: 豁免台账不存在（%s），本次不应用任何豁免" % bless)
 
-    violations, stats = collect_violations(root)
+    cache = SourceCache()
+    violations, stats = collect_violations(root, cache)
     if stats.get("cpp_files", 0) == 0 and stats.get("py_files", 0) == 0:
         print("lint SKIPPED: 扫描面为空（include/src/tests 无源文件，tools 无 .py）")
         print("            未跑不等于通过：本门禁当前什么都没检查")
         return 2
 
-    downgraded, bless_errors = apply_bless(root, bless, violations)
+    # 已消失文件的汇总提示（**在违例之前打**：读者先知道"哪些文件没查"，
+    # 再看违例，才不会把"没查"误读成"通过"）。
+    hint = vanished_hint(sorted(cache.vanished))
+    if hint:
+        print(hint)
+
+    downgraded, bless_errors = apply_bless(root, bless, violations,
+                                          missing_at_start=bless_missing)
     final = downgraded + bless_errors
 
     errors = [v for v in final if v.level == "ERROR"]
