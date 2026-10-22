@@ -20,15 +20,32 @@ option(XM_FP_FAST      "允许 FMA 收缩与快速数学（牺牲位级可复现
 # ── 消毒器（旗串在 CMakeLists.txt 头部算出，此处只定义取值）─────────────────
 set(XM_SANITIZE "" CACHE STRING "address|undefined|thread|fuzz")
 set(XM_SAN_FLAGS "")
+# ⚠ **编译旗与链接旗必须分开**（rev2，2026-10-22 负责人实测后新增）：
+#   `fuzz` 的 libFuzzer 运行时**自带 main** ⇒ 若把它放进**全局链接旗**，
+#   每一个可执行文件（库测试 / bench / 将来的 fuzz 目标）都会去链接 fuzzer 的
+#   main ⇒ 与自有 main 冲突（实测 `multiple definition of 'main'`），或在没有
+#   入口函数时 `undefined reference to 'LLVMFuzzerTestOneInput'`。
+#   ⇒ 实测结论（按 CMake 的真实形态：**编译与链接是两条独立命令**）：
+#     · 编译 `-fsanitize=fuzzer,address` + 只链 `-fsanitize=address` ⇒ **链接成功**
+#       （ASan 运行时提供 fuzzer 插桩所需的 `__sanitizer_cov_*` 符号）
+#       ⇒ 故**编译旗可以全局下发**（含 fuzzer 插桩）。
+#     · fuzz 目标自己必须**链接** `-fsanitize=fuzzer`（它提供 main 与驱动循环）
+#       且**不得定义 main** ⇒ 这条链接旗**只能下发给 fuzz 目标**。
+#   ⇒ 故：`XM_SAN_FLAGS` = 编译旗（全局）；`XM_SAN_LINK_FLAGS` = 链接旗（全局，
+#     **fuzz 时不含 fuzzer**）。
+set(XM_SAN_LINK_FLAGS "")
 # ⚠ 旗串必须用**分号**分隔，不能用空格：顶层按 `target_compile_options` 展开，
 # 空格分隔会被当成**一个**参数传给编译器 ⇒ "unrecognized argument to '-fsanitize='"。
 #   （R3 实测：四个消毒器预设此前全部静默废掉。）
 if(XM_SANITIZE STREQUAL "address")
     set(XM_SAN_FLAGS "-fsanitize=address;-fno-omit-frame-pointer;-g")
+    set(XM_SAN_LINK_FLAGS "${XM_SAN_FLAGS}")
 elseif(XM_SANITIZE STREQUAL "undefined")
     set(XM_SAN_FLAGS "-fsanitize=undefined;-fno-sanitize-recover=all;-g")
+    set(XM_SAN_LINK_FLAGS "${XM_SAN_FLAGS}")
 elseif(XM_SANITIZE STREQUAL "thread")
     set(XM_SAN_FLAGS "-fsanitize=thread;-g")
+    set(XM_SAN_LINK_FLAGS "${XM_SAN_FLAGS}")
 elseif(XM_SANITIZE STREQUAL "fuzz")
     # libFuzzer 是 clang 内置，gcc/MSVC 无等价物 ⇒ 对非 clang 明确报错，
     # 而不是让它静默得到空旗串、表现为"构建成功但根本没消毒"。
@@ -38,7 +55,9 @@ elseif(XM_SANITIZE STREQUAL "fuzz")
             "当前编译器 ${CMAKE_CXX_COMPILER_ID} 无等价物。"
             "gcc/MSVC 下请改用 -DXM_SANITIZE=address 跑种子集。")
     endif()
+    # 编译旗含 fuzzer（全局插桩）；链接旗**只含 address**（fuzzer 的链接旗归 fuzz 目标自己）。
     set(XM_SAN_FLAGS "-fsanitize=fuzzer,address;-fno-omit-frame-pointer;-g")
+    set(XM_SAN_LINK_FLAGS "-fsanitize=address;-fno-omit-frame-pointer;-g")
 endif()
 
 # ── 可选后端（全部默认 OFF ⇒ 零强制外部依赖）────────────────────────────────

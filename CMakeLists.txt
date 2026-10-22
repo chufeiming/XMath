@@ -5,6 +5,10 @@
 # ║  说明:   源文件清单按层分册于 cmake/layers/*.cmake（每层一册），           ║
 # ║          以实现"层间互斥路权"——并行开发时各层只动自己那册                ║
 # ║  变更:   2026-10-20  rev1  初版：骨架期，12 层目标占位 + 门禁注册框架     ║
+# ║          2026-10-22  rev2  消毒器旗串**拆成编译旗 / 链接旗**（`XM_SAN_FLAGS`  ║
+# ║                    / `XM_SAN_LINK_FLAGS`）：libFuzzer 运行时自带 main ⇒ 不能 ║
+# ║                    全局链接（实测 multiple definition of 'main'）⇒ fuzz 的  ║
+# ║                    链接旗只归 fuzz 目标；并**明说"没做模糊测试"**（防假绿）  ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 cmake_minimum_required(VERSION 3.20)
 
@@ -44,8 +48,19 @@ include(XMathOptions)
 #   tools/verify.py 的「旗串落地」自检负责核这一条。
 if(XM_SAN_FLAGS)
     add_compile_options(${XM_SAN_FLAGS})
-    add_link_options(${XM_SAN_FLAGS})
-    message(STATUS "XMath: 消毒器旗串已下发 → ${XM_SAN_FLAGS}（目录级，覆盖全树所有目标）")
+    add_link_options(${XM_SAN_LINK_FLAGS})
+    message(STATUS "XMath: 消毒器旗串已下发 → 编译 ${XM_SAN_FLAGS} / 链接 ${XM_SAN_LINK_FLAGS}（目录级，覆盖全树所有目标）")
+    if(XM_SANITIZE STREQUAL "fuzz")
+        # ⚠ **明说"没做什么"**：fuzzer 的链接旗（-fsanitize=fuzzer）**不能**全局下发
+        #   （libFuzzer 运行时自带 main ⇒ 会与每个可执行文件自己的 main 冲突），
+        #   故它只下发给定义了 `LLVMFuzzerTestOneInput` 的 fuzz 目标。
+        #   ⇒ 仓内**目前没有** fuzz 目标 ⇒ 本次构建**只做 ASan 消毒，不做模糊测试**
+        #   （**构建成功 ≠ 做了 fuzz** —— 这一条必须显式说出来，否则就是假绿）。
+        message(STATUS "XMath: XM_SANITIZE=fuzz 已启用（fuzzer 编译插桩 + ASan 链接）")
+        message(STATUS "XMath: ⚠ 仓内目前**没有** fuzz 目标（无任何 LLVMFuzzerTestOneInput 实现）"
+                       "⇒ 本次构建**只做 ASan 消毒，不做模糊测试**；"
+                       "新增 fuzz 目标时请在该目标处加 target_link_options(... -fsanitize=fuzzer)")
+    endif()
 endif()
 
 # ── 确定性硬前置：关闭 FMA 收缩（-ffp-contract=off / MSVC /fp:strict）────────
