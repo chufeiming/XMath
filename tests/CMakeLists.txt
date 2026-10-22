@@ -8,7 +8,7 @@
 # ║          xmath_special_ref_adv_tests（进阶七族的 MPFR 逐点对账）           ║
 # ║          2026-10-22  rev3  登记 L1 / L4 / L8 的 12 个套件并链接三个新层  ║
 # ║          （三层的套件文件此前已在盘上但**未登记**⇒ 覆盖从未执行）
-#          2026-10-22  rev4  登记横切-V 三个套件并链接横切层（M4 其余套件待各层交卷后同批登记）
+#          2026-10-22  rev4  预登记 M4 波次九个套件（L5/L9/L11）并链接三层
 #          （文件名与入口符号由层负责人先冻结 ⇒ 组员只交付套件文件本体）      ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 
@@ -63,6 +63,9 @@ add_executable(xmath_tests
     Unit/Stats/TestStatsPrng.cpp
     Unit/Stats/TestStatsStream.cpp
     Unit/Stats/TestStatsDistribution.cpp
+    Unit/Platform/TestPlatformArray.cpp
+    Unit/Platform/TestPlatformSerialize.cpp
+    Unit/Platform/TestPlatformProbe.cpp
     Unit/Verify/TestVerifyBall.cpp
     Unit/Verify/TestVerifyInterval.cpp
     Unit/Verify/TestVerifyCertify.cpp
@@ -100,10 +103,11 @@ target_link_libraries(xmath_tests PRIVATE xmath_sparse)
 # L8-随机数与统计套件（契约 / PRNG / 流分离 / 分布）要链接随机数与统计层
 target_link_libraries(xmath_tests PRIVATE xmath_stats)
 
-# 横切-V（可验证计算）套件链接横切层。
+# M4 波次（L5 优化 / L9 自动微分 / L11 平台）的套件链接对应层。
 # ⚠ **文件名与入口符号由层负责人预先冻结并登记**（接口先行）：组员只交付套件
 #   文件本体，不碰本登记表——否则多人改同一张表 ⇒ 并行写冲突；漏登记 ⇒
 #   「覆盖悄悄消失」（台账 A-057 的教训：12 个套件曾长期在盘上却从未执行）。
+target_link_libraries(xmath_tests PRIVATE xmath_platform)
 
 # 横切-V（可验证计算）套件要链接横切层；L0-Arith / L8 的补全套件链接已有层。
 target_link_libraries(xmath_tests PRIVATE xmath_verify)

@@ -91,9 +91,12 @@ extern "C" int XmTest_StatsContract_Run(void);
 extern "C" int XmTest_StatsPrng_Run(void);
 extern "C" int XmTest_StatsStream_Run(void);
 extern "C" int XmTest_StatsDistribution_Run(void);
-/* 横切-V 与 L0-Arith 多字内核的套件入口（L5/L9/L11 的在途套件待交卷后同批登记）。
+/* M4 波次（L5 优化 / L9 自动微分 / L11 平台）的九个套件入口。
    ⚠ **由层负责人预先冻结并登记**（接口先行）：组员只交付套件文件本体，
    不碰本登记表——否则并行写冲突，且漏登记表现为「覆盖悄悄消失」。 */
+extern "C" int XmTest_PlatformArray_Run(void);
+extern "C" int XmTest_PlatformSerialize_Run(void);
+extern "C" int XmTest_PlatformProbe_Run(void);
 /* 第二批预登记：横切-V 三个套件 + L8 补全两个 + L0-Arith 多字大整数两个。 */
 extern "C" int XmTest_VerifyBall_Run(void);
 extern "C" int XmTest_VerifyInterval_Run(void);
@@ -153,6 +156,9 @@ int main(int argc, char** argv)
         {"StatsPrng", XmTest_StatsPrng_Run},
         {"StatsStream", XmTest_StatsStream_Run},
         {"StatsDistribution", XmTest_StatsDistribution_Run},
+        {"PlatformArray", XmTest_PlatformArray_Run},
+        {"PlatformSerialize", XmTest_PlatformSerialize_Run},
+        {"PlatformProbe", XmTest_PlatformProbe_Run},
         {"VerifyBall", XmTest_VerifyBall_Run},
         {"VerifyInterval", XmTest_VerifyInterval_Run},
         {"VerifyCertify", XmTest_VerifyCertify_Run},
