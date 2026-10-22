@@ -32,6 +32,10 @@
  *                         文件已在盘上，但**从未接进本登记表**⇒ 它们的覆盖从未
  *                         真正执行过，表现为"层看起来有测试，跑起来一条没有"）。
  *                         L8 四个入口带 C 链接 ⇒ 前置声明同规格。
+ *      2026-10-22  rev4  预登记 M4 波次的九个套件（L5 优化 3 / L9 自动微分 3 /
+ *                         L11 平台 3）——**文件名与入口符号由层负责人先冻结**，
+ *                         组员只交付套件文件本体⇒ 消除并行期"多人改同一张
+ *                         登记表"的写冲突，并杜绝"漏登记 ⇒ 覆盖悄悄消失"。
  *============================================================================*/
 
 #include "Framework/Runner.h"
@@ -87,6 +91,15 @@ extern "C" int XmTest_StatsContract_Run(void);
 extern "C" int XmTest_StatsPrng_Run(void);
 extern "C" int XmTest_StatsStream_Run(void);
 extern "C" int XmTest_StatsDistribution_Run(void);
+/* 横切-V 与 L0-Arith 多字内核的套件入口（L5/L9/L11 的在途套件待交卷后同批登记）。
+   ⚠ **由层负责人预先冻结并登记**（接口先行）：组员只交付套件文件本体，
+   不碰本登记表——否则并行写冲突，且漏登记表现为「覆盖悄悄消失」。 */
+/* 第二批预登记：横切-V 三个套件 + L8 补全两个 + L0-Arith 多字大整数两个。 */
+extern "C" int XmTest_VerifyBall_Run(void);
+extern "C" int XmTest_VerifyInterval_Run(void);
+extern "C" int XmTest_VerifyCertify_Run(void);
+extern "C" int XmTest_ArithBigIntWide_Run(void);
+extern "C" int XmTest_ArithBigIntProps_Run(void);
 
 int main(int argc, char** argv)
 {
@@ -140,6 +153,11 @@ int main(int argc, char** argv)
         {"StatsPrng", XmTest_StatsPrng_Run},
         {"StatsStream", XmTest_StatsStream_Run},
         {"StatsDistribution", XmTest_StatsDistribution_Run},
+        {"VerifyBall", XmTest_VerifyBall_Run},
+        {"VerifyInterval", XmTest_VerifyInterval_Run},
+        {"VerifyCertify", XmTest_VerifyCertify_Run},
+        {"ArithBigIntWide", XmTest_ArithBigIntWide_Run},
+        {"ArithBigIntProps", XmTest_ArithBigIntProps_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);
