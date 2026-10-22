@@ -49,6 +49,10 @@ add_executable(xmath_tests
     Unit/Geometry/TestGeometryPredicate.cpp
     Unit/Geometry/TestGeometryShape.cpp
     Unit/Geometry/TestGeometryConstruction.cpp
+    Unit/NumberTheory/TestNumberTheoryContract.cpp
+    Unit/NumberTheory/TestNumberTheoryBernoulli.cpp
+    Unit/NumberTheory/TestNumberTheoryPrimality.cpp
+    Unit/NumberTheory/TestNumberTheoryFactor.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用
@@ -73,6 +77,7 @@ target_link_libraries(xmath_tests PRIVATE xmath_numeric)
 target_link_libraries(xmath_tests PRIVATE xmath_geom)
 
 # L1-数论套件（契约 / Bernoulli / 素性 / 分解）要链接数论层
+target_link_libraries(xmath_tests PRIVATE xmath_numtheory)
 
 # L4-稀疏与图套件（契约 / 存储 / 图 / 排序）要链接稀疏与图层
 

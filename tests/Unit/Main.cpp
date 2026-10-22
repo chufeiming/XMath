@@ -73,6 +73,10 @@ int XmTest_NumericContract_Run(void);
 int XmTest_GeometryPredicate_Run(void);
 int XmTest_GeometryShape_Run(void);
 int XmTest_GeometryConstruction_Run(void);
+int XmTest_NumberTheoryContract_Run(void);
+int XmTest_NumberTheoryBernoulli_Run(void);
+int XmTest_NumberTheoryPrimality_Run(void);
+int XmTest_NumberTheoryFactor_Run(void);
 /* L8 的四个套件入口带 C 链接（组员在头文件里用 extern "C" 声明）⇒
    此处的前置声明必须同规格，否则链接期符号不匹配（表现为 undefined reference）。 */
 
@@ -116,6 +120,10 @@ int main(int argc, char** argv)
         {"GeometryPredicate", XmTest_GeometryPredicate_Run},
         {"GeometryShape", XmTest_GeometryShape_Run},
         {"GeometryConstruction", XmTest_GeometryConstruction_Run},
+        {"NumberTheoryContract", XmTest_NumberTheoryContract_Run},
+        {"NumberTheoryBernoulli", XmTest_NumberTheoryBernoulli_Run},
+        {"NumberTheoryPrimality", XmTest_NumberTheoryPrimality_Run},
+        {"NumberTheoryFactor", XmTest_NumberTheoryFactor_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);
