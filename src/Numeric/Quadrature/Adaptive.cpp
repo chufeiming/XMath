@@ -30,7 +30,11 @@
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：分治子区间数与规则阶数加
  *                      上界判红（`reserve(maxSubdiv)` 的预留量不再由调用方任意
- *                      决定 ⇒ 分配失败不可达，25 篇 §3）
+ *                      决定 ⇒ 分配失败被限制在**有界的小额申请**上，25 篇 §3）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_NODES / _SEGMENTS（唯一公共定义点
+ *                      numeric/chebyshev）⇒ 只留一份数字；并按裁定二订正「分配失败
+ *                      不可达」措辞（① **不承诺**字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Quadrature.h"
@@ -62,7 +66,7 @@ XmStatus SegmentError(int64_t order, double a, double b, XmNumericEval f, void* 
     const int64_t nHigh = order;
     const int64_t nLow = order / 2;
     /* D-45 ①：规则阶数决定 O(n) 的节点权工作区 ⇒ 越界在分配之前判红 */
-    if ((order < 1) || (order > kMaxNodes)) {
+    if ((order < 1) || (order > XM_NUMERIC_MAX_NODES)) {
         return XM_BAD_PARAM;
     }
     /* 高阶规则：节点权生成一次、求值一次（节点映射到 [a,b]） */
@@ -133,10 +137,10 @@ XmStatus AdaptiveIntegrate(const AdaptiveOptions& opt, XmNumericEval f, void* ud
      * 否则 `maxSubdiv` 就是一个**内存放大器**（调用方给 10⁹ ⇒ 40 GB 预留 ⇒
      * 未捕获 bad_alloc ⇒ 进程终止而不是 XM_OOM，25 篇 §3）。规则阶数同理：
      * 它决定 O(n²) 的节点权工作区。 */
-    if (opt.maxSubdiv > kMaxSegments) {
+    if (opt.maxSubdiv > XM_NUMERIC_MAX_SEGMENTS) {
         return XM_BAD_PARAM;
     }
-    if (opt.order > kMaxNodes) {
+    if (opt.order > XM_NUMERIC_MAX_NODES) {
         return XM_BAD_PARAM;
     }
     std::vector<Segment> segs;

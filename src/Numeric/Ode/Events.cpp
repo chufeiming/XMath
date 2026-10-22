@@ -27,7 +27,11 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加分量数上界判红（步内状态
- *                      缓冲 `y(n)` ⇒ 分配量有可证上界 ⇒ 分配失败不可达，25 篇 §3）
+ *                      缓冲 `y(n)` ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上，25 篇 §3）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
+ *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞
+ *                      （① **不承诺**字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -71,9 +75,9 @@ XmStatus LocateEvent(const void* dense, XmOdeEventFn event, void* ud, int64_t n,
         return XM_BAD_PARAM;
     }
     /* D-45 ①「有界分配」：步内插值出的状态缓冲 `y(n)` 是 O(n) ⇒ 上界先判红
-     * ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。本入口的唯一调用方是
+     * ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上（25 篇 §3）。本入口的唯一调用方是
      * `XmNumeric_SolveOde`（那里已按 7n 判过一次），此处是纵深防御。 */
-    if (n > kMaxWorkElems) {
+    if (n > XM_NUMERIC_MAX_WORK_ELEMS) {
         return XM_BAD_PARAM;
     }
     const OdeDenseState* s = static_cast<const OdeDenseState*>(dense);

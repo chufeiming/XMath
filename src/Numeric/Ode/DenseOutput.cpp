@@ -27,6 +27,10 @@
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加分量数上界判红（分配量有
  *                      可证上界且 size_t 乘法不溢出）；移除未使用的 <vector>
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
+ *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞
+ *                      （① **不承诺**字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -51,7 +55,7 @@ XmStatus OdeDenseCreate(int64_t n, void** state)
      * ⇒ 分配量有可证上界（且 `n * sizeof(double)` 不会溢出 size_t）⇒ 分配失败
      * 走 `XmMem_Alloc` 的 NULL 路径 ⇒ 返回 XM_OOM（25 篇 §3、22 篇 §3.1：
      * 失败不写出参）。唯一调用方 `XmNumeric_SolveOde` 已按 7n 判过一次。 */
-    if (n > kMaxWorkElems) {
+    if (n > XM_NUMERIC_MAX_WORK_ELEMS) {
         return XM_BAD_PARAM;
     }
     void* raw = nullptr;

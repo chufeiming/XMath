@@ -27,9 +27,14 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加点数上界判红（Chebyshev
- *                      形态另有一档更严的 n ≤ 1024，因其拟合走 O(n²) 工作区）
- *                      ⇒ 三块自有副本的分配量有可证上界 ⇒ 分配失败不可达；
+ *                      形态另有一档更严的 n ≤ XM_NUMERIC_MAX_NODES，因其拟合走
+ *                      O(n²) 工作区）
+ *                      ⇒ 三块自有副本的分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上；
  *                      移除未使用的 <vector>
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_NODES / _WORK_ELEMS（唯一公共定义点
+ *                      numeric/chebyshev）⇒ 只留一份数字；并按裁定二订正「分配失败
+ *                      不可达」措辞（① **不承诺**字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -49,8 +54,6 @@ using xm::numeric::ChebyshevFitEval;
 using xm::numeric::CubicSplineEval;
 using xm::numeric::CubicSplineSecondDerivs;
 using xm::numeric::GammaK;
-using xm::numeric::kMaxNodes;
-using xm::numeric::kMaxWorkElems;
 using xm::numeric::PchipDerivatives;
 using xm::numeric::PchipEval;
 using xm::numeric::XmInterpImpl;
@@ -150,15 +153,17 @@ XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out)
     }
     const int64_t n = spec->n;
     /* D-45 ①「有界分配」：点数决定三块自有副本（x / y / coeffs）的分配量 ⇒
-     * 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3：分配失败必须
-     * 被处理，XM_OOM 是正常返回码）。**Chebyshev 形态另有一档更严的上界**：
-     * 它的拟合走三块 O(n²) 的正交化工作区（`ChebyshevFit`）⇒ n ≤ 1024。
+     * 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在有界的小额申请上
+     * （25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码；⚠ 裁定二：① **不承诺**
+     * 字面返回 XM_OOM）。**Chebyshev 形态另有一档更严的上界**：
+     * 它的拟合走三块 O(n²) 的正交化工作区（`ChebyshevFit`）⇒ n ≤ XM_NUMERIC_MAX_NODES。
      * ⚠ 上界判红**必须排在下面那次 O(n) 的数据扫描之前**：否则一个虚报的 n
      *   会先把调用方的缓冲扫一遍（越界读的风险 + 无谓的时间开销）。 */
-    if (n > kMaxWorkElems) {
+    if (n > XM_NUMERIC_MAX_WORK_ELEMS) {
         return XM_BAD_PARAM;
     }
-    if ((spec->kind == static_cast<uint8_t>(XM_INTERP_CHEBYSHEV)) && (n > kMaxNodes)) {
+    if ((spec->kind == static_cast<uint8_t>(XM_INTERP_CHEBYSHEV)) &&
+        (n > XM_NUMERIC_MAX_NODES)) {
         return XM_BAD_PARAM;
     }
     /* 节点与数据的合法性（NaN 数据按 03 篇 §5.1 判坏参数） */
@@ -378,7 +383,7 @@ XmStatus XmInterp_Deriv(const XmInterp* interp, double x, int32_t order, XmInter
     out.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
     out.value = value;
     /* 导数的 E1 随阶数放大（每次求导把舍入放大约一个阶） */
-    out.err.abs = GammaK(8 + (4 * order)) * magnitude;
+    out.err.abs = GammaK(8.0 + (4.0 * static_cast<double>(order))) * magnitude;
     out.err.rel = 0.0;
     /* 逼近误差的**估计**（D-29：不得为 0；**不是上界**） */
     out.errEstimateAbs = estimate;

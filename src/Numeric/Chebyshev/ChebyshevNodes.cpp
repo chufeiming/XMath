@@ -29,7 +29,11 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：两个节点生成入口加**节点数
- *                      上界 1024** 的判红（越界在分配之前 ⇒ 分配失败不可达）
+ *                      上界 1024** 的判红（越界在分配之前 ⇒ 分配失败被限制在**有界的小额申请**上）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_NODES（唯一公共定义点 numeric/chebyshev）⇒ 只留
+ *                      一份数字；并按裁定二订正「分配失败不可达」措辞（① **不承诺**
+ *                      字面返回 XM_OOM）；`GammaK` 的倍数改在**实数**上算（免整型溢出 UB）
  *============================================================================*/
 
 #include "XMath/Numeric/Chebyshev.h"
@@ -49,7 +53,7 @@ using xm::numeric::GammaK;
 /// 节点/权生成的 E1 表示误差上界（特征值计算的舍入累积）
 double NodeGenErr(int64_t n)
 {
-    return GammaK(4 * n + 4);
+    return GammaK((4.0 * static_cast<double>(n)) + 4.0);
 }
 
 } /* namespace */
@@ -59,9 +63,10 @@ XmStatus XmNumeric_ChebyshevNodesLobatto(int32_t n, double* x, XmErrBound* err)
     if ((x == nullptr) || (err == nullptr) || (n < 2)) {
         return XM_BAD_PARAM;
     }
-    /* 上界 1024（D-45 ①「有界分配」）：节点数越界在**分配之前**就被判红 ⇒
-     * 内部工作区的分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
-    if (static_cast<int64_t>(n) > xm::numeric::kMaxNodes) {
+    /* 上界 XM_NUMERIC_MAX_NODES（D-45 ①「有界分配」）：节点数越界在**分配之前**
+     * 就被判红 ⇒ 内部工作区的分配量有可证上界 ⇒ 分配失败被限制在有界的小额申请上
+     * （25 篇 §3）。 */
+    if (static_cast<int64_t>(n) > XM_NUMERIC_MAX_NODES) {
         return XM_BAD_PARAM;
     }
     const int64_t nn = static_cast<int64_t>(n);
@@ -78,9 +83,10 @@ XmStatus XmNumeric_ChebyshevNodesGauss(int32_t n, double* x, double* w, XmErrBou
     if ((x == nullptr) || (w == nullptr) || (err == nullptr) || (n < 1)) {
         return XM_BAD_PARAM;
     }
-    /* 上界 1024（D-45 ①「有界分配」）：特征向量工作区是 O(n²)（n = 1024 时约
-     * 8 MiB）⇒ 越界在**分配之前**就被判红 ⇒ 分配失败不可达（25 篇 §3）。 */
-    if (static_cast<int64_t>(n) > xm::numeric::kMaxNodes) {
+    /* 上界 XM_NUMERIC_MAX_NODES（D-45 ①「有界分配」）：特征向量工作区是 O(n²)
+     * （n = XM_NUMERIC_MAX_NODES 时约
+     * 8 MiB）⇒ 越界在**分配之前**就被判红 ⇒ 分配失败被限制在**有界的小额申请**上（25 篇 §3）。 */
+    if (static_cast<int64_t>(n) > XM_NUMERIC_MAX_NODES) {
         return XM_BAD_PARAM;
     }
     const int64_t nn = static_cast<int64_t>(n);
@@ -116,7 +122,7 @@ XmStatus XmNumeric_ChebyshevClenshaw(int32_t n, const double* c, double x, doubl
     }
     *value = v;
     /* E1：递推求值本身的舍入（n 次乘加 ⇒ γ_n·Σ|c_j|） */
-    err->abs = GammaK(nn) * sum;
+    err->abs = GammaK(static_cast<double>(nn)) * sum;
     err->rel = 0.0;
     return XM_OK;
 }

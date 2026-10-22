@@ -31,6 +31,10 @@
  *      2026-10-21  rev1  初版（W6-O606：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：标注两块 Bernoulli 缓冲的
  *                      尺寸是**编译期常量** ⇒ 分配量天然有可证上界（不改行为）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：**修掉 `GammaK(2 * maxTerms)` 的有符号
+ *                      溢出 UB**（本入口的 maxTerms **无上限** ⇒ 溢出的可达性是真实的）
+ *                      ——倍数改在**实数**上算；并按裁定二订正「分配失败不可达」措辞
+ *                      （① **不承诺**字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Series.h"
@@ -139,7 +143,7 @@ XmStatus XmNumeric_SeriesEulerMaclaurin(const XmNumericSeriesCtx* ctx, int64_t m
 
     /* Bernoulli 数与阶乘（盒式头 R2）
      * ⚠ **这两块缓冲的尺寸是编译期常量**（`kMaxBernoulli + 1` = 23 个元素）⇒
-     *   分配量**天然有可证上界** ⇒ 分配失败不可达（28 篇 D-45 ①「有界分配」）。
+     *   分配量**天然有可证上界** ⇒ 分配失败被限制在**有界的小额申请**上（28 篇 D-45 ①「有界分配」）。
      *   「有界」在此不是一句承诺，而是**结构事实**：把 `kMaxBernoulli` 改成运行期
      *   值就会让它退化成一个由调用方参数决定的内存放大器 ⇒ 改动前须重新走一遍
      *   D-45 归类。 */
@@ -187,8 +191,11 @@ XmStatus XmNumeric_SeriesEulerMaclaurin(const XmNumericSeriesCtx* ctx, int64_t m
     XmSeriesResult out = {};
     out.structSize = static_cast<uint32_t>(sizeof(XmSeriesResult));
     out.value = value;
-    /* E1：前缀求和 + 尾项算术 */
-    out.err.abs = (GammaK(2 * maxTerms) * absSum) +
+    /* E1：前缀求和 + 尾项算术
+     * ⚠ 倍数在**实数**上算：`2 * maxTerms` 若在整型上算，maxTerms 极大时是
+     *   **有符号溢出**（UB；22 篇 §4）。本入口的 maxTerms **不设上限**（它不驱动
+     *   任何分配 ⇒ 不是 D-45 ① 的落点）⇒ 溢出的可达性是**真实**的。 */
+    out.err.abs = (GammaK(2.0 * static_cast<double>(maxTerms)) * absSum) +
                   (GammaK(8) * (std::fabs(tailIntegral) + std::fabs(fN) + correctionAbs));
     out.err.rel = 0.0;
     out.errEstimateAbs = remainder;

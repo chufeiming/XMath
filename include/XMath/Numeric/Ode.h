@@ -22,7 +22,7 @@
  *      （10 篇 §4.6 的明确限制）⇒ 头注释必须声明；一步内多次穿越只可靠地检出
  *      奇数次 ⇒ 需要时由调用方细分步长。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status
+ *  依赖:   core/precision、core/status、numeric/chebyshev（取三个上界宏）
  *  导出:   XmOdeMethod、XmOdeStopReason、XmOdeRhs、XmOdeEventFn、XmOdeOptions、
  *          XmOdeResult、XmNumeric_SolveOde、XmNumeric_OdeDense、
  *          XmNumeric_OdeResultFree
@@ -34,13 +34,19 @@
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：文档化分量数上限
  *                             149 796（受约束的是 7n 个阶段导数槽 ⇒ 分配量有
- *                             可证上界 ⇒ 分配失败不可达，25 篇 §3）
+ *                             可证上界 ⇒ 分配失败被限制在有界的小额申请上，
+ *                             25 篇 §3）
+ *      2026-10-23  rev3  W18（负责人裁定二 / 三）：规范性说明中的裸数字改写为
+ *                             公共宏名（XM_NUMERIC_MAX_WORK_ELEMS，定义在
+ *                             numeric/chebyshev）；并按裁定二订正 rev2 条目「分配失败
+ *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_ODE_H
 #define XMATH_NUMERIC_ODE_H
 
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
+#include "XMath/Numeric/Chebyshev.h"
 
 #include <stdint.h>
 
@@ -107,7 +113,7 @@ typedef struct XmOdeOptions {
     double        rtol;       ///< 相对容差；> 0
     double        atol;       ///< 绝对容差；> 0
     double        minStep;    ///< 最小步长；> 0（触及 ⇒ XM_CONVERGENCE）
-    int64_t       n;          ///< 解分量数；> 0；**上限 149 796**（超出 ⇒ XM_BAD_PARAM）
+    int64_t       n;          ///< 解分量数；> 0；**上限 XM_NUMERIC_MAX_WORK_ELEMS / 7**（超出 ⇒ XM_BAD_PARAM）
     int64_t       maxSteps;   ///< 最大步数；> 0（超限 ⇒ XM_CONVERGENCE）
     uint8_t       method;     ///< XmOdeMethod；取值须落在枚举内
     uint8_t       stiffHint;  ///< 1 = 调用方声明刚性（**本版据此返回 XM_UNSUPPORTED**）
@@ -144,7 +150,8 @@ typedef struct XmOdeResult {
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt / result 为空；structSize 不匹配；n <= 0；
  *                容差非正；maxSteps <= 0；minStep <= 0；t0 == tEnd；y0 为空；
- *                **n > 149 796**。
+ *                **n > XM_NUMERIC_MAX_WORK_ELEMS / 7**（该上界随该宏联动，
+ *                故此处**不写派生裸值** ⇒ 宏一改，注释不会静默变陈旧）。
  * @retval XM_OVERFLOW result->y 为空或 result->yCap < n（此时写入 result->n
  *                = 所需元素数，调用方扩容后重试）。
  * @retval XM_UNSUPPORTED 请求的格式本版未实现（XM_ODE_DOP853 / LSODA /
@@ -154,9 +161,11 @@ typedef struct XmOdeResult {
  *                （该状态码**原样传播**）。
  * @note **分量数上限是「分配失败必须被处理」的落点**：求解器的层内工作区是
  *       **7n** 个阶段导数槽（加 6 块 n 元缓冲）⇒ 上界让分配量有**可证上界**
- *       ⇒ 超出上界在**分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达
- *       （25 篇 §3；28 篇 D-45 ①「有界分配」）。上限 149 796 = 1 048 576 / 7
- *       （受约束的是 7n 这个**元素数**，不是 n 本身）。
+ *       ⇒ 超出上界在**分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败被限制在
+ *       **有界的小额申请**上（25 篇 §3；28 篇 D-45 ①「有界分配」；⚠ 裁定二：①
+ *       **不承诺**字面返回 `XM_OOM`）。上限 = XM_NUMERIC_MAX_WORK_ELEMS / 7
+ *       （受约束的是 7n 这个**元素数**，不是 n 本身；⚠ 此处**不写派生裸值**
+ *       ⇒ 宏一改，注释不会静默变陈旧）。
  * @note **`err` 只含 E1 舍入量**（各步局部舍入上界的累加，**不含**误差沿解的
  *       传播放大 ⇒ 严格意义上**不是**全局误差上界）；全局截断误差在
  *       `errEstimateAbs`（**估计**），`cert` 恒为 `XM_CERT_UNVERIFIED`

@@ -31,7 +31,11 @@
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：拟合与求值入口加点数上界
  *                      判红（三块 O(n²) 工作区 ⇒ 分配量有可证上界 ⇒ 分配失败
- *                      不可达，25 篇 §3）
+ *                      被限制在**有界的小额申请**上，25 篇 §3）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_NODES（唯一公共定义点 numeric/chebyshev）⇒ 只留
+ *                      一份数字；并按裁定二订正「分配失败不可达」措辞（① **不承诺**
+ *                      字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -53,7 +57,7 @@ bool ChebyshevFit(const double* x, const double* y, int64_t n, double* coef)
     /* D-45 ①「有界分配」：本函数有三块 **O(n²)** 的工作区（基矩阵 V、正交基 Q、
      * 上三角 R）⇒ n 越界在**分配之前**就被判红 ⇒ 分配量有可证上界 ⇒ 分配失败
      * 不可达（25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码）。 */
-    if (n > kMaxNodes) {
+    if (n > XM_NUMERIC_MAX_NODES) {
         return false;
     }
     const double span = x[n - 1] - x[0];
@@ -149,7 +153,7 @@ void ChebyshevFitEval(const double* coef, int64_t n, double t, double* v, double
         return;
     }
     /* D-45 ①：导数系数缓冲 `d1` / `d2` 是 O(n) ⇒ 上界先判红 */
-    if ((n < 1) || (n > kMaxNodes)) {
+    if ((n < 1) || (n > XM_NUMERIC_MAX_NODES)) {
         return;
     }
     std::vector<double> d1(static_cast<size_t>(n), 0.0);

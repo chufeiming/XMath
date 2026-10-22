@@ -33,8 +33,12 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O606：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加项数上界判红（四块
- *                      maxTerms 元工作区 ⇒ 分配量有可证上界 ⇒ 分配失败不可达，
+ *                      maxTerms 元工作区 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上，
  *                      25 篇 §3）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_SEGMENTS（唯一公共定义点 numeric/chebyshev）
+ *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞；
+ *                      `GammaK` 的倍数改在**实数**上算（免 `4 * maxTerms` 整型溢出 UB）
  *============================================================================*/
 
 #include "XMath/Numeric/Series.h"
@@ -71,9 +75,9 @@ XmStatus XmNumeric_SeriesWynn(const XmNumericSeriesCtx* ctx, int64_t maxTerms,
         return XM_BAD_PARAM;
     }
     /* D-45 ①「有界分配」：本后端有四块 maxTerms 元的工作区（项、ε 表三列）⇒
-     * 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3：分配失败必须
+     * 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上（25 篇 §3：分配失败必须
      * 被处理，XM_OOM 是正常返回码）。 */
-    if (maxTerms > xm::numeric::kMaxSegments) {
+    if (maxTerms > XM_NUMERIC_MAX_SEGMENTS) {
         return XM_BAD_PARAM;
     }
 
@@ -193,7 +197,10 @@ XmStatus XmNumeric_SeriesWynn(const XmNumericSeriesCtx* ctx, int64_t maxTerms,
     out.structSize = static_cast<uint32_t>(sizeof(XmSeriesResult));
     out.value = value;
     /* E1：求和与外推的运算量级（**不含**病态输入下的外推放大 ⇒ 见盒式头 R4） */
-    out.err.abs = GammaK(4 * maxTerms) * (absSum + std::fabs(value));
+    /* ⚠ 倍数在**实数**上算：`4 * maxTerms` 若在整型上算，maxTerms 极大时是
+     *   **有符号溢出**（UB；22 篇 §4）。本入口的 maxTerms 已被上界判红
+     *   （≤ XM_NUMERIC_MAX_SEGMENTS）⇒ 不会溢出，但**写法**仍按实数口径统一。 */
+    out.err.abs = GammaK(4.0 * static_cast<double>(maxTerms)) * (absSum + std::fabs(value));
     out.err.rel = 0.0;
     out.errEstimateAbs = estimate;
     out.terms = maxTerms;

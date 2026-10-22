@@ -74,6 +74,7 @@ int XmTest_NumericOde_Run(void);
 int XmTest_NumericDifferentiate_Run(void);
 int XmTest_NumericSeries_Run(void);
 int XmTest_NumericContract_Run(void);
+int XmTest_NumericBounds_Run(void);
 int XmTest_GeometryPredicate_Run(void);
 int XmTest_GeometryShape_Run(void);
 int XmTest_GeometryConstruction_Run(void);
@@ -154,6 +155,7 @@ int main(int argc, char** argv)
         {"NumericDifferentiate", XmTest_NumericDifferentiate_Run},
         {"NumericSeries", XmTest_NumericSeries_Run},
         {"NumericContract", XmTest_NumericContract_Run},
+        {"NumericBounds", XmTest_NumericBounds_Run},
         {"GeometryPredicate", XmTest_GeometryPredicate_Run},
         {"GeometryShape", XmTest_GeometryShape_Run},
         {"GeometryConstruction", XmTest_GeometryConstruction_Run},

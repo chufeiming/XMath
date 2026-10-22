@@ -32,6 +32,10 @@
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：规则求值入口加节点数上界
  *                      判红（四块 O(n) 工作区 + O(n²) 节点生成 ⇒ 分配量可证有界）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_NODES（唯一公共定义点 numeric/chebyshev）⇒ 只留
+ *                      一份数字；并按裁定二订正「分配失败不可达」措辞（① **不承诺**
+ *                      字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Chebyshev.h"
@@ -97,7 +101,7 @@ XmStatus ClenshawCurtisRule(int64_t n, double a, double b, XmNumericEval f, void
         return XM_BAD_PARAM;
     }
     /* D-45 ①：节点数决定四块 O(n) 工作区与一次 O(n²) 的节点生成 ⇒ 上界先判红 */
-    if (n > kMaxNodes) {
+    if (n > XM_NUMERIC_MAX_NODES) {
         return XM_BAD_PARAM;
     }
     std::vector<double> nodes;

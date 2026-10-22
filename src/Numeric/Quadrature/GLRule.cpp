@@ -42,6 +42,10 @@
  *                             层内求值与自适应细分改走公共入口（单一实现点）
  *      2026-10-23  rev3  W18（D-45 ①「有界分配」）：区间求值入口加规则点数
  *                      上界判红（节点权工作区的分配量有可证上界）
+ *      2026-10-23  rev4  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_NODES（唯一公共定义点 numeric/chebyshev）⇒ 只留
+ *                      一份数字；并按裁定二订正「分配失败不可达」措辞（① **不承诺**
+ *                      字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Quadrature.h"
@@ -90,7 +94,7 @@ XmStatus XmNumeric_GaussLegendreRule(int32_t n, double* x, double* w, XmErrBound
     if ((x == nullptr) || (w == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
     }
-    if ((n < 1) || (static_cast<int64_t>(n) > xm::numeric::kMaxGaussOrder)) {
+    if ((n < 1) || (static_cast<int64_t>(n) > XM_NUMERIC_MAX_NODES)) {
         return XM_BAD_PARAM;
     }
     if (!xm::numeric::GaussRuleCore(static_cast<int64_t>(n), x, w, err)) {
@@ -104,7 +108,7 @@ XmStatus XmNumeric_GaussLegendreRuleF(int32_t n, float* x, float* w, XmErrBound*
     if ((x == nullptr) || (w == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
     }
-    if ((n < 1) || (static_cast<int64_t>(n) > xm::numeric::kMaxGaussOrder)) {
+    if ((n < 1) || (static_cast<int64_t>(n) > XM_NUMERIC_MAX_NODES)) {
         return XM_BAD_PARAM;
     }
     /* f32 档：同一条生成路径（f64 生成后收窄），**不是**第二份实现 */
@@ -140,7 +144,7 @@ XmStatus GaussLegendreOnInterval(int64_t n, double a, double b, XmNumericEval f,
     }
     /* D-45 ①：规则点数决定节点权工作区的大小 ⇒ 上界先判红（公共入口
      * `XmNumeric_GaussLegendreRule` 已判过一次，这里是纵深防御）。 */
-    if (n > kMaxNodes) {
+    if (n > XM_NUMERIC_MAX_NODES) {
         return XM_BAD_PARAM;
     }
     std::vector<double> node(static_cast<size_t>(n));

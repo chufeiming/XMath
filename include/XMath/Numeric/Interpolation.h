@@ -21,7 +21,7 @@
  *      出 ⇒ `err` 只承载**可算的 E1 舍入部分**，逼近误差走独立字段
  *      `errEstimateAbs`（与求积族同款，10 篇 §4.9）。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status
+ *  依赖:   core/precision、core/status、numeric/chebyshev（取三个上界宏）
  *  导出:   XmInterpKind、XmInterp、XmInterpResult、XmInterp_Create、
  *          XmInterp_Destroy、XmInterp_Eval、XmInterp_Deriv
  *  不变量: 插值对象创建成功后自带节点与数据的**自有副本**（不引用调用方缓冲）；
@@ -32,13 +32,19 @@
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：文档化 `n` 的上限
  *                             （PCHIP / 三次样条 ≤ 1 048 576；Chebyshev ≤ 1 024）
- *                             ——越界在分配之前判红 ⇒ 分配失败不可达（25 篇 §3）
+ *                             ——越界在分配之前判红 ⇒ 分配失败被限制在有界的
+ *                             小额申请上（25 篇 §3）
+ *      2026-10-23  rev3  W18（负责人裁定二 / 三）：规范性说明中的裸数字改写为
+ *                             公共宏名（XM_NUMERIC_MAX_WORK_ELEMS / _NODES，定义在
+ *                             numeric/chebyshev）；并按裁定二订正 rev2 条目「分配失败
+ *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_INTERPOLATION_H
 #define XMATH_NUMERIC_INTERPOLATION_H
 
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
+#include "XMath/Numeric/Chebyshev.h"
 
 #include <stdint.h>
 
@@ -63,8 +69,8 @@ typedef enum XmInterpKind {
 typedef struct XmInterp {
     uint32_t    structSize;  ///< 调用方必须填 sizeof(XmInterp)
     uint8_t     kind;        ///< XmInterpKind；取值须落在枚举内
-    int64_t     n;           ///< 数据点数；> 0（节点须严格递增）；**上限 1 048 576**
-                             ///< （Chebyshev 形态另有一档更严的 **1 024**；超出 ⇒ XM_BAD_PARAM）
+    int64_t     n;           ///< 数据点数；> 0（节点须严格递增）；**上限 XM_NUMERIC_MAX_WORK_ELEMS**
+                             ///< （Chebyshev 形态另有一档更严的 **XM_NUMERIC_MAX_NODES**；超出 ⇒ XM_BAD_PARAM）
     const double* x;         ///< 自变量节点（升序、严格递增）；长度 n
     const double* y;         ///< 因变量值；长度 n
     double*     coeffs;      ///< 内部系数缓冲（**库管理**，调用方不可写）
@@ -90,17 +96,18 @@ typedef struct XmInterpResult {
  * @param[out] out  新建的对象（失败时不写；**必须**经 XmInterp_Destroy 释放）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM spec / out 为空；structSize 不匹配；n <= 0；x / y 为空；
- *                节点非严格递增；数据含 NaN；**n > 1 048 576**；或
- *                **形态为 XM_INTERP_CHEBYSHEV 且 n > 1 024**。
+ *                节点非严格递增；数据含 NaN；**n > XM_NUMERIC_MAX_WORK_ELEMS**；或
+ *                **形态为 XM_INTERP_CHEBYSHEV 且 n > XM_NUMERIC_MAX_NODES**。
  * @retval XM_UNSUPPORTED 请求的形态本版未实现（XM_INTERP_FMM）。
  * @retval XM_OOM 系数缓冲分配失败。
  * @note 对象持有节点与数据的**自有副本** ⇒ 调用方可在返回后释放原缓冲。
  * @note 系数缓冲走 `XmMem`（01 篇 §5：禁裸 new/delete）。
  * @note **点数上限是「分配失败必须被处理」的落点**：三块自有副本的分配量随
  *       `n` 线性增长 ⇒ 上界让分配量有**可证上界** ⇒ 超出上界在**分配之前**
- *       就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达（25 篇 §3；28 篇 D-45 ①
- *       「有界分配」）。**Chebyshev 形态另有一档更严的上界（1 024）**：它的
- *       拟合走三块 **O(n²)** 的正交化工作区 ⇒ 内存占用是二次的。
+ *       就被判红（`XM_BAD_PARAM`）⇒ 分配失败被限制在**有界的小额申请**上
+ *       （25 篇 §3；28 篇 D-45 ①「有界分配」；⚠ 裁定二：① **不承诺**字面返回
+ *       `XM_OOM`）。**Chebyshev 形态另有一档更严的上界（XM_NUMERIC_MAX_NODES）**：
+ *       它的拟合走三块 **O(n²)** 的正交化工作区 ⇒ 内存占用是二次的。
  * @see XmInterp_Destroy, XmInterp_Eval, XmInterp_Deriv
  */
 XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out);

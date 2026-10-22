@@ -29,8 +29,12 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O605：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加求导点数与拟合节点数的
- *                      上界判红 ⇒ 层内工作区的分配量有可证上界 ⇒ 分配失败不可达
+ *                      上界判红 ⇒ 层内工作区的分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上
  *                      （25 篇 §3）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_WORK_ELEMS / _NODES（唯一公共定义点
+ *                      numeric/chebyshev）⇒ 只留一份数字；并按裁定二订正「分配失败
+ *                      不可达」措辞（① **不承诺**字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -63,12 +67,12 @@ XmStatus CheckDiffCommon(const XmDiffOptions* opt, const XmDiffResult* result, i
     }
     /* D-45 ①「有界分配」：求导点数决定层内工作区的大小（复步长 4 块 n 元缓冲；
      * Richardson 是 n·(levels+1) 块元缓冲）⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒
-     * 分配失败不可达（25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码）。
+     * 分配失败被限制在**有界的小额申请**上（25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码）。
      * 拟合节点数另有一档更严的上界（其节点生成走 O(n²) 工作区）。 */
-    if (opt->n > xm::numeric::kMaxWorkElems) {
+    if (opt->n > XM_NUMERIC_MAX_WORK_ELEMS) {
         return XM_BAD_PARAM;
     }
-    if (opt->chebNodes > xm::numeric::kMaxNodes) {
+    if (opt->chebNodes > XM_NUMERIC_MAX_NODES) {
         return XM_BAD_PARAM;
     }
     if (opt->x == nullptr) {

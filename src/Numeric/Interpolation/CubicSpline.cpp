@@ -22,7 +22,11 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加点数上界判红（五块 O(n)
- *                      工作区 ⇒ 分配量有可证上界 ⇒ 分配失败不可达，25 篇 §3）
+ *                      工作区 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上，25 篇 §3）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
+ *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞
+ *                      （① **不承诺**字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -42,8 +46,8 @@ bool CubicSplineSecondDerivs(const double* x, const double* y, int64_t n, double
         return false;
     }
     /* D-45 ①「有界分配」：五块 O(n) 工作区（lo / di / up / rhs / sol）⇒ 上界
-     * 先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
-    if (n > kMaxWorkElems) {
+     * 先判红 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上（25 篇 §3）。 */
+    if (n > XM_NUMERIC_MAX_WORK_ELEMS) {
         return false;
     }
     for (int64_t i = 0; i < n; ++i) {

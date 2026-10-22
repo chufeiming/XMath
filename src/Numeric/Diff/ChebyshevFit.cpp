@@ -28,7 +28,11 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O605：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加拟合节点数上界判红（分配量
- *                      有可证上界 ⇒ 分配失败不可达，25 篇 §3）
+ *                      有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上，25 篇 §3）
+ *      2026-10-23  rev3  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_NODES（唯一公共定义点 numeric/chebyshev）⇒ 只留
+ *                      一份数字；并按裁定二订正「分配失败不可达」措辞（① **不承诺**
+ *                      字面返回 XM_OOM）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -65,8 +69,8 @@ XmStatus ChebyshevFitDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, 
         nodes = 4;
     }
     /* D-45 ①「有界分配」：拟合节点数决定五块 O(nodes) 工作区与一次 O(nodes²)
-     * 的节点生成 ⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
-    if (nodes > kMaxNodes) {
+     * 的节点生成 ⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上（25 篇 §3）。 */
+    if (nodes > XM_NUMERIC_MAX_NODES) {
         return XM_BAD_PARAM;
     }
 

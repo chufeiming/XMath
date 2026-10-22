@@ -32,7 +32,7 @@
  *      后半「L7 内无第二份节点生成实现」）。本头提供 f64 / f32 两族入口：
  *      上层可按自己的精度档选，避免「为了性能在下游再抄一份」。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status
+ *  依赖:   core/precision、core/status、numeric/chebyshev（取三个上界宏）
  *  导出:   XmQuadRule、XmNumericEval、XmQuadOptions、XmQuadResult、
  *          XmNumeric_QuadOptsInit、XmNumeric_Integrate、
  *          XmNumeric_GaussLegendreRule、XmNumeric_GaussLegendreRuleF
@@ -48,13 +48,19 @@
  *                             （f64 + f32），本层成为该算法的唯一实现点
  *      2026-10-23  rev3  W18（D-45 ①「有界分配」）：文档化 `maxSubdiv` 与
  *                             `nBreakpoints` 的计数上限（65 536）——越界在分配
- *                             之前判红 ⇒ 分配失败不可达（25 篇 §3）
+ *                             之前判红 ⇒ 分配失败被限制在有界的小额申请上
+ *                             （25 篇 §3）
+ *      2026-10-23  rev4  W18（负责人裁定二 / 三）：规范性说明中的裸数字改写为
+ *                             公共宏名（XM_NUMERIC_MAX_NODES / _SEGMENTS，定义在
+ *                             numeric/chebyshev）；并按裁定二订正 rev3 条目「分配失败
+ *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_QUADRATURE_H
 #define XMATH_NUMERIC_QUADRATURE_H
 
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
+#include "XMath/Numeric/Chebyshev.h"
 
 #include <stdint.h>
 
@@ -98,11 +104,11 @@ typedef struct XmQuadOptions {
     double        a;            ///< 区间下端点（可为 ±Inf；NaN ⇒ XM_BAD_PARAM）
     double        b;            ///< 区间上端点（可为 ±Inf；NaN ⇒ XM_BAD_PARAM）
     int64_t       maxSubdiv;    ///< 最大分治**子区间数**；> 0（超限 ⇒ XM_CONVERGENCE）
-                                 ///< **上限 65 536**（超出 ⇒ XM_BAD_PARAM，见下 @note）
+                                 ///< **上限 XM_NUMERIC_MAX_SEGMENTS**（超出 ⇒ XM_BAD_PARAM，见下 @note）
     int64_t       maxEvals;     ///< 最大函数求值次数；> 0（超限 ⇒ XM_CONVERGENCE）
-    int64_t       order;        ///< 规则阶数（GL：节点数；<= 0 用默认 32；**上限 1024**）
+    int64_t       order;        ///< 规则阶数（GL：节点数；<= 0 用默认 32；**上限 XM_NUMERIC_MAX_NODES**）
     const double* breakpoints;  ///< 用户给定奇点（升序、严格在 (a,b) 内）；可为 NULL
-    int64_t       nBreakpoints; ///< 奇点个数；<= 0 表示无；**上限 65 536**（超出 ⇒ XM_BAD_PARAM）
+    int64_t       nBreakpoints; ///< 奇点个数；<= 0 表示无；**上限 XM_NUMERIC_MAX_SEGMENTS**（超出 ⇒ XM_BAD_PARAM）
     uint8_t       rule;         ///< XmQuadRule；取值须落在枚举内
     uint8_t       reserved[7];  ///< 保留；调用方必须置 0
 } XmQuadOptions;
@@ -143,19 +149,20 @@ XmStatus XmNumeric_QuadOptsInit(XmQuadOptions* opt);
  * @param[out] result 结果；失败时**不写任何字段**。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt 的 structSize 不匹配；容差非正；f / result 为空；
- *                端点为 NaN；奇点不在区间内或非严格递增；规则阶数 > 1024；
- *                **分治子区间数 > 65 536；奇点个数 > 65 536**。
+ *                端点为 NaN；奇点不在区间内或非严格递增；规则阶数 > XM_NUMERIC_MAX_NODES；
+ *                **分治子区间数 > XM_NUMERIC_MAX_SEGMENTS；奇点个数 > XM_NUMERIC_MAX_SEGMENTS**。
  * @retval XM_DOMAIN 区间端点次序错（a >= b）。
  * @retval XM_CONVERGENCE 分治触顶（层数或求值次数）或单点区间不收敛。
  * @retval XM_UNSUPPORTED 请求的规则本版未实现（XM_QUAD_TANH_SINH），或规则与
  *                区间形态不相容（Clenshaw–Curtis 不支持无穷端点）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf（回调返回的非 XM_OK 原样传播）。
- * @note **两个计数上限（`maxSubdiv` ≤ 65 536、`nBreakpoints` ≤ 65 536）是
- *       「分配失败必须被处理」的落点**：它们决定自适应分治的**区间缓冲**与
- *       本入口的**分段缓冲**的大小 ⇒ 分配量有**可证上界** ⇒ 超出上界在
- *       **分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达
- *       （25 篇 §3；28 篇 D-45 ①「有界分配」）。无上限时这两个字段就是
- *       内存放大器（`maxSubdiv` = 10⁹ ⇒ 40 GB 预留 ⇒ 进程终止而不是 `XM_OOM`）。
+ * @note **两个计数上限（`maxSubdiv` ≤ XM_NUMERIC_MAX_SEGMENTS、`nBreakpoints` ≤
+ *       XM_NUMERIC_MAX_SEGMENTS）是「分配失败必须被处理」的落点**：它们决定自适应
+ *       分治的**区间缓冲**与本入口的**分段缓冲**的大小 ⇒ 分配量有**可证上界** ⇒
+ *       超出上界在**分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败被限制在
+ *       **有界的小额申请**上（25 篇 §3；28 篇 D-45 ①「有界分配」；⚠ 裁定二：①
+ *       **不承诺**字面返回 `XM_OOM`）。无上限时这两个字段就是内存放大器
+ *       （`maxSubdiv` = 10⁹ ⇒ 40 GB 预留 ⇒ 进程终止而不是 `XM_OOM`）。
  * @note **`err` 只含 E1 舍入上界**（`γ_{2n}·Σ|f_i|·w_i` 的口径），**不是总误差**；
  *       离散化误差在 `errEstimateAbs` / `errEstimateRel` 里，是**估计**不是上界
  *       （盒式头 R1、10 篇 §4.9）。
@@ -169,18 +176,18 @@ XmStatus XmNumeric_Integrate(const XmQuadOptions* opt, XmNumericEval f, void* us
 
 /**
  * @brief 生成 Gauss–Legendre 规则的节点与权（f64 档）。[STABLE]
- * @param[in]  n   节点数（1 ≤ n ≤ 1024；n = 1 时节点为 {0}、权为 {2}）。
+ * @param[in]  n   节点数（1 ≤ n ≤ XM_NUMERIC_MAX_NODES；n = 1 时节点为 {0}、权为 {2}）。
  * @param[out] x   节点输出（长度 n；**升序**；全部严格落在 (−1, 1) 内）。
  * @param[out] w   权输出（长度 n；全部为正；**Σw = 2**）。
  * @param[out] err 误差上界；成功时恒被写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM n < 1 或 n > 1024；x / w / err 为空指针。
+ * @retval XM_BAD_PARAM n < 1 或 n > XM_NUMERIC_MAX_NODES；x / w / err 为空指针。
  * @retval XM_NUMERIC 特征分解未收敛（节点无法生成）。
  * @note **本入口是 L6 的唯一 Gauss 规则实现点（D-26）**：上层若需要 Gauss 规则
  *       的节点与权，**必须向下调用本入口**，不得另写一份生成器——两份实现就是
  *       两份可能漂移的数值口径（00 篇 §3.2；10 篇锚点 20 后半）。
- * @note **上限 1024 是硬约束**：规则生成需要 O(n²) 的特征向量工作区
- *       （f64 档 n = 1024 时约 8 MiB），且 f64 下 Gauss 规则的权精度在
+ * @note **上限 XM_NUMERIC_MAX_NODES 是硬约束**：规则生成需要 O(n²) 的特征向量工作区
+ *       （f64 档 n = XM_NUMERIC_MAX_NODES 时约 8 MiB），且 f64 下 Gauss 规则的权精度在
  *       n ≳ 10³ 已触底 ⇒ 更大的阶数既无内存安全也无数值意义。
  * @note **`err` 的语义是「与数学真值之差」**：节点与权的真值是**数学节点/权**
  *       （Legendre 多项式的根、闭式权 `2/((1−x²)·P_n'(x)²)`），**不是**「这个
@@ -198,12 +205,12 @@ XmStatus XmNumeric_GaussLegendreRule(int32_t n, double* x, double* w, XmErrBound
 
 /**
  * @brief 生成 Gauss–Legendre 规则的节点与权（f32 档）。[STABLE]
- * @param[in]  n   节点数（1 ≤ n ≤ 1024；n = 1 时节点为 {0}、权为 {2}）。
+ * @param[in]  n   节点数（1 ≤ n ≤ XM_NUMERIC_MAX_NODES；n = 1 时节点为 {0}、权为 {2}）。
  * @param[out] x   节点输出（长度 n；**升序**；全部严格落在 (−1, 1) 内）。
  * @param[out] w   权输出（长度 n；全部为正；**Σw = 2**）。
  * @param[out] err 误差上界；成功时恒被写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM n < 1 或 n > 1024；x / w / err 为空指针。
+ * @retval XM_BAD_PARAM n < 1 或 n > XM_NUMERIC_MAX_NODES；x / w / err 为空指针。
  * @retval XM_NUMERIC 特征分解未收敛（节点无法生成）。
  * @note **f32 档的误差由「收窄到 float」主导**：`err.rel` 至少是 float 的一
  *       次舍入（2⁻²⁵ 量级），比 f64 档大八个数量级 ⇒ 上层用 f32 档时**不可**

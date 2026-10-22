@@ -24,7 +24,7 @@
  *      **积分**两个可选回调；缺任一者 ⇒ `XM_UNSUPPORTED`（不做「用数值差分
  *      凑导数」的降级——那会把 1e-12 的目标变成 1e-8，且没人会发现）。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status
+ *  依赖:   core/precision、core/status、numeric/chebyshev（取三个上界宏）
  *  导出:   XmNumericSeriesFn、XmNumericSeriesDerivFn、XmNumericSeriesIntFn、
  *          XmNumericSeriesCtx、XmSeriesResult、XmNumeric_SeriesWynn、
  *          XmNumeric_SeriesEulerMaclaurin
@@ -35,14 +35,19 @@
  *  变更:
  *      2026-10-21  rev1  初版（W6-O606：L6 数值方法层首批落地）
  *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：文档化 Wynn 的项数上限
- *                             65 536（越界在分配之前判红 ⇒ 分配失败不可达，
- *                             25 篇 §3）
+ *                             65 536（越界在分配之前判红 ⇒ 分配失败被限制在
+ *                             有界的小额申请上，25 篇 §3）
+ *      2026-10-23  rev3  W18（负责人裁定二 / 三）：规范性说明中的裸数字改写为
+ *                             公共宏名（XM_NUMERIC_MAX_SEGMENTS，定义在
+ *                             numeric/chebyshev）；并按裁定二订正 rev2 条目「分配失败
+ *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_SERIES_H
 #define XMATH_NUMERIC_SERIES_H
 
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
+#include "XMath/Numeric/Chebyshev.h"
 
 #include <stdint.h>
 
@@ -113,18 +118,19 @@ typedef struct XmSeriesResult {
  * @brief Wynn ε（Shanks）外推加速级数求和。[STABLE]
  * @param[in]  ctx      级数上下文；不可为 NULL。
  * @param[in]  maxTerms 最大求值项数；> 0（超限不收敛 ⇒ XM_CONVERGENCE）；
- *                      **上限 65 536**（超出 ⇒ XM_BAD_PARAM，见下 @note）。
+ *                      **上限 XM_NUMERIC_MAX_SEGMENTS**（超出 ⇒ XM_BAD_PARAM，见下 @note）。
  * @param[out] result   结果；失败时**不写任何字段**。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM ctx / result 为空；structSize 不匹配；term 为空；
- *                maxTerms <= 0；**maxTerms > 65 536**。
+ *                maxTerms <= 0；**maxTerms > XM_NUMERIC_MAX_SEGMENTS**。
  * @retval XM_CONVERGENCE 外推在 maxTerms 项内未稳定（ε 表在第 1 层就出现退化
  *                分母 ⇒ 连一个外推值都没产生）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf。
  * @note **项数上限是「分配失败必须被处理」的落点**：ε 表是 4 块 maxTerms 元
  *       的工作区（项表 + ε 表三列）⇒ 上界让分配量有**可证上界**⇒ 超出上界在
- *       **分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达（25 篇 §3；
- *       28 篇 D-45 ①「有界分配」）。无上限时 `maxTerms` 就是内存放大器。
+ *       **分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败被限制在**有界的小额
+ *       申请**上（25 篇 §3；28 篇 D-45 ①「有界分配」；⚠ 裁定二：① **不承诺**
+ *       字面返回 `XM_OOM`）。无上限时 `maxTerms` 就是内存放大器。
  * @note 外推结果**必须回代检验**：若最后一列的外推值与未外推的偏和差异过大
  *       （病态输入），本实现退回未外推的偏和，并把差异计入
  *       `errEstimateAbs`（盒式头 R2）。

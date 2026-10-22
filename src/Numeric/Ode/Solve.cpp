@@ -41,7 +41,11 @@
  *      2026-10-21  rev2  拒步路径改用满阶指数（`StepControlRejectFactor`）：
  *                      B-11 的 rk45 RHS/步 20.71 ⇒ 7.15（拒步 182 ⇒ 2）
  *      2026-10-23  rev3  W18（D-45 ①「有界分配」）：加分量数上界判红（受约束的
- *                      是 7n 个阶段导数槽 ⇒ 分配量有可证上界 ⇒ 分配失败不可达）
+ *                      是 7n 个阶段导数槽 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在**有界的小额申请**上）
+ *      2026-10-23  rev4  W18（裁定二 / 三）：上界判红改**直接引用公共宏**
+ *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
+ *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞；**另**
+ *                      把分量数上界判红**前移到 NaN 扫描之前**（避免虚报 n 时越界读）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -106,7 +110,21 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
     if (opt->t0 == opt->tEnd) {
         return XM_BAD_PARAM;
     }
-    for (int64_t i = 0; i < opt->n; ++i) {
+    const int64_t n = opt->n;
+    /* D-45 ①「有界分配」：本入口的层内工作区是 **7n** 个阶段导数槽（加 6 块
+     * n 元缓冲）⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败被限制在有界的
+     * 小额申请上（25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码；⚠ 裁定二：
+     * ① **不承诺**字面返回 XM_OOM）。
+     * 判据取「元素数 7n ≤ XM_NUMERIC_MAX_WORK_ELEMS」而不是「n ≤ 该上限」：
+     * 受约束的是 7n。
+     * ⚠ 写成除法形式（而不是 `7 * n`）以免 `7 * n` 在超大 n 上整数溢出（22 篇 §4：
+     * 禁 int 参与尺寸计算）。
+     * ⚠ **必须排在下面那次 O(n) 的 NaN 扫描之前**：否则一个虚报的 n 会先把调用方
+     *   的初值缓冲扫一遍（越界读的风险 + 无谓的时间开销）。 */
+    if (n > (XM_NUMERIC_MAX_WORK_ELEMS / 7)) {
+        return XM_BAD_PARAM;
+    }
+    for (int64_t i = 0; i < n; ++i) {
         if (Xm_IsNaN(opt->y0[i])) {
             return XM_BAD_PARAM;
         }
@@ -117,16 +135,6 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
     }
     if (opt->stiffHint != 0) {
         return XM_UNSUPPORTED;
-    }
-    const int64_t n = opt->n;
-    /* D-45 ①「有界分配」：本入口的层内工作区是 **7n** 个阶段导数槽（加 6 块
-     * n 元缓冲）⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达
-     * （25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码）。
-     * 判据取「元素数 7n ≤ 1 048 576」而不是「n ≤ 1 048 576」：受约束的是 7n。
-     * ⚠ 写成除法形式（而不是 `7 * n`）以免 `7 * n` 在超大 n 上整数溢出（22 篇 §4：
-     * 禁 int 参与尺寸计算）。 */
-    if (n > (xm::numeric::kMaxWorkElems / 7)) {
-        return XM_BAD_PARAM;
     }
     if ((result->y == nullptr) || (result->yCap < n)) {
         result->n = n;  /* XM_OVERFLOW：写需求数，调用方扩容后重试 */

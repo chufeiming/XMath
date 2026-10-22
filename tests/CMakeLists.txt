@@ -50,6 +50,7 @@ add_executable(xmath_tests
     Unit/Numeric/TestNumericDifferentiate.cpp
     Unit/Numeric/TestNumericSeries.cpp
     Unit/Numeric/TestNumericContract.cpp
+    Unit/Numeric/Bounds/TestNumericBounds.cpp
     Unit/Geometry/TestGeometryPredicate.cpp
     Unit/Geometry/TestGeometryShape.cpp
     Unit/Geometry/TestGeometryConstruction.cpp
