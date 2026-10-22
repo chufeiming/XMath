@@ -22,10 +22,14 @@
  *      任何"按名取随机数"的便利入口 ⇒ 伞头本身不制造 PRNG / CSPRNG 混用的路径；
  *      PRNG 与 CSPRNG 的分离（命名 / 文件 / 文档三条）由子头各自承担。
  *
- *      **R4 本头不新增任何符号** ⇒ 不进 ABI 快照的符号表（但**进**头文件清单，
+ *      **R4 描述统计与统计检验也纳入**：二者是 L8 的第四条职责（12 篇 §1.1）⇒
+ *      伞头一并汇总，避免调用方"记得住 `Distribution.h` 却记不住 `Test.h`"。
+ *      伞头**不新增**任何符号 ⇒ 不制造第二处声明源（见 R1）。
+ *
+ *      **R5 本头不新增任何符号** ⇒ 不进 ABI 快照的符号表（但**进**头文件清单，
  *      ABI 快照按头逐个取布局）。
  *------------------------------------------------------------------------------
- *  依赖:   stats/generator、stats/distribution
+ *  依赖:   stats/generator、stats/distribution、stats/descriptive、stats/test
  *  导出:   本层全部公共类型与入口（见各子头的"导出"字段）
  *  不变量: 本头不新增任何符号
  *  线程:   immutable
@@ -33,11 +37,15 @@
  *  变更:
  *      2026-10-22  rev1  初版（L8 收尾：补齐本层伞头；口径与 L1 NumberTheory.h /
  *                        L3 Linalg.h / L7 Special.h / L10 Geometry.h 同款）
+ *      2026-10-23  rev2  纳入 `Descriptive.h` 与 `Test.h`（12 篇 §1.1 的第四条
+ *                        职责落地）；本头仍**不含任何声明**
  *============================================================================*/
 #ifndef XMATH_STATS_STATS_H
 #define XMATH_STATS_STATS_H
 
+#include "XMath/Stats/Descriptive.h"
 #include "XMath/Stats/Distribution.h"
 #include "XMath/Stats/Generator.h"
+#include "XMath/Stats/Test.h"
 
 #endif /* XMATH_STATS_STATS_H */

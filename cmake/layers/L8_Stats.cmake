@@ -12,6 +12,11 @@
 #                             目录划分照 12 篇 §3：Generator（比特层）/ Distribution
 #                             （分布层）/ Security（OS CSPRNG，**与 PRNG 物理
 #                             分开**，12 篇 §4.6 的可检查落点）。
+#           2026-10-23  rev3  **登记职责 4 的实现源文件**（描述统计与统计检验，
+#                             12 篇 §1.1 的第四条职责此前一直是空的）：
+#                             Description（描述统计：汇总 / 分位数 / 协方差）
+#                             与 Test（统计检验：卡方拟合优度 / 单样本 KS）。
+#                             目录划分照 12 篇 §3 的职责分栏。
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -32,6 +37,11 @@ set(XM_SRC_L8_STATS
     src/Stats/Distribution/Uniform.cpp
     src/Stats/Distribution/Ziggurat.cpp
     src/Stats/Security/Csprng.cpp
+    src/Stats/Description/Covariance.cpp
+    src/Stats/Description/Describe.cpp
+    src/Stats/Description/Quantile.cpp
+    src/Stats/Test/ChiSquareGof.cpp
+    src/Stats/Test/KsOneSample.cpp
     )
 
 target_sources(xmath_stats PRIVATE ${XM_SRC_L8_STATS})

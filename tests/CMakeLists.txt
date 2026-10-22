@@ -72,6 +72,8 @@ add_executable(xmath_tests
     Unit/Verify/TestVerifyBall.cpp
     Unit/Verify/TestVerifyInterval.cpp
     Unit/Verify/TestVerifyCertify.cpp
+    Unit/Stats/TestStatsDescriptive.cpp
+    Unit/Stats/TestStatsStatTest.cpp
     Unit/Arith/TestArithBigIntWide.cpp
     Unit/Arith/TestArithBigIntProps.cpp
 )

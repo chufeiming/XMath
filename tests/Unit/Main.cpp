@@ -104,6 +104,8 @@ extern "C" int XmTest_PlatformProbe_Run(void);
 extern "C" int XmTest_VerifyBall_Run(void);
 extern "C" int XmTest_VerifyInterval_Run(void);
 extern "C" int XmTest_VerifyCertify_Run(void);
+extern "C" int XmTest_StatsDescriptive_Run(void);
+extern "C" int XmTest_StatsStatTest_Run(void);
 extern "C" int XmTest_ArithBigIntWide_Run(void);
 extern "C" int XmTest_ArithBigIntProps_Run(void);
 
@@ -168,6 +170,8 @@ int main(int argc, char** argv)
         {"VerifyBall", XmTest_VerifyBall_Run},
         {"VerifyInterval", XmTest_VerifyInterval_Run},
         {"VerifyCertify", XmTest_VerifyCertify_Run},
+        {"StatsDescriptive", XmTest_StatsDescriptive_Run},
+        {"StatsStatTest", XmTest_StatsStatTest_Run},
         {"ArithBigIntWide", XmTest_ArithBigIntWide_Run},
         {"ArithBigIntProps", XmTest_ArithBigIntProps_Run},
     };
