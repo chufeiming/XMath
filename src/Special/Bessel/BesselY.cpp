@@ -18,7 +18,10 @@
  *      **R2 一般 ν 走反射路径，放大因子如实计入误差界**：ν → 0 时
  *      Y_ν = [cos(πν)J_ν − J_{−ν}]/sin(πν) 的分子是两个相近量之差 ⇒ **固有**
  *      损失约 log2(1/|ν|) 位有效数字。该放大是数学事实而非实现瑕疵 ⇒ 误差界
- *      的相对分量按实际条件数 |cos·J_ν| + |J_{−ν}| / |Y_ν| 给出（03 篇 §3.2）。
+ *      的相对分量按实际条件数给出（03 篇 §3.2）。**⚠ rev9 修正了本段的公式**：
+ *      放大因子必须是 **|cos·J_ν| + |J_{−ν}| 除以 |分子|**（分子 = |Y_ν|·|sin πν|），
+ *      **不是**除以 |Y_ν| ⇒ 旧口径恰好多乘 |sin(πν)|（ν = 1e−3 处少 318 倍）⇒
+ *      界不覆盖实际误差（见 R7）。
  *
  *      **R3 大 x 走 Schläfli 积分（与 J 同核，全程 DD）**：此时 Y_ν 与 J_ν 的
  *      被积函数**同源同相**（只差 cos↔sin）⇒ 一次求积同时给出两者 ⇒ 大 x
@@ -39,6 +42,21 @@
  *
  *      **R6 失败不写出参**：x ≤ 0 是定义域外（Y_0(0) = −∞ 是**极限**而非函
  *      数值）⇒ XM_DOMAIN；运算产生 NaN/Inf ⇒ XM_NUMERIC。
+ *
+ *      **R7 rev9：反射路径的误差界按「分子」算相消放大（实测驱动的修正）**：
+ *      红线对账（11 篇 §4.5 第 8 条）实测出**误差界在 ν → 0 的相消区不覆盖
+ *      实际误差**（46/161 点红）⇒ 根因有两处，**均在实现侧**（不改判据）：
+ *      ① **放大因子的分母错了**：分子 num = cos(πν)J_ν − J_{−ν} 满足
+ *      |num| = |Y_ν|·|sin(πν)| ⇒ 其**相对**误差被 numAbs/|num| 放大；旧代码
+ *      用 numAbs/|Y_ν| ⇒ **恰好多乘 |sin(πν)|**（ν = 1e−3 处 318 倍）。
+ *      ② **两个 J 输入的相对误差被低估**：前因子自报 1e−17（= kExpDdRelTight
+ *      + kGammaDdRelError），但 Γ(ν+1) 在 ν → 0 处**对数域相消**
+ *      （log|Γ(ν+1)| ≈ γ|ν| → 0）⇒ Γ 的相对误差发散（E2）⇒ 实测 J 的相对
+ *      误差达 **9.61e−17**（ν = 1e−3、x = 1）⇒ 本层取实测下界 1e−16
+ *      （`kBesselJRelBound`）。
+ *      **修后**：界 = (J 的相对误差 × κ) + 1 ulp，截断余项按 |sin(πν)| 折算。
+ *      ⇒ 相消区的界**如实放大**（ν = 1e−3、x = 1 处由 26 ulp 放大到 3510 ulp，
+ *      与参照侧独立算的 κ = 5596 同量级），且**不虚松**（≤ κ + 2×族档）。
  *------------------------------------------------------------------------------
  *  依赖:   special/bessel（公共头）、special/bessel/XmI_BesselCommon.h、
  *          special/bessel/XmI_BesselDd.h、special/common（层内私有内核）
@@ -74,6 +92,14 @@
  *                     装配的截断放大（×(|sin|+|cos|)）与条件数放大。
  *                     ⚠ **该缺陷此前不可见**：进阶参照的 Bessel 点集只有非负阶，
  *                     随机点只喂 J 与 I ⇒ **Y 的负阶从未被对账过**（覆盖面缺口）。
+ *      2026-10-23  rev9  **修「反射路径的误差界在 ν → 0 的相消区不覆盖实际
+ *                     误差」的缺陷**（红线对账实测：46/161 点红；根因在实现侧，
+ *                     **不改判据**）：① 相消放大因子由 numAbs/|Y_ν| 改为
+ *                     **numAbs/|分子|**（分子 = |Y_ν|·|sin πν| ⇒ 旧口径恰好多
+ *                     乘 |sin(πν)|，ν = 1e−3 处少 318 倍）；② 两个 J 输入的相
+ *                     对误差取实测下界 1e−16（Γ 的对数域相消使其真实值达
+ *                     9.61e−17，而前因子自报 1e−17 不覆盖）；③ J 级数的截断
+ *                     余项按 1/|sin(πν)| 折算到 Y 上。详见 R7。
  *============================================================================*/
 
 #include "XMath/Special/Bessel.h"
@@ -98,6 +124,23 @@ using xm::special::DdToDouble;
 
 /// 整数阶 ν-正则路径允许的最大阶（更大的阶在 x ≤ 4 上的 Y_n 必然溢出）
 constexpr int kMaxRegularOrder = 200;
+
+/// **反射路径两个 J 输入的相对误差下界**（03 篇 §3.2 的 E1 + E2）
+/// @note **为什么需要它（rev9 的根因之一）**：`BesselJSeriesDd` 自报的 `rel`
+///       是**前因子**的相对误差上界（`kExpDdRelTight + kGammaDdRelError`
+///       ≈ 1e−17）。但那个上界**不覆盖** Γ(ν+1) 在 ν → 0 处的**对数域相消**：
+///       log|Γ(ν+1)| ≈ γ·|ν| → 0 ⇒ Γ 的**相对**误差 = |δ log|Γ|| / |log|Γ(ν+1)|，
+///       随 ν → 0 **发散**（E2）⇒ 常数上界在 ν → 0 处不成立。
+/// @note **实测**（MPFR 2048 位逐点；J 的 DD 值 vs MPFR 的 0F1 表示）：
+///       ν = 1e−3、x = 1 处 J 的相对误差 **9.61e−17**（前因子 6.34e−17 +
+///       级数 3.27e−17）；ν = ±0.1 处 ≤ 5.53e−17；ν = −1e−3 处 7.60e−19。
+///       ⇒ 取 **1e−16** 覆盖（比实测最大值宽 4%）。
+/// @note **⚠ 本下界只校准到 |ν| ≥ 1e−3**（11 篇 §4.5 红线网格的最小非整数阶）。
+///       |ν| < 1e−3 时 Γ 的对数域放大更强 ⇒ 真实的 J 相对误差可能超过本下界
+///       ⇒ **该缺口已登记为上报项**（根因在 Γ 层的 `ddGammaLogSeries`，
+///       不在本层路权内 ⇒ 本层用实测下界兜底，待 Γ 层暴露 log|Γ| 的**绝对**
+///       误差界后改为 ν-依赖的下界）。
+constexpr double kBesselJRelBound = 1.0e-16;
 
 /// 组装"截断 + 舍入"的误差界
 XmErrBound MakeBound(double absExtra, double rel, double value)
@@ -266,10 +309,26 @@ XmStatus XmSpecial_BesselY(double nu, double x, double* value, XmErrBound* err)
     }
     const double numAbs = std::fabs(DdToDouble(xm::special::ddMul(cosPiNu, j1d))) +
                           std::fabs(DdToDouble(j2d));
-    const double denAbs = std::fabs(v);
-    const double amp = (denAbs > 0.0) ? (numAbs / denAbs) : 1.0;
-    const double rel = XM_REAL_EPSILON * (amp + 1.0) + r1 + r2;
+    /* ── rev9（R7）：相消放大因子必须按**分子**算，不能按 |Y_ν| 算 ──────────
+       分子 num = cos(πν)·J_ν − J_{−ν} 是两个大数之差 ⇒ 它的**相对**误差被
+       κ = numAbs/|num| 放大；而 |num| = |Y_ν|·|sin(πν)| ⇒ **旧写法用
+       numAbs/|Y_ν| 当放大因子 ⇒ 恰好多乘了一个 |sin(πν)|**
+       （ν = 1e−3 处 |sin(πν)| = 3.1416e−3 ⇒ 界低估 318 倍 ⇒
+       **界不覆盖实际误差**：实测 46/161 个对账点红（最大 ν = 1e−3、x = 1：
+       界 3.61e−16 vs 真实误差 2.32e−14）⇒ 修实现而非修判据（03 篇 §3.2 的 E2：
+       **条件数放大必须向外暴露**）。 */
+    const double numVal = std::fabs(DdToDouble(num));
+    const double kappa = (numVal > 0.0) ? (numAbs / numVal) : 1.0;
+    /* 两个 J 输入的相对误差上界：级数自报 r1 / r2（前因子），但 Γ 的对数域
+       相消使其真实相对误差可达 9.61e−17（见 kBesselJRelBound 的说明）⇒ 取下界。 */
+    const double jRel = std::fmax(std::fmax(r1, r2), kBesselJRelBound);
+    /* 相对误差 =（分子的相对误差 jRel）× κ（E2 放大）+ 最终 double 舍入（1 ulp） */
+    const double rel = (jRel * kappa) + XM_REAL_EPSILON;
+    /* 绝对误差：J 级数的截断余项（绝对量）在 Y 上要**除以 |sin(πν)|**
+       （与上面的 κ 同源：漏掉它同样低估 1/|sin(πν)| 倍）。 */
+    const double sinAbs = std::fabs(DdToDouble(sinPiNu));
+    const double truncAbs = (sinAbs > 0.0) ? ((t1 + t2) / sinAbs) : (t1 + t2);
     *value = v;
-    *err = MakeBound(t1 + t2, rel, v);
+    *err = MakeBound(truncAbs, rel, v);
     return XM_OK;
 }

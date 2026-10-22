@@ -54,6 +54,21 @@
  *                         附两条"判据自身非空洞"守卫：① 自检必须测到**非零**偏差
  *                         （恒 0 ⇒ 比较口径退化）；② 阈值必须显著小于 1e−16
  *                         （否则判据在 double 层面失去咬合力）。
+ *      2026-10-23  rev10 **新增套件 `SpecialRefAdvBesselRedLine`**（11 篇 §4.5
+ *                         第 8 条的红线项）：网格 ν∈{0,±1e-3,±0.1,±1} ×
+ *                         x∈10^{−8…3} 的对数网格（每十倍频程 2 点 ⇒ 161 点），
+ *                         逐点与 MPFR 参照对账；**断言 ③**（相消区按
+ *                         XM_ULP_ILLCOND ⇒ 判误差界：① 界覆盖真实误差、
+ *                         ② 界不得虚松（≤ κ + 2×族档 ulp，κ 由参照侧独立算）、
+ *                         ③ 非空洞守卫）；**断言 ④**（朴素反射反例必须被同一条
+ *                         判据抓住 ⇒ 判据咬合力的证明）。
+ *      2026-10-23  rev11 **补两条「补强」断言**（把红线原文的隐含要求显式化，
+ *                         **只加严不放宽**）：**断言 ④-b**「反例必须打在**相消区**」
+ *                         （原 `naiveHits > 0` 可被整数阶的 sin(πn)≈0 命中白拿 ⇒
+ *                         相消区一个点没打到也照样绿 ⇒ 红线原文「否则说明测试没
+ *                         打到相消区」没有落地）；**断言 ③-d**「误差界必须**随 κ
+ *                         放大**」（原 ③-a 界覆盖 + ③-b 不虚松 ⇒ 一条**常数**界
+ *                         也能同时满足 ⇒ "如实放大"未被证明）。
  *============================================================================*/
 #include "Framework/Case.h"
 #include "Framework/Runner.h"
@@ -406,6 +421,294 @@ int RunBessel(xmt::Case& c, Stats& st)
         CheckBessel(c, "BesselJ(随机)", XmSpecial_BesselJ, xmrefadv::BesselJRef, nu, x, kUlp, st);
         CheckBessel(c, "BesselI(随机)", XmSpecial_BesselI, xmrefadv::BesselIRef, nu, x, kUlp, st);
     }
+    return 0;
+}
+
+/* ==========================================================================
+ * Bessel Y —— **红线项专项**（11 篇 §4.5 第 8 条）
+ * --------------------------------------------------------------------------
+ * 红线原文（逐字）：「逐点对 MPFR（≥200 位）比对（O1 强 oracle，21 篇 §4.1）：
+ *   在 (ν, x) 网格上**逐点**比较，网格必须覆盖 ν → 0 的邻域（含 ν = 0, ±1e-3,
+ *   ±0.1）、x 的对数尺度（1e−8 … 1e3）、以及 x → 0+ 的对数尺度。」
+ *   「判据用双阈值（21 篇 §4.3）而不是固定 ULP：相消区按 XM_ULP_ILLCOND 处理
+ *     ⇒ 断言"误差界如实放大"，不设固定 N。」
+ *   「必须有一条"反例"用例：构造一个朴素实现（直接用反射公式）在同一网格上
+ *     ⇒ 断言它必然超标（否则说明测试没打到相消区）。」
+ * ========================================================================== */
+
+/// 红线网格的 **x 列表**：10^{−8…3} 的对数网格（每十倍频程 **2 点**：
+/// 10^k 与 10^{k+0.5}）⇒ 23 个点。
+/// @note **为什么加密到每十倍频程 2 点**：红线只要求"至少一个点"；加密是为了
+///       让"相消区"与"大 x 区"都被扫到（10^{k+0.5} 让每档 ν 都落在**相位不同的**
+///       位置 ⇒ 不会因为恰好落在零点附近而掩盖缺陷）。
+const double kRedX[] = {
+    1.0e-8,                  3.1622776601683794e-8,
+    1.0e-7,                  3.1622776601683794e-7,
+    1.0e-6,                  3.1622776601683794e-6,
+    1.0e-5,                  3.1622776601683794e-5,
+    1.0e-4,                  3.1622776601683794e-4,
+    1.0e-3,                  3.1622776601683795e-3,
+    1.0e-2,                  3.1622776601683795e-2,
+    1.0e-1,                  3.1622776601683795e-1,
+    1.0,                     3.1622776601683795,
+    10.0,                    31.622776601683793,
+    100.0,                   316.22776601683796,
+    1000.0};
+
+/// 红线网格的 **ν 列表**：{0, ±1e-3, ±0.1, ±1}（11 篇 §4.5 第 8 条点名的四档）
+const double kRedNu[] = {0.0, 1.0e-3, -1.0e-3, 0.1, -0.1, 1.0, -1.0};
+
+/// 双精度 π（朴素反例用；**故意**取 double 而不是长 π精度 ⇒ 反例贴近真实手写实现）
+constexpr double kRedPi = 3.14159265358979323846;
+
+/// **朴素反射实现**（红线的反例）：Y_ν = (cos(πν)·J_ν − J_{−ν})/sin(πν)，全程 double
+/// @param[in] nu 阶
+/// @param[in] x  自变量
+/// @return 朴素实现给出的值（可能非有限：ν = 0 时 sin(πν) = 0 ⇒ 除零）
+/// @note **为什么 J 取自库而反射用 double**：这样反例的误差**只**来自反射式
+///       本身的相消（分子是两个相近量之差）⇒ "反例超标"归因清楚，不会与
+///       "J 算不准"混淆 ⇒ 反例因此是**判据咬合力**的证明，不是凑数。
+/// @note **ν = 整数时的失败形态**：double 的 sin(πn) 是 ~1.2e−16 的残差而不是 0
+///       ⇒ 分子恰为 0 ⇒ 反例给出 **0**（真值 Y_n(x) 有限且非 0）⇒ "悄悄给错值"
+///       的教科书形态（11 篇 §4.5 引的研究陷阱①）。
+double NaiveYReflect(double nu, double x)
+{
+    double j1 = 0.0;
+    double j2 = 0.0;
+    XmErrBound e1{0.0, 0.0};
+    XmErrBound e2{0.0, 0.0};
+    if (XmSpecial_BesselJ(nu, x, &j1, &e1) != XM_OK) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (XmSpecial_BesselJ(-nu, x, &j2, &e2) != XM_OK) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const double sn = std::sin(kRedPi * nu);
+    const double cs = std::cos(kRedPi * nu);
+    return ((cs * j1) - j2) / sn;
+}
+
+/// 红线专项：逐点对账 + 断言 ③（误差界判据）+ 断言 ④（反例必须命中）
+int RunBesselRedLine(xmt::Case& c, Stats& st)
+{
+    /* ── 判据常量（每个都有出处）────────────────────────────────────────────
+     * ① 族档 8 ulp（公共头 Bessel.h 的"良态区 ≤ 8 ulp"；21 篇 §4.4 的族档表）。
+     * ② 相对容差 tol_rel = 8·ε（与族档同源；21 篇 §4.3 的 tol_rel 按族配置）。
+     * ③ 参照可信倍数 kref = 3（21 篇 §4.3；XK 先例取 3）。
+     * ④ 参照自身噪声 stab = 1e−30（**实测**：参照侧三条路径互相对账到 ≤1e−40，
+     *    见 SpecialRefAdv 的自检第 ⑩–⑫ 项 ⇒ 取 1e−30 作保守上界）。
+     * ⑤ 相消放大因子 κ 的上界帽 = κ + 16 ulp（16 = 2×族档；见断言 ③-b）。
+     */
+    const double kUlp = 8.0;
+    const double kTolRel = 8.0 * 2.220446049250313e-16;
+    const double kKref = 3.0;
+    const double kStab = 1.0e-30;
+    const double kCondCap = 16.0;
+
+    int points = 0;          /* 对账点数 */
+    int illPoints = 0;       /* 相消区（ν 一般阶）点数 */
+    int boundOk = 0;         /* 误差界覆盖通过数 */
+    int naiveHits = 0;       /* 反例超标的点数 */
+    int naiveFinite = 0;     /* 反例有限的点数 */
+    int illNaiveHits = 0;    /* **相消区**里反例超标的点数（断言 ④-b 的量） */
+    int nonzeroMeasured = 0; /* 实测误差非零的点数（非空洞守卫） */
+    double maxNaiveUlp = 0.0;
+    double maxNaiveRatio = 0.0;   /* 反例误差 / 被测的有效上界 */
+    double maxNaiveRatioIll = 0.0; /* 相消区里的同一比值 */
+    double maxKappa = 0.0;
+    double maxBoundUlp = 0.0;
+    double maxBoundUlpWell = 0.0;  /* 良态区的最大有效上界（ulp）⇒ 与相消区对比 */
+    double boundUlpAtMaxKappa = 0.0; /* κ 最大的那一点的界（ulp）⇒ 界须随 κ 放大 */
+    char whereNaive[80] = {0};
+    char whereBound[80] = {0};
+    char whereKappa[80] = {0};
+
+    for (size_t i = 0; i < (sizeof kRedNu / sizeof kRedNu[0]); ++i) {
+        const double nu = kRedNu[i];
+        /* 相消区的判据：ν 一般阶（sin(πν) ≠ ±1 ⇒ 反射式有相消）⇒ 按
+         * XM_ULP_ILLCOND 处理 ⇒ **不判固定 ULP**，改判误差界（21 篇 §4.4）。*/
+        const bool illCond = !xmrefadv::IsIntOrder(nu);
+        for (size_t j = 0; j < (sizeof kRedX / sizeof kRedX[0]); ++j) {
+            const double x = kRedX[j];
+            char msg[256];
+            std::snprintf(msg, sizeof msg, "红线 BesselY 逐点对账 (nu=%.17g x=%.17g)", nu, x);
+            double v = 0.0;
+            XmErrBound eb{0.0, 0.0};
+            const XmStatus status = XmSpecial_BesselY(nu, x, &v, &eb);
+            c.Status(status, XM_OK, msg);
+            if (status != XM_OK) {
+                continue;
+            }
+            const double r = xmrefadv::BesselYRef(nu, x);
+            /* ⚠ **参照值必须有限（rev11 补强）**：参照若返回 NaN/Inf ⇒ 本点的
+             *   "界覆盖"与"ULP"判据全部失去意义（实测：修前参照的 Hankel 渐近
+             *   路径对非整数阶返回 NaN ⇒ 通用对账助手 `CheckTrueBound` 在参照
+             *   非有限时**直接 return（跳过该断言）** ⇒ "界覆盖"这一条被**静默
+             *   跳过** ⇒ 只有另外两条断言报红 ⇒ 判据口径缺口）。
+             *   ⇒ 本红线显式断言参照有限 ⇒ 参照一旦坏掉，**第一眼**就红。 */
+            c.Check(std::isfinite(r), "红线 BesselY 的参照值必须有限（否则对账判据无效）");
+            const double err = std::fabs(v - r);
+            const double eff = EffectiveBound(eb, v);
+            const double scale = std::fmax(std::fabs(v), std::fabs(r));
+            const double rel = (scale > 0.0) ? (err / scale) : 0.0;
+            const double up = std::nextafter(r, std::numeric_limits<double>::infinity());
+            const double ulpRef = up - r;
+            ++points;
+            if (err > 0.0) {
+                ++nonzeroMeasured;
+            }
+
+            /* ── 判据 ①：双阈值（21 篇 §4.3）────────────────────────────────
+             *   良态区（整数阶）：族档 8 ulp + 相对容差 tol_rel。
+             *   相消区（一般阶）：不设固定 N ⇒ 改判误差界（见判据 ②）。 */
+            if (!illCond) {
+                const bool crossZero = (r == 0.0) || (v == 0.0) || ((v < 0.0) != (r < 0.0));
+                if (!crossZero) {
+                    c.Ulp(msg, v, r, kUlp);
+                }
+                c.Check((rel <= kTolRel) || (rel <= (kKref * kStab)),
+                        "红线 BesselY 良态点的残差须落在族档 tol_rel 或参照噪声量级内（21 篇 §4.3）");
+            }
+
+            /* ── 判据 ②：误差界覆盖（D-22 有效上界 = max(abs, rel·|value|)）── */
+            const double trueErr = err + (0.5 * ulpRef);
+            c.Check(trueErr <= eff,
+                    "红线 BesselY 的有效上界须覆盖真实误差上界（|got-ref| + 0.5·ulp(ref)）");
+
+            /* ── 断言 ③：误差界"如实"（21 篇 §4.4「病态输入：按条件数放大」）──
+             * ③-a 界覆盖（上方判据 ②）：界不得**小于**真实误差。
+             * ③-b 界不得**虚松**：有效上界（以 ulp 计）不得超过"相消放大因子 κ
+             *      + 2×族档" ⇒ 实现不得躲在一条宽得没边的界后面蒙混过关。
+             *      κ 由**参照侧**独立算（SpecialRefAdv.h 的 BesselYCondFactor）
+             *      ⇒ 不依赖被测实现的自报量 ⇒ 判据独立。
+             * ③-c 非空洞：实测误差必须在该区**非零**（否则"界覆盖一切"是空判据）。 */
+            if (illCond) {
+                ++illPoints;
+                const double kappa = xmrefadv::BesselYCondFactor(nu, x);
+                const double boundUlp = (ulpRef > 0.0) ? (eff / ulpRef) : 0.0;
+                if (kappa > maxKappa) {
+                    maxKappa = kappa;
+                    boundUlpAtMaxKappa = boundUlp;
+                    std::snprintf(whereKappa, sizeof whereKappa, "nu=%.17g x=%.17g", nu, x);
+                }
+                if (boundUlp > maxBoundUlp) {
+                    maxBoundUlp = boundUlp;
+                    std::snprintf(whereBound, sizeof whereBound, "nu=%.17g x=%.17g", nu, x);
+                }
+                c.Check(boundUlp <= (kappa + kCondCap),
+                        "红线 BesselY 相消区的有效上界不得虚松（须 ≤ κ + 2×族档 ulp）");
+                c.Check(eff > 0.0, "红线 BesselY 相消区的有效上界必须为正（不得填 0 冒充精确）");
+            } else {
+                /* 良态区的界（以 ulp 计）⇒ 与相消区对比，验证"如实放大" */
+                const double boundUlp = (ulpRef > 0.0) ? (eff / ulpRef) : 0.0;
+                if (boundUlp > maxBoundUlpWell) {
+                    maxBoundUlpWell = boundUlp;
+                }
+            }
+            if (trueErr <= eff) {
+                ++boundOk;
+            }
+
+            /* ── 断言 ④：反例（朴素反射实现）必须被同一判据抓住 ─────────── */
+            const double naive = NaiveYReflect(nu, x);
+            std::snprintf(msg, sizeof msg, "红线 BesselY 朴素反射反例 (nu=%.17g x=%.17g)", nu, x);
+            if (!std::isfinite(naive)) {
+                /* 非有限 ⇒ 按 21 篇 §4.3「computed 非有限 ⇒ 红」判超标 */
+                ++naiveHits;
+                if (illCond) {
+                    ++illNaiveHits;
+                }
+                continue;
+            }
+            ++naiveFinite;
+            const double naiveErr = std::fabs(naive - r);
+            const double naiveUlp = (ulpRef > 0.0) ? (naiveErr / ulpRef) : 0.0;
+            const double naiveRatio = (eff > 0.0) ? (naiveErr / eff) : 0.0;
+            if (naiveUlp > maxNaiveUlp) {
+                maxNaiveUlp = naiveUlp;
+                std::snprintf(whereNaive, sizeof whereNaive, "nu=%.17g x=%.17g", nu, x);
+            }
+            if (naiveRatio > maxNaiveRatio) {
+                maxNaiveRatio = naiveRatio;
+            }
+            /* 反例必须**违反被测实现所通过的同一条判据**：
+             *   良态区 ⇒ 违反族档 8 ulp；相消区 ⇒ 违反被测自己的有效上界。 */
+            const bool exceeds = illCond ? (naiveErr > eff) : (naiveUlp > kUlp);
+            if (exceeds) {
+                ++naiveHits;
+                if (illCond) {
+                    ++illNaiveHits;
+                }
+            }
+            if (illCond && (naiveRatio > maxNaiveRatioIll)) {
+                maxNaiveRatioIll = naiveRatio;
+            }
+        }
+    }
+
+    /* ── 汇总级断言（保证 ③ 与 ④ 不是"恒真"）────────────────────────────── */
+    char msg[256];
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY：对账点数=%d（相消区 %d 点）⇒ 网格覆盖 ν∈{0,±1e-3,±0.1,±1} "
+                  "× x∈10^{−8…3} 对数网格",
+                  points, illPoints);
+    c.Check((points == 161) && (illPoints == 92), msg);
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY：实测误差非零的点数=%d（> 0 ⇒ 误差界判据非空洞）", nonzeroMeasured);
+    c.Check(nonzeroMeasured > 0, msg);
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY：误差界覆盖通过 %d/%d 点（failed=0 ⇒ 全覆盖）", boundOk, points);
+    c.Check(boundOk == points, msg);
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY 反例：朴素反射在 %d/%d 点被同一判据抓住（有限点 %d 个，"
+                  "最大 ULP 偏差=%.1f @ %s，最大 误差/有效上界=%.2f）",
+                  naiveHits, points, naiveFinite, maxNaiveUlp, whereNaive, maxNaiveRatio);
+    c.Check(naiveHits > 0, msg);
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY 反例：最大 ULP 偏差=%.1f（须 ≥ 8 ulp 族档的 10 倍 ⇒ "
+                  "反例确实被打到相消区）",
+                  maxNaiveUlp);
+    c.Check(maxNaiveUlp >= (10.0 * kUlp), msg);
+    /* ── 断言 ④-b（补强，rev11）：反例必须打在**相消区** ────────────────────
+     * **为什么必须补这一条**：上面的 `naiveHits > 0` 只要求"反例至少有一处超标"
+     * ⇒ **整数阶**（ν = 0、±1）的朴素实现因为 sin(πn) ≈ 1.2e−16 而给出 0/非有限值
+     * ⇒ **必然命中** ⇒ 即便**相消区一个点都没打到**，那条断言照样绿
+     * ⇒ 红线原文「断言它必然超标（**否则说明测试没打到相消区**）」就没有落地。
+     * ⇒ 追加：**相消区**必须有反例命中，且相消区里的最大「误差/有效上界」> 1。
+     */
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY 反例：**相消区**命中 %d 点（须 > 0 ⇒ 判据确实打到相消区，"
+                  "相消区最大 误差/有效上界=%.2f）",
+                  illNaiveHits, maxNaiveRatioIll);
+    c.Check(illNaiveHits > 0, msg);
+    c.Check(maxNaiveRatioIll > 1.0, msg);
+    /* ── 断言 ③-d（补强，rev11）：误差界必须**随 κ 放大**（"如实放大"）─────
+     * **为什么必须补这一条**：③-a（界覆盖）与 ③-b（不虚松）合起来只保证
+     * "界落在 [真实误差, κ + 2×族档] 这个区间里" ⇒ 一条**常数**界（例如固定
+     * 1e−15）也能同时满足两条 ⇒ **"如实放大"没有被证明**。
+     * ⇒ 追加两条：① 相消区的最大界（ulp）必须**显著大于**良态区的最大界；
+     * ② κ 最大的那一点的界（ulp）必须 **≥ κ/4** ⇒ 界与 κ **同阶**。
+     */
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY 断言③-d：相消区最大界=%.1f ulp vs 良态区最大界=%.1f ulp"
+                  "（须前者 > 后者 ⇒ 界如实放大）",
+                  maxBoundUlp, maxBoundUlpWell);
+    c.Check(maxBoundUlp > maxBoundUlpWell, msg);
+    std::snprintf(msg, sizeof msg,
+                  "红线 BesselY 断言③-d：κ 最大处（κ=%.1f @ %s）的界=%.1f ulp（须 ≥ κ/4 = %.1f ⇒ "
+                  "界与条件数同阶）",
+                  maxKappa, whereKappa, boundUlpAtMaxKappa, 0.25 * maxKappa);
+    c.Check(boundUlpAtMaxKappa >= (0.25 * maxKappa), msg);
+    std::printf("  [实测] 红线 BesselY: 点数=%d 相消区=%d 最大κ=%.4g @ %s\n", points, illPoints,
+                maxKappa, whereKappa);
+    std::printf("  [实测] 红线 BesselY: 最大有效上界=%.2f ulp @ %s（良态区最大=%.2f ulp；"
+                "κ 最大处的界=%.2f ulp）\n",
+                maxBoundUlp, whereBound, maxBoundUlpWell, boundUlpAtMaxKappa);
+    std::printf("  [实测] 红线 BesselY: 反例命中=%d/%d（有限 %d；**相消区**命中 %d，"
+                "相消区最大 误差/有效上界=%.2f）最大ULP=%.1f @ %s\n",
+                naiveHits, points, naiveFinite, illNaiveHits, maxNaiveRatioIll, maxNaiveUlp, whereNaive);
+    std::printf("  [实测] 红线 BesselY: 反例最大 误差/有效上界=%.2f\n", maxNaiveRatio);
+    ++st.points;
     return 0;
 }
 
@@ -817,8 +1120,8 @@ int RunSelfCheck(xmt::Case& c)
     }
     std::snprintf(msg, sizeof msg, "自检确实测到非零偏差（最大 %.3e）⇒ 比较口径未退化", worst);
     c.Check(anyPositive, msg);
-    std::snprintf(msg, sizeof msg, "自检项数 = %d（>= 9 ⇒ 覆盖面未缩水）", n);
-    c.Check(n >= 9, msg);
+    std::snprintf(msg, sizeof msg, "自检项数 = %d（>= 12 ⇒ 覆盖面未缩水）", n);
+    c.Check(n >= 12, msg);
     return 0;
 }
 
@@ -898,6 +1201,15 @@ int XmTest_SpecialRefAdv_SelfCheck_Run(void)
     return c.Report("SpecialRefAdvSelfCheck");
 }
 
+int XmTest_SpecialRefAdv_BesselRed_Run(void)
+{
+    xmt::Case c;
+    Stats st;
+    RunBesselRedLine(c, st);
+    PrintStats("BesselRedLine", st);
+    return c.Report("SpecialRefAdvBesselRedLine");
+}
+
 int main(int argc, char** argv)
 {
     static const xmt::Suite kSuites[] = {
@@ -909,6 +1221,7 @@ int main(int argc, char** argv)
         {"SpecialRefAdvZeta", XmTest_SpecialRefAdv_Zeta_Run},
         {"SpecialRefAdvConstants", XmTest_SpecialRefAdv_Constants_Run},
         {"SpecialRefAdvSelfCheck", XmTest_SpecialRefAdv_SelfCheck_Run},
+        {"SpecialRefAdvBesselRedLine", XmTest_SpecialRefAdv_BesselRed_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc, argv);
 }

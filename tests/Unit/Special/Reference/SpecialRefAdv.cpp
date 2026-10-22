@@ -13,7 +13,7 @@
  *      | 族         | 参照（本文件）                              | 被测（src/Special）      |
  *      |------------|--------------------------------------------|--------------------------|
  *      | Bessel J   | 整数阶 mpfr_jn；一般阶 0F1 级数            | 0F1 级数 + 积分表示      |
- *      | Bessel Y   | 整数阶 mpfr_yn；一般阶 反射                 | ν-正则级数 + Hankel 渐近  |
+ *      | Bessel Y   | **四条公式互异路径按区分派**（见下）        | ν-正则级数（整数阶）+ 反射式（一般阶小 x）+ Schläfli 积分（大 x）|
  *      | Bessel I   | 0F1 级数                                   | 0F1 级数（x≤30）+ 渐近    |
  *      | Bessel K   | **调和数级数**（整数阶）/ 反射（一般阶）    | **积分表示**              |
  *      | 超几何      | 直接级数                                   | 级数 + Pfaff/Kummer 变换  |
@@ -42,8 +42,9 @@
  *      **阴性结论**：① η 的参照与被测共用代数关系 η=(1−2^{1−s})ζ（无第三方 oracle）；
  *      ② Glaisher 与被测同族（函数方程 + ζ′(2)）；③ Bessel I 的参照与被测
  *      x≤30 段共用 0F1 级数公式（但实现与精度独立；K/Y/椭圆/Carlson/RSZ 等段
- *      均为**不同算法**）；④ Bessel Y 一般阶共用反射恒等式（整数阶由 mpfr_yn
- *      独立覆盖，ν=1/2 由闭式独立覆盖）；⑤ Π(n,m) 的 n≤0 段由 RJ 恒等式覆盖
+ *      均为**不同算法**）；④ **Bessel Y 一般阶曾与被测共用反射恒等式** ⇒
+ *      **rev10 已消除**：参照改为按区分派到四条公式互异的路径（自检第 ⑩–⑫ 项
+ *      逐条互相对账）；⑤ Π(n,m) 的 n≤0 段由 RJ 恒等式覆盖
  *      （与 n∈(0,1) 段的 Appell 级数是两条不同路径）。
  *
  *      **精度**：工作精度统一 **2048 位**（≥ 200 位要求；级数峰值相消需额外位）。
@@ -128,6 +129,29 @@
  *                         **量具先自检**：三族齐次归一化闭式 9 条全中，且探针的
  *                         GL(32) 与本参照在 RF/RD 的 130 个点、RJ 的 160 个点上
  *                         **逐位相同** ⇒ 两边互证。
+ *      2026-10-23  rev10 **Bessel Y 的参照改为"按区域分派的四条公式互异路径"**
+ *                         （负责人 2026-10-23 比对：原参照在一般阶走反射式，与被测
+ *                         实现的反射路径**同源** ⇒ 公式级错误会互相抵消 ⇒ 假绿）：
+ *                         ① 整数阶 ⇒ `mpfr_yn`；② x ≤ 3（或 x ≤ |ν|）⇒ **Schläfli
+ *                         积分**（DLMF 10.9.5，MPFR 分段 Gauss–Legendre 求积）；
+ *                         ③ 3 < x < 60 ⇒ **反射式**；④ x ≥ 60 ⇒ **Hankel 渐近**
+ *                         （DLMF 10.17，最小项处截断）⇒ **每个对账点上参照与被测
+ *                         的公式都不同源**。三条新路径各有**自检项**（第 ⑩–⑫ 项）：
+ *                         积分 vs mpfr_yn、渐近 vs mpfr_yn、三路径互相对账。
+ *                         新增 `BesselYCondFactor`：参照侧独立算的**相消放大因子** κ
+ *                         （= 中间量之和 / 分子）⇒ 供 ILLCOND 区的误差界判据当基线。
+ *      2026-10-23  rev11 **修参照侧的两处 NaN 缺陷**（实测驱动）：
+ *                         ① **Hankel 渐近路径的累加器 `p` / `q` 必须显式清零** ——
+ *                         **MPFR 4.x 的 `mpfr_init2` / `mpfr_inits2` 把变量初始化为
+ *                         NaN（不是 0）** ⇒ 旧代码靠隐式清零 ⇒ p、q 从第一项起就是
+ *                         NaN ⇒ **整条渐近路径返回 NaN**（实测 ν = 0/±1e−3/±0.1/±0.7
+ *                         × x = 60/100/1000 **全部** NaN；因整数阶走 `mpfr_yn`
+ *                         分派 ⇒ 该缺陷只对**非整数阶**可见 ⇒ 与交接单记录的症状
+ *                         「新渐近路径对非整数 ν 返回 NaN」吻合）。
+ *                         ② **自检的 NaN 守卫** —— 自检用 `std::fmax` 聚合各对账项，
+ *                         而 **`fmax(x, NaN) == x`** ⇒ NaN 被**静默吞掉** ⇒ ①的
+ *                         NaN 路径自检**照样绿** ⇒ 自检对整条 NaN 路径完全无感
+ *                         ⇒ `RelDiffMP` 现在把 NaN 折成 1e300 哨兵 ⇒ 该项**必然红**。
  *============================================================================*/
 
 #include "SpecialRefAdv.h"
@@ -145,6 +169,16 @@ constexpr mpfr_prec_t kP = 2048;
 
 /// 级数求和的终止判据（相对当前和的二进制指数差）
 constexpr long kSeriesExpGap = 800;
+
+/// Y 的**区域分派阈值**：x ≤ 该值 ⇒ 参照走 Schläfli 积分（被测走反射式 ⇒ 公式互异）
+/// @note 取 3 与被测侧的 `kBesselSeriesLimit`（级数路径的上界）对齐 ⇒ 分界线两侧
+///       参照与被测各走各的公式 ⇒ **每个对账点上公式都不同源**。
+constexpr double kYIntegralLimit = 3.0;
+
+/// Y 的**区域分派阈值**：x ≥ 该值 ⇒ 参照走 Hankel 渐近（被测走 Schläfli 积分）
+/// @note 渐近级数在最小项处截断 ⇒ 末项 ~ e^{−2x}·√(4πx) ⇒ x = 60 处 ≲ 2e−51
+///       （相对误差 ≲ 1e−49）⇒ 远低于 1e−40 的参照口径要求。
+constexpr double kYAsymLimit = 60.0;
 
 /// 取一个 MPFR 值的**二进制指数**（对 0 **安全**）
 /// @param[in] v 待取指数的值
@@ -228,6 +262,15 @@ double RelDiffMP(mpfr_srcptr a, mpfr_srcptr b)
     } else {
         mpfr_div(d, d, s, MPFR_RNDN);
         r = mpfr_get_d(d, MPFR_RNDN);
+        /* ⚠ **NaN 守卫（rev11）**：MPFR 的 NaN 会被 `std::fmax` **静默吞掉**
+         * （`fmax(x, NaN) == x`）⇒ 自检的聚合 `d = fmax(d, RelDiffMP(a,b))`
+         * 对 NaN 完全无感 ⇒ **参照路径整条返回 NaN 时自检照样"通过"**
+         * （实测：Hankel 渐近路径的累加器未清零 ⇒ 全 NaN ⇒ 自检仍绿）。
+         * ⇒ NaN 一律折成 1e300 的哨兵 ⇒ 聚合把它顶上来 ⇒ 该自检项**必然红**。
+         */
+        if (mpfr_nan_p(d)) {
+            r = 1.0e300;
+        }
     }
     mpfr_clear(d);
     mpfr_clear(s);
@@ -522,10 +565,61 @@ void GLIntegrate0X(F f, mpfr_ptr out, double x, const GLRule& rule)
     mpfr_clears(u, v, t1, nullptr);
 }
 
+/// 在 [a,b]（**MPFR 端点**）上做分段 Gauss–Legendre 求积
+/// @tparam F 被积函数（mpfr_srcptr t → mpfr_ptr 返回值）
+/// @param[in] f      被积函数
+/// @param[out] out   积分值
+/// @param[in] a      区间左端（MPFR）
+/// @param[in] b      区间右端（MPFR）
+/// @param[in] nSeg   段数
+/// @param[in] rule   Gauss–Legendre 规则
+/// @note **为什么段端点必须在 MPFR 里算**：端点若取 double 值，误差 u·|端点|
+///       会经被积函数的相位（量级 ~x）放大 ⇒ 段内积分的**绝对**误差 ~u·x
+///       （实测 x = 25 处 ~3e−15）⇒ 对 1e−40 级的参照口径**不可用**。
+/// @note 段内映射：ξ ∈ [−1,1] ⇒ t = 中点 + 半宽·ξ；权重再乘半宽。
+template <typename F>
+void GLIntegrateSeg(F f, mpfr_ptr out, mpfr_srcptr a, mpfr_srcptr b, int nSeg, const GLRule& rule)
+{
+    mpfr_t w;
+    mpfr_t cur;
+    mpfr_t nxt;
+    mpfr_t mid;
+    mpfr_t half;
+    mpfr_t t;
+    mpfr_t v;
+    mpfr_t seg;
+    mpfr_t acc;
+    mpfr_inits2(kP, w, cur, nxt, mid, half, t, v, seg, acc, nullptr);
+    mpfr_sub(w, b, a, MPFR_RNDN);
+    mpfr_div_ui(w, w, static_cast<unsigned long>(nSeg), MPFR_RNDN);
+    mpfr_set(cur, a, MPFR_RNDN);
+    mpfr_set_zero(acc, 1);
+    for (int s = 0; s < nSeg; ++s) {
+        mpfr_add(nxt, cur, w, MPFR_RNDN);
+        mpfr_add(mid, cur, nxt, MPFR_RNDN);
+        mpfr_div_2ui(mid, mid, 1, MPFR_RNDN);
+        mpfr_sub(half, nxt, cur, MPFR_RNDN);
+        mpfr_div_2ui(half, half, 1, MPFR_RNDN);
+        mpfr_set_zero(seg, 1);
+        for (int i = 0; i < rule.N(); ++i) {
+            mpfr_mul(t, half, rule.Node(i), MPFR_RNDN);
+            mpfr_add(t, t, mid, MPFR_RNDN);
+            f(t, v);
+            mpfr_mul(v, v, rule.Weight(i), MPFR_RNDN);
+            mpfr_add(seg, seg, v, MPFR_RNDN);
+        }
+        /* 段的 Jacobian：映射 t = mid + half·ξ ⇒ 权重再乘 half（半宽） */
+        mpfr_mul(seg, seg, half, MPFR_RNDN);
+        mpfr_add(acc, acc, seg, MPFR_RNDN);
+        mpfr_set(cur, nxt, MPFR_RNDN);
+    }
+    mpfr_set(out, acc, MPFR_RNDN);
+    mpfr_clears(w, cur, nxt, mid, half, t, v, seg, acc, nullptr);
+}
+
 /* ==========================================================================
  * 级数核
  * ========================================================================== */
-
 /// 0F1 级数：Σ q^k/((b)_k·k!)
 void ZeroF1MP(mpfr_srcptr b, mpfr_srcptr q, mpfr_ptr out)
 {
@@ -759,31 +853,41 @@ void IMP(mpfr_ptr out, double nu, double x)
     mpfr_clears(halfx, pref, gam, bpar, q, sum, nuv, nullptr);
 }
 
-/// Bessel Y_ν(x)（整数阶走 mpfr_yn；一般阶走反射恒等式）
-void YMP(mpfr_ptr out, double nu, double x)
+/// Gauss–Legendre 规则（64 节点；进程内缓存；定义见 Carlson 段）
+const GLRule& CarlsonRule();
+
+/// Schläfli 第二积分的截断点（定义见 Y 段）
+double YSchlaefliTMax(double nu, double x);
+
+/// Y_ν(x) 的**整数阶路径**：MPFR 内建 `mpfr_yn`（负整阶用 Y_{−n} = (−1)^n·Y_n）
+/// @note **与被测侧不同源**：被测侧整数阶走**ν-正则级数**（DD，`BesselYRegularDd`）
+///       ⇒ 本路径是 MPFR 自带的独立实现 ⇒ 公式级错误不会两边同时犯。
+void YMPInt(mpfr_ptr out, double nu, double x)
 {
-    if (IsInt(nu) && (std::fabs(nu) < 1.0e6)) {
-        const long n = static_cast<long>(std::floor(nu + 0.5));
-        mpfr_t arg;
-        mpfr_init2(arg, kP);
-        mpfr_set_d(arg, x, MPFR_RNDN);
-        if (n >= 0) {
-            mpfr_yn(out, static_cast<long>(n), arg, MPFR_RNDN);
-        } else {
-            /* Y_{−n} = (−1)^n Y_n */
-            mpfr_t t;
-            mpfr_init2(t, kP);
-            mpfr_yn(t, static_cast<long>(-n), arg, MPFR_RNDN);
-            if (((-n) % 2) != 0) {
-                mpfr_neg(t, t, MPFR_RNDN);
-            }
-            mpfr_set(out, t, MPFR_RNDN);
-            mpfr_clear(t);
+    const long n = static_cast<long>(std::floor(nu + 0.5));
+    mpfr_t arg;
+    mpfr_init2(arg, kP);
+    mpfr_set_d(arg, x, MPFR_RNDN);
+    if (n >= 0) {
+        mpfr_yn(out, static_cast<long>(n), arg, MPFR_RNDN);
+    } else {
+        mpfr_t t;
+        mpfr_init2(t, kP);
+        mpfr_yn(t, static_cast<long>(-n), arg, MPFR_RNDN);
+        if (((-n) % 2) != 0) {
+            mpfr_neg(t, t, MPFR_RNDN);
         }
-        mpfr_clear(arg);
-        return;
+        mpfr_set(out, t, MPFR_RNDN);
+        mpfr_clear(t);
     }
-    /* Y_ν(x) = (cos(πν)·J_ν(x) − J_{−ν}(x))/sin(πν) */
+    mpfr_clear(arg);
+}
+
+/// Y_ν(x) 的**反射路径**（一般阶）：Y_ν = (cos(πν)·J_ν(x) − J_{−ν}(x))/sin(πν)
+/// @note **本路径与被测侧同公式** ⇒ **只在中 x 区（3 < x < 60）使用**：被测侧在
+///       该区走 Schläfli 积分 ⇒ 公式互异（21 篇 §4.1）。
+void YMPReflect(mpfr_ptr out, double nu, double x)
+{
     mpfr_t piv;
     mpfr_t sn;
     mpfr_t cs;
@@ -800,6 +904,227 @@ void YMP(mpfr_ptr out, double nu, double x)
     mpfr_sub(cs, cs, jneg, MPFR_RNDN);
     mpfr_div(out, cs, sn, MPFR_RNDN);
     mpfr_clears(piv, sn, cs, jpos, jneg, nullptr);
+}
+
+/// Y 的 **Schläfli 积分路径**（DLMF 10.9.5 的积分表示）
+/// @note **与被测侧不同源**：被测侧在 x ≤ 3（或 x ≤ |ν|）走**反射式** ⇒ 本路径
+///       在该区与被测**公式互异**。
+/// @note **为什么积分路径能在小 x 上用**：被积函数在 t 上**解析**（sinh / exp 都是
+///       整函数）⇒ 只需把区间分段（段端点在 MPFR 里算 ⇒ 端点误差 ~1e−60），
+///       段内用 Gauss–Legendre ⇒ 误差由段的解析半径决定 ⇒ 可到 1e−40 量级。
+/// @note **截断点取 "x·sinh(t) − |ν|·t = 90"**：该点处被积函数已衰减到 e^{−90}
+///       ⇒ 尾巴可忽略（e^{−90} ≈ 1.2e−39）。
+void YSchlaefliMP(mpfr_ptr out, double nu, double x)
+{
+    const GLRule& rule = CarlsonRule();
+    mpfr_t pi;
+    mpfr_t zero;
+    mpfr_t nuM;
+    mpfr_t xM;
+    mpfr_t cosPiNu;
+    mpfr_t i1;
+    mpfr_t i2;
+    mpfr_t tmp;
+    mpfr_t sum;
+    mpfr_inits2(kP, pi, zero, nuM, xM, cosPiNu, i1, i2, tmp, sum, nullptr);
+    mpfr_const_pi(pi, MPFR_RNDN);
+    mpfr_set_zero(zero, 1);
+    mpfr_set_d(nuM, nu, MPFR_RNDN);
+    mpfr_set_d(xM, x, MPFR_RNDN);
+    {
+        mpfr_t piv;
+        mpfr_init2(piv, kP);
+        mpfr_const_pi(piv, MPFR_RNDN);
+        mpfr_mul_d(piv, piv, nu, MPFR_RNDN);
+        mpfr_cos(cosPiNu, piv, MPFR_RNDN);
+        mpfr_clear(piv);
+    }
+    /* 第一积分：I1 = ∫_0^π sin(x·sinτ − ν·τ) dτ
+     * 段数按"相位总推进量 (2x + |ν|π) / 段数 ≲ 2 弧度"取 ⇒ 段内 GL 收敛到机器精度。*/
+    const int nSeg1 = static_cast<int>(x + std::fabs(nu)) + 2;
+    GLIntegrateSeg(
+        [&](mpfr_srcptr tau, mpfr_ptr o) {
+            mpfr_t sh;
+            mpfr_init2(sh, kP);
+            mpfr_sin(sh, tau, MPFR_RNDN);
+            mpfr_mul(o, xM, sh, MPFR_RNDN);
+            mpfr_mul(sh, nuM, tau, MPFR_RNDN);
+            mpfr_sub(o, o, sh, MPFR_RNDN);
+            mpfr_sin(o, o, MPFR_RNDN);
+            mpfr_clear(sh);
+        },
+        i1, zero, pi, nSeg1, rule);
+    /* 第二积分：I2 = ∫_0^{t_max} [e^{νt} + cos(πν)·e^{−νt}]·e^{−x·sinh t} dt */
+    const double tMax = YSchlaefliTMax(nu, x);
+    {
+        mpfr_t tMaxM;
+        mpfr_init2(tMaxM, kP);
+        mpfr_set_d(tMaxM, tMax, MPFR_RNDN);
+        const int nSeg2 = static_cast<int>(tMax * 2.0) + 4;
+        GLIntegrateSeg(
+            [&](mpfr_srcptr t, mpfr_ptr o) {
+                mpfr_t sh;
+                mpfr_t e1;
+                mpfr_t e2;
+                mpfr_t ex;
+                mpfr_inits2(kP, sh, e1, e2, ex, nullptr);
+                mpfr_sinh(sh, t, MPFR_RNDN);
+                mpfr_mul(ex, xM, sh, MPFR_RNDN);
+                mpfr_neg(ex, ex, MPFR_RNDN);
+                mpfr_exp(ex, ex, MPFR_RNDN); /* e^{−x·sinh t} */
+                mpfr_mul(e1, nuM, t, MPFR_RNDN);
+                mpfr_exp(e1, e1, MPFR_RNDN); /* e^{νt} */
+                mpfr_mul(e2, nuM, t, MPFR_RNDN);
+                mpfr_neg(e2, e2, MPFR_RNDN);
+                mpfr_exp(e2, e2, MPFR_RNDN); /* e^{−νt} */
+                mpfr_mul(e2, e2, cosPiNu, MPFR_RNDN);
+                mpfr_add(e1, e1, e2, MPFR_RNDN);
+                mpfr_mul(o, e1, ex, MPFR_RNDN);
+                mpfr_clears(sh, e1, e2, ex, nullptr);
+            },
+            i2, zero, tMaxM, nSeg2, rule);
+        mpfr_clear(tMaxM);
+    }
+    /* Y = I1/π − I2/π */
+    mpfr_div(tmp, i1, pi, MPFR_RNDN);
+    mpfr_div(sum, i2, pi, MPFR_RNDN);
+    mpfr_sub(out, tmp, sum, MPFR_RNDN);
+    mpfr_clears(pi, zero, nuM, xM, cosPiNu, i1, i2, tmp, sum, nullptr);
+}
+
+/// Schläfli 第二积分的截断点：解 x·sinh(t) − |ν|·t = 90（不动点迭代）
+/// @note **为什么用不动点迭代**：方程左端含 sinh ⇒ 直接求根需 bracket；
+///       t = asinh((90 + |ν|·t)/x) 的映射在 t > 0 上是压缩的（导数 ~ |ν|/(x·cosh t)）
+///       ⇒ 迭代 60 次即收敛到 double 精度。
+double YSchlaefliTMax(double nu, double x)
+{
+    const double a = std::fabs(nu);
+    double t = std::asinh(90.0 / x);
+    for (int i = 0; i < 60; ++i) {
+        const double nt = std::asinh((90.0 + (a * t)) / x);
+        const bool done = std::fabs(nt - t) <= (1.0e-13 * (1.0 + t));
+        t = nt;
+        if (done) {
+            break;
+        }
+    }
+    return t;
+}
+
+/// Y_ν(x) 的 **Hankel 渐近路径**（DLMF 10.17 的渐近展开）
+/// @note **与被测侧不同源**：被测侧在大 x 走 Schläfli 积分 ⇒ 本路径公式互异。
+/// @note **公式**：H_ν^(1)(x) ~ √(2/(πx))·e^{iω}·Σ_k i^k·a_k(ν)/x^k，
+///       ω = x − νπ/2 − π/4，a_k(ν) = Π_{m=1}^{k}(4ν² − (2m−1)²)/(k!·8^k)；
+///       Y_ν = Im H_ν^(1) ⇒ Y_ν ~ √(2/(πx))·(sin ω·P + cos ω·Q)，
+///       P = Σ_j (−1)^j·a_{2j}/x^{2j}，Q = Σ_j (−1)^j·a_{2j+1}/x^{2j+1}。
+/// @note **截断**：渐近级数发散 ⇒ 在**最小项**处截断（末项 ~ e^{−2x}·√(4πx)）
+///       ⇒ x ≥ 60 时末项 ≲ 2e−51（相对误差 ≲ 1e−49）。
+void YHankelAsymMP(mpfr_ptr out, double nu, double x)
+{
+    mpfr_t pi;
+    mpfr_t nuM;
+    mpfr_t xM;
+    mpfr_t nu4;
+    mpfr_t ak;
+    mpfr_t akPrev;
+    mpfr_t term;
+    mpfr_t termPrev;
+    mpfr_t xk;
+    mpfr_t p;
+    mpfr_t q;
+    mpfr_t omega;
+    mpfr_t sn;
+    mpfr_t cs;
+    mpfr_t norm;
+    mpfr_t tmp;
+    mpfr_inits2(kP, pi, nuM, xM, nu4, ak, akPrev, term, termPrev, xk, p, q, omega, sn, cs, norm, tmp,
+                nullptr);
+    mpfr_const_pi(pi, MPFR_RNDN);
+    mpfr_set_d(nuM, nu, MPFR_RNDN);
+    mpfr_set_d(xM, x, MPFR_RNDN);
+    mpfr_mul(nu4, nuM, nuM, MPFR_RNDN);
+    mpfr_mul_ui(nu4, nu4, 4, MPFR_RNDN); /* 4ν² */
+    /* ω = x − νπ/2 − π/4 */
+    mpfr_set(omega, xM, MPFR_RNDN);
+    mpfr_mul(tmp, pi, nuM, MPFR_RNDN);
+    mpfr_div_2ui(tmp, tmp, 1, MPFR_RNDN);
+    mpfr_sub(omega, omega, tmp, MPFR_RNDN);
+    mpfr_div_ui(tmp, pi, 4, MPFR_RNDN);
+    mpfr_sub(omega, omega, tmp, MPFR_RNDN);
+    mpfr_sin(sn, omega, MPFR_RNDN);
+    mpfr_cos(cs, omega, MPFR_RNDN);
+    /* 级数：逐项累加，在最小项处截断 */
+    /* 累加器 p / q **必须显式清零**：MPFR 4.x 的 `mpfr_init2`/`mpfr_inits2`
+     * 把变量初始化为 **NaN**（不是 0）⇒ 旧代码靠 `mpfr_inits2` 的隐式清零
+     * ⇒ p、q 从第一项起就是 NaN ⇒ **整条渐近路径返回 NaN**
+     * （实测：ν = 0/±1e−3/±0.1/±0.7 × x = 60/100/1000 全部 NaN；
+     *  该缺陷此前不可见，因为自检用 `fmax` 聚合而 **`fmax` 会吞掉 NaN**
+     *  ⇒ 自检第 ⑪–⑫ 项对 NaN 完全无感 ⇒ 见 `RelDiffMP` 的 NaN 守卫）。 */
+    mpfr_set_zero(p, 1);
+    mpfr_set_zero(q, 1);
+    mpfr_set_ui(ak, 1, MPFR_RNDN);
+    mpfr_set_ui(xk, 1, MPFR_RNDN);
+    mpfr_set_zero(termPrev, 1);
+    for (int k = 0; k < 4000; ++k) {
+        mpfr_div(term, ak, xk, MPFR_RNDN);
+        if ((k > 0) && (mpfr_cmpabs(term, termPrev) > 0)) {
+            break; /* 已过最小项 ⇒ 截断（末项 ~ e^{−2x}） */
+        }
+        if ((k % 2) == 0) {
+            if (((k / 2) % 2) == 0) {
+                mpfr_add(p, p, term, MPFR_RNDN);
+            } else {
+                mpfr_sub(p, p, term, MPFR_RNDN);
+            }
+        } else {
+            if ((((k - 1) / 2) % 2) == 0) {
+                mpfr_add(q, q, term, MPFR_RNDN);
+            } else {
+                mpfr_sub(q, q, term, MPFR_RNDN);
+            }
+        }
+        mpfr_set(termPrev, term, MPFR_RNDN);
+        /* a_{k+1} = a_k·(4ν² − (2k+1)²)/(8(k+1)) */
+        mpfr_set_ui(tmp, static_cast<unsigned long>(2 * k + 1), MPFR_RNDN);
+        mpfr_mul_ui(tmp, tmp, static_cast<unsigned long>(2 * k + 1), MPFR_RNDN);
+        mpfr_sub(tmp, nu4, tmp, MPFR_RNDN);
+        mpfr_mul(ak, ak, tmp, MPFR_RNDN);
+        mpfr_div_ui(ak, ak, static_cast<unsigned long>(8 * (k + 1)), MPFR_RNDN);
+        mpfr_mul(xk, xk, xM, MPFR_RNDN);
+    }
+    /* √(2/(πx))·(sin ω·P + cos ω·Q) */
+    mpfr_ui_div(norm, 2, pi, MPFR_RNDN);
+    mpfr_div(norm, norm, xM, MPFR_RNDN);
+    mpfr_sqrt(norm, norm, MPFR_RNDN);
+    mpfr_mul(tmp, sn, p, MPFR_RNDN);
+    mpfr_mul(akPrev, cs, q, MPFR_RNDN);
+    mpfr_add(tmp, tmp, akPrev, MPFR_RNDN);
+    mpfr_mul(out, norm, tmp, MPFR_RNDN);
+    mpfr_clears(pi, nuM, xM, nu4, ak, akPrev, term, termPrev, xk, p, q, omega, sn, cs, norm, tmp,
+                nullptr);
+}
+
+/// Bessel Y_ν(x)（**按区域分派**到公式互异的路径；见盒式头的 R-BesselY-分派）
+/// @note **分派表**（被测侧路径见 `src/Special/Bessel/BesselY.cpp` 的盒式头）：
+///   - 整数阶 ⇒ `mpfr_yn`（被测：ν-正则级数 ⇒ 公式互异）；
+///   - x ≤ 3 或 x ≤ |ν| ⇒ Schläfli 积分（被测：反射式 ⇒ 公式互异）；
+///   - 3 < x < 60 ⇒ 反射式（被测：Schläfli 积分 ⇒ 公式互异）；
+///   - x ≥ 60 ⇒ Hankel 渐近（被测：Schläfli 积分 ⇒ 公式互异）。
+void YMP(mpfr_ptr out, double nu, double x)
+{
+    if (IsInt(nu) && (std::fabs(nu) < 1.0e6)) {
+        YMPInt(out, nu, x);
+        return;
+    }
+    if ((x <= kYIntegralLimit) || (x <= std::fabs(nu))) {
+        YSchlaefliMP(out, nu, x);
+        return;
+    }
+    if (x >= kYAsymLimit) {
+        YHankelAsymMP(out, nu, x);
+        return;
+    }
+    YMPReflect(out, nu, x);
 }
 
 /// Bessel K_ν(x)（整数阶：调和数级数；一般阶：反射恒等式）
@@ -2015,7 +2340,7 @@ void E1QuadMP(mpfr_ptr out, double x, const GLRule& rule)
 void JSeriesMP(mpfr_ptr out, double nu, double x);
 
 /// 自检项数上限
-constexpr int kSelfCheckItems = 9;
+constexpr int kSelfCheckItems = 12;
 
 /// 自检的**逐项**上限（按各项自己的数值机制给定，**不是**统一的一个数）
 /// @note **为什么必须逐项给阈**：不同项的误差上限由**不同的数值机制**决定：
@@ -2268,6 +2593,83 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
         items[n].tol = kTolQuad;
         ++n;
     }
+    /* ⑩ Y 的 **Schläfli 积分路径 vs mpfr_yn**（整数阶；rev10 新增）
+     *   —— 这条把"积分路径的公式本身"钉在 MPFR 的独立实现上 ⇒ 积分路径写错
+     *      （系数错、符号错、截断错）会在这里现形，而不是等到对账时误判被测侧。 */
+    {
+        double d = 0.0;
+        const double xs[6] = {1.0e-8, 1.0e-3, 0.5, 1.0, 2.0, 3.0};
+        const double nus[4] = {0.0, 1.0, 2.0, 3.0};
+        for (double xx : xs) {
+            for (double nu : nus) {
+                mpfr_t a;
+                mpfr_t b;
+                mpfr_inits2(kP, a, b, nullptr);
+                YSchlaefliMP(a, nu, xx);
+                YMPInt(b, nu, xx);
+                d = std::fmax(d, RelDiffMP(a, b));
+                mpfr_clears(a, b, nullptr);
+            }
+        }
+        items[n].label = "10 Y-schlaefli-vs-mpfr_yn";
+        items[n].relDiff = d;
+        items[n].tol = kTolPure;
+        ++n;
+    }
+    /* ⑪ Y 的 **Hankel 渐近路径 vs mpfr_yn**（整数阶；rev10 新增） */
+    {
+        double d = 0.0;
+        const double xs[4] = {60.0, 100.0, 400.0, 1000.0};
+        const double nus[4] = {0.0, 1.0, 2.0, 3.0};
+        for (double xx : xs) {
+            for (double nu : nus) {
+                mpfr_t a;
+                mpfr_t b;
+                mpfr_inits2(kP, a, b, nullptr);
+                YHankelAsymMP(a, nu, xx);
+                YMPInt(b, nu, xx);
+                d = std::fmax(d, RelDiffMP(a, b));
+                mpfr_clears(a, b, nullptr);
+            }
+        }
+        items[n].label = "11 Y-hankel-asym-vs-mpfr_yn";
+        items[n].relDiff = d;
+        items[n].tol = kTolPure;
+        ++n;
+    }
+    /* ⑫ Y 的 **三条路径互相对账**（一般阶；rev10 新增）
+     *   —— 积分 vs 反射（小 x 区）与 渐近 vs 反射（大 x 区）⇒ 任一条路径的
+     *      ν-依赖写错（例如把 ψ(k+ν+1) 写成 ψ(k+1)）都会被对方抓住。 */
+    {
+        double d = 0.0;
+        const double nus[6] = {1.0e-3, -1.0e-3, 0.1, -0.1, 0.7, -0.7};
+        const double xsSmall[4] = {1.0e-8, 1.0e-3, 0.5, 2.0};
+        const double xsBig[3] = {60.0, 100.0, 1000.0};
+        for (double nu : nus) {
+            for (double xx : xsSmall) {
+                mpfr_t a;
+                mpfr_t b;
+                mpfr_inits2(kP, a, b, nullptr);
+                YSchlaefliMP(a, nu, xx);
+                YMPReflect(b, nu, xx);
+                d = std::fmax(d, RelDiffMP(a, b));
+                mpfr_clears(a, b, nullptr);
+            }
+            for (double xx : xsBig) {
+                mpfr_t a;
+                mpfr_t b;
+                mpfr_inits2(kP, a, b, nullptr);
+                YHankelAsymMP(a, nu, xx);
+                YMPReflect(b, nu, xx);
+                d = std::fmax(d, RelDiffMP(a, b));
+                mpfr_clears(a, b, nullptr);
+            }
+        }
+        items[n].label = "12 Y-three-paths-cross-check";
+        items[n].relDiff = d;
+        items[n].tol = kTolPure;
+        ++n;
+    }
     int m = 0;
     for (int i = 0; i < n; ++i) {
         if (m >= maxItems) {
@@ -2294,6 +2696,12 @@ double BesselJRef(double nu, double x)
     return d;
 }
 
+/// 参照侧的"阶是否为整数"判定
+int IsIntOrder(double nu)
+{
+    return IsInt(nu) ? 1 : 0;
+}
+
 /// Bessel Y_ν(x) 的参照
 double BesselYRef(double nu, double x)
 {
@@ -2302,6 +2710,38 @@ double BesselYRef(double nu, double x)
     YMP(v, nu, x);
     const double d = ToD(v);
     mpfr_clear(v);
+    return d;
+}
+
+/// Bessel Y_ν(x) 的**反射路径相消放大因子** κ
+double BesselYCondFactor(double nu, double x)
+{
+    mpfr_t piv;
+    mpfr_t cs;
+    mpfr_t jpos;
+    mpfr_t jneg;
+    mpfr_t num;
+    mpfr_t sum;
+    mpfr_t ratio;
+    mpfr_inits2(kP, piv, cs, jpos, jneg, num, sum, ratio, nullptr);
+    mpfr_const_pi(piv, MPFR_RNDN);
+    mpfr_mul_d(piv, piv, nu, MPFR_RNDN);
+    mpfr_cos(cs, piv, MPFR_RNDN);
+    JMP(jpos, nu, x);
+    JMP(jneg, -nu, x);
+    mpfr_mul(cs, cs, jpos, MPFR_RNDN); /* cs = cos(πν)·J_ν */
+    mpfr_sub(num, cs, jneg, MPFR_RNDN); /* num = cos(πν)·J_ν − J_{−ν} */
+    mpfr_abs(sum, cs, MPFR_RNDN);
+    mpfr_abs(jneg, jneg, MPFR_RNDN);
+    mpfr_add(sum, sum, jneg, MPFR_RNDN);
+    mpfr_abs(num, num, MPFR_RNDN);
+    if (mpfr_zero_p(num)) {
+        mpfr_set_inf(ratio, 1);
+    } else {
+        mpfr_div(ratio, sum, num, MPFR_RNDN);
+    }
+    const double d = ToD(ratio);
+    mpfr_clears(piv, cs, jpos, jneg, num, sum, ratio, nullptr);
     return d;
 }
 
