@@ -48,6 +48,10 @@
  *      2026-10-22  rev2  补 `XmStats_SeedSequenceGenerate` / `XmStats_BitGenSeed`
  *                        的断言锚（此前两者 0 次出现 ⇒ 12 篇 §6 锚点 7 无断言
  *                        落点）+ 默认档 = PCG64DXSM 的断言
+ *      2026-10-22  rev3  修「派生子流数 < 比特发生器种类数 ⇒ `&child[k]` 越界」
+ *                        （**ASan 实测：越界读 8 字节**）：数组长度 / 派生态数 /
+ *                        循环上界三处共用 `kKindCount` + `static_assert` 编译期
+ *                        兜底（见 26 篇 A-075）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -191,10 +195,18 @@ void RunSeedSequence(xmt::Case& c)
 
     /* ② 同一子流种子 ⇒ 同一序列（§4.9 的确定性承诺在"派生种子"层的落点） */
     {
-        const XmStatsSeedSequence seq = MakeSeq(kRoot, 1U, kKey, 1U, 4U);
-        uint64_t child[4] = {0ULL, 0ULL, 0ULL, 0ULL};
-        c.Status(XmStats_SeedSequenceGenerate(&seq, child, 4U), XM_OK, "播种：派生子流种子");
-        for (int k = 0; k < 5; ++k) {
+        /* ⚠ 派生子流数**必须**等于比特发生器种类数：循环按 kind 逐个取 `&child[k]`，
+         *   少一个就取到数组尾后 ⇒ **ASan 实测：越界读 8 字节**（2026-10-22，
+         *   见 26 篇 A-075）⇒ 数组长度 / 派生态数 / 循环上界**三处共用同一常量**
+         *   ⇒ 结构上不可能再漂移；`static_assert` 兜住"枚举将来加了新种类"这一种
+         *   漂移（**编译期失败**，而不是运行期越界）。 */
+        constexpr uint32_t kKindCount = 5U;
+        static_assert(static_cast<uint32_t>(XM_BITGEN_SPLITMIX64) + 1U == kKindCount,
+                      "比特发生器种类数变了 ⇒ 必须同步 kKindCount（否则 &child[k] 会越界）");
+        const XmStatsSeedSequence seq = MakeSeq(kRoot, 1U, kKey, 1U, kKindCount);
+        uint64_t child[kKindCount] = {};
+        c.Status(XmStats_SeedSequenceGenerate(&seq, child, kKindCount), XM_OK, "播种：派生子流种子");
+        for (uint32_t k = 0U; k < kKindCount; ++k) {
             const XmStatsBitGenKind kind = static_cast<XmStatsBitGenKind>(k);
             XmStatsBitGenerator a{};
             XmStatsBitGenerator b{};

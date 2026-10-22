@@ -28,6 +28,14 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W4-L4-01：L4 稀疏与图层第一批 —— 重排套件）
+ *      2026-10-22  rev2  拆开两个语义不同的计数器：原先 `worse` 同时累加
+ *                        「XmSparse_Order 调用失败」与「RCM 带宽劣于暴力最优」
+ *                        ⇒ 前者是**真实失败**（有效输入下不应发生）却被当成
+ *                        允许的统计量，且该变量**只写不读**（Clang
+ *                        `-Wunused-but-set-variable` + `-Werror` ⇒ **Clang 下
+ *                        整个库编译不过**，见 26 篇 A-077）⇒ 现拆为
+ *                        `failed`（**新增断言：必须为 0**）/ `worse`（允许，
+ *                        进汇报信息）/ `better`（不可能，必须为 0）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -185,8 +193,9 @@ void RunGridBandwidth(xmt::Case& c)
 void RunRandomBandwidth(xmt::Case& c)
 {
     xmref::RefRng rng(31337);
-    int worse = 0;
-    int better = 0;
+    int failed = 0;   // XmSparse_Order 调用失败（有效输入下不应发生 ⇒ 必须为 0）
+    int worse = 0;    // RCM 带宽**劣于**暴力最优（贪心 ⇒ 允许）
+    int better = 0;   // RCM 带宽**优于**暴力最优（**不可能** ⇒ 必须为 0）
     int64_t sumRcm = 0;
     int64_t sumBest = 0;
     int cases = 0;
@@ -219,7 +228,7 @@ void RunRandomBandwidth(xmt::Case& c)
         std::vector<int64_t> iperm(static_cast<size_t>(n), kSentinelI64);
         XmOrderingResult res = {};
         if (!XM_SUCCEEDED(XmSparse_Order(&a, &opts, perm.data(), iperm.data(), &res))) {
-            ++worse;
+            ++failed;   // 调用失败：有效输入下不应发生 ⇒ 末尾断言必须为 0
             XmSparse_MatrixFree(&a);
             continue;
         }
@@ -240,14 +249,16 @@ void RunRandomBandwidth(xmt::Case& c)
         ++cases;
         XmSparse_MatrixFree(&a);
     }
-    char msg[200];
+    char msg[256];
     std::snprintf(msg, sizeof msg,
-                  "200 组小随机图：RCM 带宽从不优于暴力最优（异常 %d 组；RCM 均值 %.2f，"
-                  "最优均值 %.2f；样例 %d 组）",
-                  better, (cases > 0) ? (static_cast<double>(sumRcm) / cases) : 0.0,
+                  "200 组小随机图：RCM 带宽从不优于暴力最优（优于 %d 组[必须 0]；劣于 %d 组[允许]；"
+                  "调用失败 %d 组[必须 0]；RCM 均值 %.2f，最优均值 %.2f；样例 %d 组）",
+                  better, worse, failed,
+                  (cases > 0) ? (static_cast<double>(sumRcm) / cases) : 0.0,
                   (cases > 0) ? (static_cast<double>(sumBest) / cases) : 0.0, cases);
     std::printf("[SparseOrdering] %s\n", msg);
     c.Check(better == 0, msg);
+    c.Check(failed == 0, msg);
 }
 
 /// 确定性：同一 (A, ordering) 两次重排 ⇒ perm 逐项相同（08 篇 §6 锚点 11）

@@ -33,6 +33,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O608：L6 层内 MPFR 参照对账）
+ *      2026-10-22  rev2  `RunOdeReconciliation` 补 `XmNumeric_OdeResultFree`：
+ *                        稠密输出状态是库分配的，不释放即泄漏（**ASan 实测：
+ *                        88 字节 / 5 次分配**，见 26 篇 A-075）
  *============================================================================*/
 #include "Framework/Case.h"
 #include "Framework/Runner.h"
@@ -807,6 +810,12 @@ void RunOdeReconciliation(xmt::Case& c, Stats& stats)
     c.Check(trueErr <= (res.err.abs + res.errEstimateAbs),
             "ODE 的真实误差落在 E1 累加上界 + 截断估计之内");
     c.Check(res.cert == XM_CERT_UNVERIFIED, "ODE 的 cert 恒为 UNVERIFIED（err 非严格全局界）");
+    /* 稠密输出状态是**库分配**的：公共头 `XmOdeResult::dense` 写明「须经
+     * `XmNumeric_OdeResultFree` 释放」，且同一头注明「复用同一个 result 结构前
+     * 须先调，否则旧状态泄漏」⇒ 不释放就是泄漏（**ASan/LeakSanitizer 实测：
+     * 88 字节 / 5 次分配**，2026-10-22，见 26 篇 A-075）。
+     * ⚠ 该函数只把 `dense` 置 NULL、其余字段保持不变 ⇒ 放在最后一次读 `res` 之后。 */
+    XmNumeric_OdeResultFree(&res);
 }
 
 /* ── Chebyshev 节点族 ────────────────────────────────────────────────────── */

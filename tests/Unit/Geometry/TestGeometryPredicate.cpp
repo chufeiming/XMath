@@ -24,6 +24,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L10-T1：L10 计算几何首批 —— 谓词契约面测试）
+ *      2026-10-22  rev2  `kSentinel` 归位：此前它是**声明后零使用**的死常量
+ *                        （Clang `-Wunused-const-variable` + `-Werror` ⇒ **Clang
+ *                        下整个库编译不过**，见 26 篇 A-077）⇒ 改为**真正守
+ *                        `err.abs`**：失败路径若顺手写了误差界（哪怕写 0），
+ *                        断言即红 ⇒ 两段式契约（22 篇 §3.1）从"只验 `sign`"
+ *                        扩到**也验误差界**（与本文件不变量 ① 对齐）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -38,6 +44,9 @@
 namespace {
 
 /// 哨兵值：用于验证"失败不写出参"（22 篇 §3.1）
+/// ⚠ **必须守 `err.abs` 而不只是 `sign`**：两段式失败契约保护的是**整个出参**，
+///   而误差界是最容易被"顺手写一个上界"破坏的字段（写 0 会被读成"精确"——
+///   03 篇 §3.1 明确禁止）⇒ 失败后它必须**保持调用方写入的原值**。
 constexpr double kSentinel = -98765.4321;
 
 /// 谓词结果填充（structSize 由调用方给出）
@@ -186,28 +195,39 @@ void TestNegativePaths(xmt::Case& c)
     const XmPoint2 b{1.0, 0.0};
     const XmPoint2 cc{0.0, 1.0};
 
+    /* 哨兵同时布在 `sign`（枚举）与 `err.abs`（double）两个字段上：
+     * 失败路径若**顺手写了误差界**（哪怕写 0），`err.abs` 断言即红
+     * ⇒ 两段式契约（22 篇 §3.1）被真正验证，而不只是"符号没变"。 */
     XmPredicateResult r = MakeResult();
     r.sign = XM_GEOM_SIGN_POS;
+    r.err.abs = kSentinel;
     c.Status(XmGeometry_Orient2d(nullptr, &b, &cc, &r), XM_BAD_PARAM, "orient2d 空指针");
     c.Check(r.sign == XM_GEOM_SIGN_POS, "orient2d：失败不写出参（sign 保持哨兵）");
+    c.Check(r.err.abs == kSentinel, "orient2d：失败不写出参（err.abs 保持哨兵）");
 
     XmPredicateResult r2 = MakeResult();
     r2.structSize = 1u;
     r2.sign = XM_GEOM_SIGN_POS;
+    r2.err.abs = kSentinel;
     c.Status(XmGeometry_Orient2d(&a, &b, &cc, &r2), XM_BAD_PARAM, "orient2d structSize 不匹配");
     c.Check(r2.sign == XM_GEOM_SIGN_POS, "orient2d：失败不写出参（sign 保持哨兵）");
+    c.Check(r2.err.abs == kSentinel, "orient2d：失败不写出参（err.abs 保持哨兵）");
 
     const XmPoint2 nan1{std::nan(""), 0.0};
     XmPredicateResult r3 = MakeResult();
     r3.sign = XM_GEOM_SIGN_POS;
+    r3.err.abs = kSentinel;
     c.Status(XmGeometry_Orient2d(&a, &nan1, &cc, &r3), XM_BAD_PARAM, "orient2d NaN 坐标");
     c.Check(r3.sign == XM_GEOM_SIGN_POS, "orient2d：失败不写出参（sign 保持哨兵）");
+    c.Check(r3.err.abs == kSentinel, "orient2d：失败不写出参（err.abs 保持哨兵）");
 
     const XmPoint2 inf1{std::numeric_limits<double>::infinity(), 0.0};
     XmPredicateResult r4 = MakeResult();
     r4.sign = XM_GEOM_SIGN_POS;
+    r4.err.abs = kSentinel;
     c.Status(XmGeometry_Orient2d(&a, &inf1, &cc, &r4), XM_BAD_PARAM, "orient2d Inf 坐标");
     c.Check(r4.sign == XM_GEOM_SIGN_POS, "orient2d：失败不写出参（sign 保持哨兵）");
+    c.Check(r4.err.abs == kSentinel, "orient2d：失败不写出参（err.abs 保持哨兵）");
 
     const XmPoint3 p3a{0.0, 0.0, 0.0};
     const XmPoint3 p3b{1.0, 0.0, 0.0};
@@ -215,9 +235,11 @@ void TestNegativePaths(xmt::Case& c)
     const XmPoint3 p3d{0.0, 0.0, 1.0};
     XmPredicateResult r5 = MakeResult();
     r5.sign = XM_GEOM_SIGN_POS;
+    r5.err.abs = kSentinel;
     c.Status(XmGeometry_InSphere(&p3a, &p3b, &p3c, &p3d, nullptr, &r5), XM_BAD_PARAM,
              "insphere 空指针");
     c.Check(r5.sign == XM_GEOM_SIGN_POS, "insphere：失败不写出参（sign 保持哨兵）");
+    c.Check(r5.err.abs == kSentinel, "insphere：失败不写出参（err.abs 保持哨兵）");
 }
 
 /// 确定性：同一输入两次调用结果**逐位相同**（03 篇 §6.1）

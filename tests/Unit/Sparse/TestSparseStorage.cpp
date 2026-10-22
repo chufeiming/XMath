@@ -28,6 +28,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W4-L4-01：L4 稀疏与图层第一批 —— 存储契约套件）
+ *      2026-10-22  rev2  `kSentinel` 归位：此前它是**声明后零使用**的死常量
+ *                        （Clang `-Wunused-const-variable` + `-Werror` ⇒ **Clang
+ *                        下整个库编译不过**，见 26 篇 A-077）⇒ 改为**守值数组**：
+ *                        失败时目标 CSR 的**数据**不得被半写（既有断言只守了
+ *                        结构 nnz）⇒ 覆盖面从"结构"扩到"数据"（22 篇 §3.1）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -44,7 +49,8 @@
 
 namespace {
 
-/// 哨兵值：用于验证"失败路径不写出参"（22 篇 §3.1）
+/// 哨兵值（double）：用于验证"失败路径不写出参"（22 篇 §3.1）——
+/// 守的是**值数组**：失败时目标矩阵的**数据**不得被半写
 constexpr double kSentinel = -98765.4321;
 
 /// 哨兵整数
@@ -453,10 +459,14 @@ void RunCooOutOfRange(xmt::Case& c)
     c.Status(XmSparse_MatrixAlloc(&csr, XM_SPARSE_CSR, 2, 2, 4, XM_INDEX_I64), XM_OK,
              "目标 CSR 分配成功");
     c.Status(XmSparse_MatrixAllocValues(&csr, 4), XM_OK, "目标值数组分配成功");
+    /* 哨兵布在**值数组**上（22 篇 §3.1）：失败时目标 CSR 不得被半写 ——
+     * 既有断言只守了**结构**（nnz），**数据**（values）必须同样守住。 */
+    csr.values[0] = kSentinel;
     int64_t written = kSentinelI64;
     c.Status(XmSparse_Assemble(&coo, 2, 2, &csr, &written), XM_BAD_PARAM, "COO 列索引越界判坏参数");
     c.Check(written == kSentinelI64, "失败时不写需求数出参（只有 XM_OVERFLOW 写）");
     c.Check(csr.nnz == 4, "失败时目标 CSR 保持原值（未半写）");
+    c.Check(csr.values[0] == kSentinel, "失败时目标 CSR 的值数组未被半写");
 
     // 负行索引同样判坏参数
     ri[1] = -1;
