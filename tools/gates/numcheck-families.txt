@@ -19,6 +19,8 @@
 #            族名 | 状态 | 匹配模式 | oracle | call | 入口集 | 豁免集 | tol_rel |
 #            kref | stab | ulp_n | order | order_eps | levels | 备注
 #          状态:   PLANNED（已登记未实现）/ IMPLEMENTED（已实现，进动态对账）/
+#                  REFERENCED（已实现，参照在仓内层内参照测试里 ⇒ 不进标量点值
+#                            动态对账；判据形态与仓内判据路径写在备注里）/
 #                  SKELETON（公共头已声明但实现仍是骨架，未实现）
 #          匹配模式: 逗号分隔；`XmSpecial_Gamma*` 前缀通配，精确名不带星号
 #          oracle: 见 tools/gates/numcheck.py 的 ORACLE_RECIPES（O1/O2/O4 配方；
