@@ -32,6 +32,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O606：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加项数上界判红（四块
+ *                      maxTerms 元工作区 ⇒ 分配量有可证上界 ⇒ 分配失败不可达，
+ *                      25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Series.h"
@@ -65,6 +68,12 @@ XmStatus XmNumeric_SeriesWynn(const XmNumericSeriesCtx* ctx, int64_t maxTerms,
         return XM_BAD_PARAM;
     }
     if ((ctx->term == nullptr) || (maxTerms < 1)) {
+        return XM_BAD_PARAM;
+    }
+    /* D-45 ①「有界分配」：本后端有四块 maxTerms 元的工作区（项、ε 表三列）⇒
+     * 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3：分配失败必须
+     * 被处理，XM_OOM 是正常返回码）。 */
+    if (maxTerms > xm::numeric::kMaxSegments) {
         return XM_BAD_PARAM;
     }
 

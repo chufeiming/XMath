@@ -29,6 +29,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O605：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加求导点数上界判红（四块
+ *                      n 元工作区 ⇒ 分配量有可证上界 ⇒ 分配失败不可达，25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -60,6 +62,11 @@ XmStatus ComplexStepDeriv(const XmDiffOptions* opt, XmNumericEvalC fc, void* ud,
     /* 解析性未声明 ⇒ 复步长的前提不成立（盒式头 R1） */
     if (opt->analytic == 0) {
         return XM_UNSUPPORTED;
+    }
+    /* D-45 ①「有界分配」：四块 n 元工作区（虚部 / 实部 × 两遍）⇒ 上界先判红
+     * ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
+    if (n > kMaxWorkElems) {
+        return XM_BAD_PARAM;
     }
     const double h = (opt->h > 0.0) ? opt->h : kDefaultStep;
     const double h2 = 2.0 * h;

@@ -46,6 +46,9 @@
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
  *      2026-10-21  rev2  W6-O606（D-26）：公开 Gauss–Legendre 节点/权生成器
  *                             （f64 + f32），本层成为该算法的唯一实现点
+ *      2026-10-23  rev3  W18（D-45 ①「有界分配」）：文档化 `maxSubdiv` 与
+ *                             `nBreakpoints` 的计数上限（65 536）——越界在分配
+ *                             之前判红 ⇒ 分配失败不可达（25 篇 §3）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_QUADRATURE_H
 #define XMATH_NUMERIC_QUADRATURE_H
@@ -95,10 +98,11 @@ typedef struct XmQuadOptions {
     double        a;            ///< 区间下端点（可为 ±Inf；NaN ⇒ XM_BAD_PARAM）
     double        b;            ///< 区间上端点（可为 ±Inf；NaN ⇒ XM_BAD_PARAM）
     int64_t       maxSubdiv;    ///< 最大分治**子区间数**；> 0（超限 ⇒ XM_CONVERGENCE）
+                                 ///< **上限 65 536**（超出 ⇒ XM_BAD_PARAM，见下 @note）
     int64_t       maxEvals;     ///< 最大函数求值次数；> 0（超限 ⇒ XM_CONVERGENCE）
     int64_t       order;        ///< 规则阶数（GL：节点数；<= 0 用默认 32；**上限 1024**）
     const double* breakpoints;  ///< 用户给定奇点（升序、严格在 (a,b) 内）；可为 NULL
-    int64_t       nBreakpoints; ///< 奇点个数；<= 0 表示无
+    int64_t       nBreakpoints; ///< 奇点个数；<= 0 表示无；**上限 65 536**（超出 ⇒ XM_BAD_PARAM）
     uint8_t       rule;         ///< XmQuadRule；取值须落在枚举内
     uint8_t       reserved[7];  ///< 保留；调用方必须置 0
 } XmQuadOptions;
@@ -139,12 +143,19 @@ XmStatus XmNumeric_QuadOptsInit(XmQuadOptions* opt);
  * @param[out] result 结果；失败时**不写任何字段**。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt 的 structSize 不匹配；容差非正；f / result 为空；
- *                端点为 NaN；奇点不在区间内或非严格递增；规则阶数 > 1024。
+ *                端点为 NaN；奇点不在区间内或非严格递增；规则阶数 > 1024；
+ *                **分治子区间数 > 65 536；奇点个数 > 65 536**。
  * @retval XM_DOMAIN 区间端点次序错（a >= b）。
  * @retval XM_CONVERGENCE 分治触顶（层数或求值次数）或单点区间不收敛。
  * @retval XM_UNSUPPORTED 请求的规则本版未实现（XM_QUAD_TANH_SINH），或规则与
  *                区间形态不相容（Clenshaw–Curtis 不支持无穷端点）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf（回调返回的非 XM_OK 原样传播）。
+ * @note **两个计数上限（`maxSubdiv` ≤ 65 536、`nBreakpoints` ≤ 65 536）是
+ *       「分配失败必须被处理」的落点**：它们决定自适应分治的**区间缓冲**与
+ *       本入口的**分段缓冲**的大小 ⇒ 分配量有**可证上界** ⇒ 超出上界在
+ *       **分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达
+ *       （25 篇 §3；28 篇 D-45 ①「有界分配」）。无上限时这两个字段就是
+ *       内存放大器（`maxSubdiv` = 10⁹ ⇒ 40 GB 预留 ⇒ 进程终止而不是 `XM_OOM`）。
  * @note **`err` 只含 E1 舍入上界**（`γ_{2n}·Σ|f_i|·w_i` 的口径），**不是总误差**；
  *       离散化误差在 `errEstimateAbs` / `errEstimateRel` 里，是**估计**不是上界
  *       （盒式头 R1、10 篇 §4.9）。

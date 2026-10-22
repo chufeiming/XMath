@@ -30,6 +30,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：文档化 `n` 的上限
+ *                             （PCHIP / 三次样条 ≤ 1 048 576；Chebyshev ≤ 1 024）
+ *                             ——越界在分配之前判红 ⇒ 分配失败不可达（25 篇 §3）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_INTERPOLATION_H
 #define XMATH_NUMERIC_INTERPOLATION_H
@@ -60,7 +63,8 @@ typedef enum XmInterpKind {
 typedef struct XmInterp {
     uint32_t    structSize;  ///< 调用方必须填 sizeof(XmInterp)
     uint8_t     kind;        ///< XmInterpKind；取值须落在枚举内
-    int64_t     n;           ///< 数据点数；> 0（节点须严格递增）
+    int64_t     n;           ///< 数据点数；> 0（节点须严格递增）；**上限 1 048 576**
+                             ///< （Chebyshev 形态另有一档更严的 **1 024**；超出 ⇒ XM_BAD_PARAM）
     const double* x;         ///< 自变量节点（升序、严格递增）；长度 n
     const double* y;         ///< 因变量值；长度 n
     double*     coeffs;      ///< 内部系数缓冲（**库管理**，调用方不可写）
@@ -86,11 +90,17 @@ typedef struct XmInterpResult {
  * @param[out] out  新建的对象（失败时不写；**必须**经 XmInterp_Destroy 释放）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM spec / out 为空；structSize 不匹配；n <= 0；x / y 为空；
- *                节点非严格递增；数据含 NaN。
+ *                节点非严格递增；数据含 NaN；**n > 1 048 576**；或
+ *                **形态为 XM_INTERP_CHEBYSHEV 且 n > 1 024**。
  * @retval XM_UNSUPPORTED 请求的形态本版未实现（XM_INTERP_FMM）。
  * @retval XM_OOM 系数缓冲分配失败。
  * @note 对象持有节点与数据的**自有副本** ⇒ 调用方可在返回后释放原缓冲。
  * @note 系数缓冲走 `XmMem`（01 篇 §5：禁裸 new/delete）。
+ * @note **点数上限是「分配失败必须被处理」的落点**：三块自有副本的分配量随
+ *       `n` 线性增长 ⇒ 上界让分配量有**可证上界** ⇒ 超出上界在**分配之前**
+ *       就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达（25 篇 §3；28 篇 D-45 ①
+ *       「有界分配」）。**Chebyshev 形态另有一档更严的上界（1 024）**：它的
+ *       拟合走三块 **O(n²)** 的正交化工作区 ⇒ 内存占用是二次的。
  * @see XmInterp_Destroy, XmInterp_Eval, XmInterp_Deriv
  */
 XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out);

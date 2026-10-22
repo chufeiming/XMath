@@ -40,6 +40,8 @@
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
  *      2026-10-21  rev2  W6-O606（D-26）：公开 Gauss 规则生成器（f64 + f32），
  *                             层内求值与自适应细分改走公共入口（单一实现点）
+ *      2026-10-23  rev3  W18（D-45 ①「有界分配」）：区间求值入口加规则点数
+ *                      上界判红（节点权工作区的分配量有可证上界）
  *============================================================================*/
 
 #include "XMath/Numeric/Quadrature.h"
@@ -134,6 +136,11 @@ XmStatus GaussLegendreOnInterval(int64_t n, double a, double b, XmNumericEval f,
                                  RuleEval* out)
 {
     if ((n < 1) || (f == nullptr) || (out == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    /* D-45 ①：规则点数决定节点权工作区的大小 ⇒ 上界先判红（公共入口
+     * `XmNumeric_GaussLegendreRule` 已判过一次，这里是纵深防御）。 */
+    if (n > kMaxNodes) {
         return XM_BAD_PARAM;
     }
     std::vector<double> node(static_cast<size_t>(n));

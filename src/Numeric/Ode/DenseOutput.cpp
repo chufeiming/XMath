@@ -25,6 +25,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加分量数上界判红（分配量有
+ *                      可证上界且 size_t 乘法不溢出）；移除未使用的 <vector>
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -34,7 +36,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 #include "../Internal/XmI_Numeric.h"
 
 
@@ -44,6 +45,13 @@ namespace numeric {
 XmStatus OdeDenseCreate(int64_t n, void** state)
 {
     if ((state == nullptr) || (n < 1)) {
+        return XM_BAD_PARAM;
+    }
+    /* D-45 ①「有界分配」：四块分量缓冲的分配量是 4n 个 double ⇒ 上界先判红
+     * ⇒ 分配量有可证上界（且 `n * sizeof(double)` 不会溢出 size_t）⇒ 分配失败
+     * 走 `XmMem_Alloc` 的 NULL 路径 ⇒ 返回 XM_OOM（25 篇 §3、22 篇 §3.1：
+     * 失败不写出参）。唯一调用方 `XmNumeric_SolveOde` 已按 7n 判过一次。 */
+    if (n > kMaxWorkElems) {
         return XM_BAD_PARAM;
     }
     void* raw = nullptr;

@@ -34,6 +34,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：文档化两个节点生成入口的
+ *                             **节点数上限 1024**（越界在分配之前判红 ⇒ 分配
+ *                             失败不可达，25 篇 §3）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_CHEBYSHEV_H
 #define XMATH_NUMERIC_CHEBYSHEV_H
@@ -49,34 +52,43 @@ extern "C" {
 
 /**
  * @brief 生成 Chebyshev–Gauss–Lobatto 节点（第一类 Chebyshev 多项式的极值点）。[INTERNAL]
- * @param[in]  n   节点数（≥ 2；n = 2 时返回 {−1, 1}）。
+ * @param[in]  n   节点数（**2 ≤ n ≤ 1024**；n = 2 时返回 {−1, 1}）。
  * @param[out] x   节点输出（升序；长度 n；x[0] = −1、x[n−1] = 1）。
  * @param[out] err 误差上界；成功时恒被写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM n < 2，或 x / err 为空指针。
+ * @retval XM_BAD_PARAM n < 2 或 **n > 1024**，或 x / err 为空指针。
  * @retval XM_NUMERIC    特征分解未收敛（节点无法生成）。
  * @note 节点定义：x_k = cos(kπ/(n−1))，k = 0…n−1；本实现经 Golub–Welsch
  *       等价路径生成，**不调用三角函数**（盒式头 R2）。
  * @note `err` 只含**节点表示误差**（E1 舍入，量级 ~1e-16）；它**不是**
  *       「用这些节点做求积的误差界」——后者见 XmQuadResult.err。
+ * @note **上限 1024 是「分配失败必须被处理」的落点**：节点生成走 Jacobi 矩阵
+ *       的 QL 特征分解，工作区随节点数增长 ⇒ 上界让分配量有**可证上界** ⇒
+ *       超出上界在**分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达
+ *       （25 篇 §3；28 篇 D-45 ①「有界分配」）。
  * @see XmNumeric_ChebyshevNodesGauss(), XmNumeric_ChebyshevClenshaw()
  */
 XmStatus XmNumeric_ChebyshevNodesLobatto(int32_t n, double* x, XmErrBound* err);
 
 /**
  * @brief 生成 Gauss 型 Chebyshev 节点与权（第一类 Chebyshev 多项式的零点）。[INTERNAL]
- * @param[in]  n   节点数（≥ 1）。
+ * @param[in]  n   节点数（**1 ≤ n ≤ 1024**）。
  * @param[out] x   节点输出（升序；长度 n；全部严格落在 (−1, 1) 内）。
  * @param[out] w   权输出（长度 n；全为正；Σw = π）。
  * @param[out] err 误差上界；成功时恒被写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM n < 1，或 x / w / err 为空指针。
+ * @retval XM_BAD_PARAM n < 1 或 **n > 1024**，或 x / w / err 为空指针。
  * @retval XM_NUMERIC    特征分解未收敛（节点无法生成）。
  * @note 节点定义：x_k 为 T_n 的零点（cos((2k−1)π/(2n))）；**权是
  *       Gauss–Chebyshev 权重**（对应权函数 1/√(1−x²)）⇒ **Σw = π**。
  *       若调用方需要「均匀权下的求积权」，请用 Clenshaw–Curtis 口径
  *       （Σw = 2），两者不可混用（盒式头 R3）。
  * @note `err` 只含节点与权的**表示误差**（E1 舍入）；不是求积误差界。
+ * @note **上限 1024 是「分配失败必须被处理」的落点**：特征向量工作区是
+ *       **O(n²)**（n = 1024 时约 8 MiB）⇒ 上界让分配量有**可证上界** ⇒ 超出
+ *       上界在**分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达
+ *       （25 篇 §3；28 篇 D-45 ①「有界分配」）。无上限时 `n` 就是内存放大器
+ *       （n = 10⁵ ⇒ 80 GiB 申请 ⇒ 进程终止而不是 `XM_OOM`）。
  * @see XmNumeric_ChebyshevNodesLobatto(), XmNumeric_ChebyshevClenshaw()
  */
 XmStatus XmNumeric_ChebyshevNodesGauss(int32_t n, double* x, double* w, XmErrBound* err);

@@ -26,6 +26,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加点数上界判红（O(n) 工作区
+ *                      ⇒ 分配量有可证上界 ⇒ 分配失败不可达，25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -42,6 +44,11 @@ namespace numeric {
 bool PchipDerivatives(const double* x, const double* y, int64_t n, double* d)
 {
     if ((x == nullptr) || (y == nullptr) || (d == nullptr) || (n < 2)) {
+        return false;
+    }
+    /* D-45 ①「有界分配」：节点斜率缓冲 `sec(n−1)` 是 O(n) ⇒ 上界先判红 ⇒
+     * 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
+    if (n > kMaxWorkElems) {
         return false;
     }
     /* 节点斜率 Δ_k = (y_{k+1} − y_k)/h_k */

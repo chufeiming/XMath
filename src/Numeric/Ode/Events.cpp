@@ -26,6 +26,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加分量数上界判红（步内状态
+ *                      缓冲 `y(n)` ⇒ 分配量有可证上界 ⇒ 分配失败不可达，25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -66,6 +68,12 @@ XmStatus EventScalar(double t, void* ud, double* g)
 XmStatus LocateEvent(const void* dense, XmOdeEventFn event, void* ud, int64_t n, double* time)
 {
     if ((dense == nullptr) || (event == nullptr) || (time == nullptr) || (n < 1)) {
+        return XM_BAD_PARAM;
+    }
+    /* D-45 ①「有界分配」：步内插值出的状态缓冲 `y(n)` 是 O(n) ⇒ 上界先判红
+     * ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。本入口的唯一调用方是
+     * `XmNumeric_SolveOde`（那里已按 7n 判过一次），此处是纵深防御。 */
+    if (n > kMaxWorkElems) {
         return XM_BAD_PARAM;
     }
     const OdeDenseState* s = static_cast<const OdeDenseState*>(dense);

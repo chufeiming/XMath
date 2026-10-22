@@ -26,6 +26,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加点数上界判红（Chebyshev
+ *                      形态另有一档更严的 n ≤ 1024，因其拟合走 O(n²) 工作区）
+ *                      ⇒ 三块自有副本的分配量有可证上界 ⇒ 分配失败不可达；
+ *                      移除未使用的 <vector>
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -36,7 +40,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 #include "../Internal/XmI_Numeric.h"
 
 namespace {
@@ -46,6 +49,8 @@ using xm::numeric::ChebyshevFitEval;
 using xm::numeric::CubicSplineEval;
 using xm::numeric::CubicSplineSecondDerivs;
 using xm::numeric::GammaK;
+using xm::numeric::kMaxNodes;
+using xm::numeric::kMaxWorkElems;
 using xm::numeric::PchipDerivatives;
 using xm::numeric::PchipEval;
 using xm::numeric::XmInterpImpl;
@@ -144,6 +149,18 @@ XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out)
         return XM_NOT_IMPLEMENTED;
     }
     const int64_t n = spec->n;
+    /* D-45 ①「有界分配」：点数决定三块自有副本（x / y / coeffs）的分配量 ⇒
+     * 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3：分配失败必须
+     * 被处理，XM_OOM 是正常返回码）。**Chebyshev 形态另有一档更严的上界**：
+     * 它的拟合走三块 O(n²) 的正交化工作区（`ChebyshevFit`）⇒ n ≤ 1024。
+     * ⚠ 上界判红**必须排在下面那次 O(n) 的数据扫描之前**：否则一个虚报的 n
+     *   会先把调用方的缓冲扫一遍（越界读的风险 + 无谓的时间开销）。 */
+    if (n > kMaxWorkElems) {
+        return XM_BAD_PARAM;
+    }
+    if ((spec->kind == static_cast<uint8_t>(XM_INTERP_CHEBYSHEV)) && (n > kMaxNodes)) {
+        return XM_BAD_PARAM;
+    }
     /* 节点与数据的合法性（NaN 数据按 03 篇 §5.1 判坏参数） */
     for (int64_t i = 0; i < n; ++i) {
         if (Xm_IsNaN(spec->x[i]) || Xm_IsNaN(spec->y[i])) {

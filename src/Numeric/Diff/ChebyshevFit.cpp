@@ -27,6 +27,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O605：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加拟合节点数上界判红（分配量
+ *                      有可证上界 ⇒ 分配失败不可达，25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -61,6 +63,11 @@ XmStatus ChebyshevFitDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, 
     int64_t nodes = (opt->chebNodes > 0) ? opt->chebNodes : kDefaultNodes;
     if (nodes < 4) {
         nodes = 4;
+    }
+    /* D-45 ①「有界分配」：拟合节点数决定五块 O(nodes) 工作区与一次 O(nodes²)
+     * 的节点生成 ⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
+    if (nodes > kMaxNodes) {
+        return XM_BAD_PARAM;
     }
 
     /* 拟合区间：包住全部求导点并在两侧留余量 */

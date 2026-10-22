@@ -29,6 +29,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O606：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：标注两块 Bernoulli 缓冲的
+ *                      尺寸是**编译期常量** ⇒ 分配量天然有可证上界（不改行为）
  *============================================================================*/
 
 #include "XMath/Numeric/Series.h"
@@ -135,7 +137,12 @@ XmStatus XmNumeric_SeriesEulerMaclaurin(const XmNumericSeriesCtx* ctx, int64_t m
         return XM_NUMERIC;
     }
 
-    /* Bernoulli 数与阶乘（盒式头 R2） */
+    /* Bernoulli 数与阶乘（盒式头 R2）
+     * ⚠ **这两块缓冲的尺寸是编译期常量**（`kMaxBernoulli + 1` = 23 个元素）⇒
+     *   分配量**天然有可证上界** ⇒ 分配失败不可达（28 篇 D-45 ①「有界分配」）。
+     *   「有界」在此不是一句承诺，而是**结构事实**：把 `kMaxBernoulli` 改成运行期
+     *   值就会让它退化成一个由调用方参数决定的内存放大器 ⇒ 改动前须重新走一遍
+     *   D-45 归类。 */
     std::vector<double> bern(static_cast<size_t>(kMaxBernoulli + 1), 0.0);
     BernoulliNumbers(kMaxBernoulli, bern.data());
     std::vector<double> fact(static_cast<size_t>(kMaxBernoulli + 1), 1.0);

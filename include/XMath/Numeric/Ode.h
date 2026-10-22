@@ -32,6 +32,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：文档化分量数上限
+ *                             149 796（受约束的是 7n 个阶段导数槽 ⇒ 分配量有
+ *                             可证上界 ⇒ 分配失败不可达，25 篇 §3）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_ODE_H
 #define XMATH_NUMERIC_ODE_H
@@ -104,7 +107,7 @@ typedef struct XmOdeOptions {
     double        rtol;       ///< 相对容差；> 0
     double        atol;       ///< 绝对容差；> 0
     double        minStep;    ///< 最小步长；> 0（触及 ⇒ XM_CONVERGENCE）
-    int64_t       n;          ///< 解分量数；> 0
+    int64_t       n;          ///< 解分量数；> 0；**上限 149 796**（超出 ⇒ XM_BAD_PARAM）
     int64_t       maxSteps;   ///< 最大步数；> 0（超限 ⇒ XM_CONVERGENCE）
     uint8_t       method;     ///< XmOdeMethod；取值须落在枚举内
     uint8_t       stiffHint;  ///< 1 = 调用方声明刚性（**本版据此返回 XM_UNSUPPORTED**）
@@ -140,7 +143,8 @@ typedef struct XmOdeResult {
  * @param[out] reason 停止原因（**诊断出参**：成功与失败**都**写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt / result 为空；structSize 不匹配；n <= 0；
- *                容差非正；maxSteps <= 0；minStep <= 0；t0 == tEnd；y0 为空。
+ *                容差非正；maxSteps <= 0；minStep <= 0；t0 == tEnd；y0 为空；
+ *                **n > 149 796**。
  * @retval XM_OVERFLOW result->y 为空或 result->yCap < n（此时写入 result->n
  *                = 所需元素数，调用方扩容后重试）。
  * @retval XM_UNSUPPORTED 请求的格式本版未实现（XM_ODE_DOP853 / LSODA /
@@ -148,6 +152,11 @@ typedef struct XmOdeResult {
  * @retval XM_CONVERGENCE 步数上限耗尽，或步长触及 minStep 下限。
  * @retval XM_NUMERIC 右端项或事件函数产生非有限值，或回调返回非 XM_OK
  *                （该状态码**原样传播**）。
+ * @note **分量数上限是「分配失败必须被处理」的落点**：求解器的层内工作区是
+ *       **7n** 个阶段导数槽（加 6 块 n 元缓冲）⇒ 上界让分配量有**可证上界**
+ *       ⇒ 超出上界在**分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达
+ *       （25 篇 §3；28 篇 D-45 ①「有界分配」）。上限 149 796 = 1 048 576 / 7
+ *       （受约束的是 7n 这个**元素数**，不是 n 本身）。
  * @note **`err` 只含 E1 舍入量**（各步局部舍入上界的累加，**不含**误差沿解的
  *       传播放大 ⇒ 严格意义上**不是**全局误差上界）；全局截断误差在
  *       `errEstimateAbs`（**估计**），`cert` 恒为 `XM_CERT_UNVERIFIED`

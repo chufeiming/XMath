@@ -21,6 +21,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加点数上界判红（五块 O(n)
+ *                      工作区 ⇒ 分配量有可证上界 ⇒ 分配失败不可达，25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -37,6 +39,11 @@ namespace numeric {
 bool CubicSplineSecondDerivs(const double* x, const double* y, int64_t n, double* m)
 {
     if ((x == nullptr) || (y == nullptr) || (m == nullptr) || (n < 2)) {
+        return false;
+    }
+    /* D-45 ①「有界分配」：五块 O(n) 工作区（lo / di / up / rhs / sol）⇒ 上界
+     * 先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
+    if (n > kMaxWorkElems) {
         return false;
     }
     for (int64_t i = 0; i < n; ++i) {

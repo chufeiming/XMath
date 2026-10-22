@@ -41,6 +41,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O605：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：文档化 `n`（≤ 1 048 576）
+ *                             与 `chebNodes`（≤ 1024）的上限（越界在分配之前
+ *                             判红 ⇒ 分配失败不可达，25 篇 §3）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_DIFFERENTIATE_H
 #define XMATH_NUMERIC_DIFFERENTIATE_H
@@ -93,8 +96,9 @@ typedef struct XmDiffOptions {
                                ///< BOUNDED）；≥2 = 在 levels+1 个差商上做 levels 次
                                ///< Richardson 外推（截断领头项 h^{levels+1}·f^{(levels+2)}
                                ///< ⇒ cert = UNVERIFIED）；<= 0 ⇒ 默认 4
-    int32_t       chebNodes;  ///< Chebyshev 拟合节点数；<= 0 ⇒ 默认 32
-    int64_t       n;          ///< 求导点数；> 0
+    int32_t       chebNodes;  ///< Chebyshev 拟合节点数；<= 0 ⇒ 默认 32；
+                               ///< **上限 1024**（超出 ⇒ XM_BAD_PARAM，见下 @note）
+    int64_t       n;          ///< 求导点数；> 0；**上限 1 048 576**（超出 ⇒ XM_BAD_PARAM）
     uint8_t       method;     ///< XmDiffMethod；取值须落在枚举内
     uint8_t       analytic;   ///< 1 = 调用方声明被微函数解析（复步长的前提）
     uint8_t       reserved[6];///< 保留；调用方必须置 0
@@ -122,12 +126,17 @@ typedef struct XmDiffResult {
  * @param[out] result 结果；失败时**不写任何字段**。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt / f / result 为空；structSize 不匹配；n <= 0；
- *                x 或 result->deriv 为空。
+ *                x 或 result->deriv 为空；**n > 1 048 576；chebNodes > 1024**。
  * @retval XM_OVERFLOW result->derivCap 不足（此时写入 result->n = 所需元素数，
  *                调用方扩容后重试）。
  * @retval XM_UNSUPPORTED 请求复步长（该路径需复数求值能力，请用
  *                XmNumeric_DerivativeC）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf。
+ * @note **两个上限是「分配失败必须被处理」的落点**：`n` 决定复步长的 4 块 n 元
+ *       缓冲与 Richardson 的 n·(levels+1) 块取样点缓冲，`chebNodes` 决定 O(n²)
+ *       的拟合节点生成 ⇒ 上界让分配量有**可证上界** ⇒ 超出上界在**分配之前**
+ *       就被判红（`XM_BAD_PARAM`）⇒ 分配失败不可达（25 篇 §3；28 篇 D-45 ①
+ *       「有界分配」）。无上限时这两个字段就是内存放大器。
  * @note **`err` 只含可算的上界**：舍入（E1）+ 调用方提供的 |f''| 界导出的
  *       **真截断上界**（`h·|f''|/2`）；给不出导数界时截断部分只进
  *       `errEstimateAbs`。
@@ -146,13 +155,16 @@ XmStatus XmNumeric_Derivative(const XmDiffOptions* opt, XmNumericEval f, void* u
  * @param[out] result 结果；失败时**不写任何字段**。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt / fc / result 为空；structSize 不匹配；n <= 0；
- *                x 或 result->deriv 为空。
+ *                x 或 result->deriv 为空；**n > 1 048 576；chebNodes > 1024**。
  * @retval XM_OVERFLOW result->derivCap 不足（此时写入 result->n = 所需元素数，
  *                调用方扩容后重试）。
  * @retval XM_UNSUPPORTED analytic = 0（调用方声明被微函数非解析 ⇒ 复步长失效），
  *                或方法不是复步长（复值回调只服务复步长；其余后端请用
  *                XmNumeric_Derivative）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf。
+ * @note **上限的语义与实值入口相同**（见 `XmNumeric_Derivative` 的 @note）：
+ *       `n` 决定四块 n 元工作区，`chebNodes` 决定 O(n²) 的节点生成 ⇒ 分配量
+ *       有**可证上界** ⇒ 分配失败不可达（25 篇 §3；28 篇 D-45 ①）。
  * @note 复步长的**渐近**截断领头项是 **h²·f'''/6** ⇒ `fdddBound` 给出的是
  *       该领头项的量级（**估计**）；`fddBound` 给出的是**严格**的一阶截断上界
  *       `h·|f''|/2` ⇒ 给了它 `cert` 才为 `XM_CERT_BOUNDED`。

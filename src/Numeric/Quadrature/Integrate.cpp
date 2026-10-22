@@ -28,6 +28,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：分治子区间数与奇点个数加
+ *                      上界判红；分段缓冲按已知上界预留（分配量有可证上界 ⇒
+ *                      分配失败不可达，25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Quadrature.h"
@@ -204,6 +207,15 @@ XmStatus XmNumeric_Integrate(const XmQuadOptions* opt, XmNumericEval f, void* us
     if ((o.maxSubdiv < 1) || (o.maxEvals < 1)) {
         return XM_BAD_PARAM;
     }
+    /* D-45 ①「有界分配」：分治子区间数与奇点个数都必须先判红 —— 前者决定
+     * Adaptive 的区间缓冲预留量，后者决定本文件的分段缓冲大小 ⇒ 越界在
+     * **分配之前**就被拒 ⇒ 分配失败不可达（25 篇 §3）。 */
+    if (o.maxSubdiv > xm::numeric::kMaxSegments) {
+        return XM_BAD_PARAM;
+    }
+    if (o.nBreakpoints > xm::numeric::kMaxSegments) {
+        return XM_BAD_PARAM;
+    }
     /* 规则阶数上限：节点权生成需 O(n²) 工作区（f64 档 n = 1024 时约 8 MiB）⇒
      * 无上限时 order 成了内存放大器（n = 10⁵ ⇒ 80 GiB 申请 ⇒ 未捕获 bad_alloc
      * ⇒ 进程 abort）。f64 下规则的权精度在 n ≳ 10³ 亦已触底 ⇒ 双重理由封顶。 */
@@ -247,6 +259,10 @@ XmStatus XmNumeric_Integrate(const XmQuadOptions* opt, XmNumericEval f, void* us
 
     /* ── 分段：用户给定奇点把区间切开（QAGP 语义） ── */
     std::vector<Segment> segs;
+    /* D-45 ①：分段缓冲的大小由 `nBreakpoints` 决定 ⇒ 先按已知上界预留
+     * （nBreakpoints ≤ kMaxSegments ⇒ ≤ 1 MiB），避免 push_back 的增长路径
+     * 把「分配量」变成实现细节。 */
+    segs.reserve(static_cast<size_t>(o.nBreakpoints) + 1u);
     if (o.nBreakpoints > 0) {
         double prev = o.a;
         for (int64_t i = 0; i < o.nBreakpoints; ++i) {

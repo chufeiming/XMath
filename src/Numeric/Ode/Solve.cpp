@@ -40,6 +40,8 @@
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
  *      2026-10-21  rev2  拒步路径改用满阶指数（`StepControlRejectFactor`）：
  *                      B-11 的 rk45 RHS/步 20.71 ⇒ 7.15（拒步 182 ⇒ 2）
+ *      2026-10-23  rev3  W18（D-45 ①「有界分配」）：加分量数上界判红（受约束的
+ *                      是 7n 个阶段导数槽 ⇒ 分配量有可证上界 ⇒ 分配失败不可达）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -117,6 +119,15 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
         return XM_UNSUPPORTED;
     }
     const int64_t n = opt->n;
+    /* D-45 ①「有界分配」：本入口的层内工作区是 **7n** 个阶段导数槽（加 6 块
+     * n 元缓冲）⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒ 分配失败不可达
+     * （25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码）。
+     * 判据取「元素数 7n ≤ 1 048 576」而不是「n ≤ 1 048 576」：受约束的是 7n。
+     * ⚠ 写成除法形式（而不是 `7 * n`）以免 `7 * n` 在超大 n 上整数溢出（22 篇 §4：
+     * 禁 int 参与尺寸计算）。 */
+    if (n > (xm::numeric::kMaxWorkElems / 7)) {
+        return XM_BAD_PARAM;
+    }
     if ((result->y == nullptr) || (result->yCap < n)) {
         result->n = n;  /* XM_OVERFLOW：写需求数，调用方扩容后重试 */
         return XM_OVERFLOW;

@@ -28,6 +28,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：两个节点生成入口加**节点数
+ *                      上界 1024** 的判红（越界在分配之前 ⇒ 分配失败不可达）
  *============================================================================*/
 
 #include "XMath/Numeric/Chebyshev.h"
@@ -57,6 +59,11 @@ XmStatus XmNumeric_ChebyshevNodesLobatto(int32_t n, double* x, XmErrBound* err)
     if ((x == nullptr) || (err == nullptr) || (n < 2)) {
         return XM_BAD_PARAM;
     }
+    /* 上界 1024（D-45 ①「有界分配」）：节点数越界在**分配之前**就被判红 ⇒
+     * 内部工作区的分配量有可证上界 ⇒ 分配失败不可达（25 篇 §3）。 */
+    if (static_cast<int64_t>(n) > xm::numeric::kMaxNodes) {
+        return XM_BAD_PARAM;
+    }
     const int64_t nn = static_cast<int64_t>(n);
     if (!ChebyshevNodesLobatto(nn, x)) {
         return XM_NUMERIC;
@@ -69,6 +76,11 @@ XmStatus XmNumeric_ChebyshevNodesLobatto(int32_t n, double* x, XmErrBound* err)
 XmStatus XmNumeric_ChebyshevNodesGauss(int32_t n, double* x, double* w, XmErrBound* err)
 {
     if ((x == nullptr) || (w == nullptr) || (err == nullptr) || (n < 1)) {
+        return XM_BAD_PARAM;
+    }
+    /* 上界 1024（D-45 ①「有界分配」）：特征向量工作区是 O(n²)（n = 1024 时约
+     * 8 MiB）⇒ 越界在**分配之前**就被判红 ⇒ 分配失败不可达（25 篇 §3）。 */
+    if (static_cast<int64_t>(n) > xm::numeric::kMaxNodes) {
         return XM_BAD_PARAM;
     }
     const int64_t nn = static_cast<int64_t>(n);

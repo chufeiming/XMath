@@ -30,6 +30,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：规则求值入口加节点数上界
+ *                      判红（四块 O(n) 工作区 + O(n²) 节点生成 ⇒ 分配量可证有界）
  *============================================================================*/
 
 #include "XMath/Numeric/Chebyshev.h"
@@ -92,6 +94,10 @@ XmStatus ClenshawCurtisRule(int64_t n, double a, double b, XmNumericEval f, void
                              RuleEval* out)
 {
     if ((f == nullptr) || (out == nullptr) || (n < 2)) {
+        return XM_BAD_PARAM;
+    }
+    /* D-45 ①：节点数决定四块 O(n) 工作区与一次 O(n²) 的节点生成 ⇒ 上界先判红 */
+    if (n > kMaxNodes) {
         return XM_BAD_PARAM;
     }
     std::vector<double> nodes;

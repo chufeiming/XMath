@@ -38,6 +38,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O601：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：新增层内上界三元组
+ *                      （kMaxNodes / kMaxWorkElems / kMaxSegments）并给每个
+ *                      内部缓冲的分配点加上界判红 —— 分配量从此有**可证上界**，
+ *                      越界在**分配之前**就被拒（25 篇 §3：分配失败必须被处理）
  *============================================================================*/
 #ifndef XMATH_NUMERIC_INTERNAL_XMI_NUMERIC_H
 #define XMATH_NUMERIC_INTERNAL_XMI_NUMERIC_H
@@ -91,12 +95,38 @@ inline double E1Bound(int64_t nOps, double absSum)
     return GammaK(2 * nOps) * absSum;
 }
 
-/// Gauss 规则的**节点数上限**（公共头 `XmNumeric_GaussLegendreRule` 的硬约束）
-/// @note 生成规则需要 O(n²) 的特征向量工作区（f64 档 n = 1024 时约 8 MiB）⇒
+/// **节点数 / 规则阶数的上限（1024）**：进入 **O(n²) 工作区**（特征向量、基矩阵）
+///       的那族量
+/// @note Gauss 规则生成需要 O(n²) 的特征向量工作区（f64 档 n = 1024 时约 8 MiB）⇒
 ///       无上限会让 `XmQuadOptions.order` 成为内存放大器（n = 10⁵ ⇒ 80 GiB 申请
 ///       ⇒ 未捕获的 bad_alloc ⇒ 进程 abort）。f64 下 Gauss 权的精度在 n ≳ 10³
 ///       亦已触底 ⇒ 双重理由封顶。
-constexpr int64_t kMaxGaussOrder = 1024;
+/// @note **同一个上界覆盖全族**：Gauss 规则、Chebyshev 节点生成器、Chebyshev
+///       拟合与 Chebyshev 插值共用同一族 O(n²) 工作区 ⇒ 一个数封顶全族，避免
+///       出现「一处封顶、另一处没封」的漂移（每族的**具体落点**见各自的入口）。
+/// @note **这是 28 篇 D-45 ①「有界分配」的落点**：n ≤ 1024 ⇒ 分配量有**可证
+///       上界** ⇒ 超出上界在**分配之前**就被判红 ⇒ 分配失败不可达（25 篇 §3：
+///       「分配失败必须被处理：XM_OOM 是正常返回码」）。
+constexpr int64_t kMaxNodes = 1024;
+
+/// Gauss 规则的**节点数上限**（公共头 `XmNumeric_GaussLegendreRule` 的硬约束）
+/// @note 与 `kMaxNodes` 同值（1024）；此处单列一个名字，是为了让「Gauss 规则
+///       阶数」这一**公共契约**在代码里有一处可直接指名的落点。
+constexpr int64_t kMaxGaussOrder = kMaxNodes;
+
+/// 层内**线性**工作区的**元素数**上限（1 048 576 个 double ⇒ 8 MiB / 缓冲）
+/// @note 线性工作区的元素数 = 元素个数 × 每元素的「槽数」（例：ODE 的阶段导数
+///       槽是 7n ⇒ 受约束的是 **7n** 而不是 n）。
+/// @note 同样是 D-45 ① 的落点：工作区大小不再由调用方的参数直接决定 ⇒
+///       「一个精心构造的输入」无法把库变成内存放大器（25 篇 §5 资源耗尽）。
+constexpr int64_t kMaxWorkElems = 1048576;
+
+/// **分治子区间数 / 奇点个数 / 级数项数**的上限（65 536）
+/// @note 这三者是「**计数**」而非「元素数」：Adaptive 的区间缓冲每段 5 个
+///       double（40 字节）⇒ 65 536 段约 2.5 MiB；Wynn 的 ε 表是 4 个 maxTerms
+///       元缓冲 ⇒ 65 536 项约 2 MiB。
+/// @note 同样属 D-45 ①：计数上界 ⇒ 缓冲大小有可证上界 ⇒ 分配失败不可达。
+constexpr int64_t kMaxSegments = 65536;
 
 /// Gauss 规则生成的 E1 表示误差上界（节点与权；**不是**求积误差界）
 /// @param[in] n     节点数（≥ 1）
@@ -142,14 +172,17 @@ inline bool NonFinite(double x)
  * ──────────────────────────────────────────────────────────────────────── */
 
 /// 对称三对角矩阵特征分解（QL 隐式移位）
-/// @param[in]  n    矩阵阶数（≥ 1）
+/// @param[in]  n    矩阵阶数（1 ≤ n ≤ 1024）
 /// @param[in,out] d 对角（输入）；输出为特征值（升序）
 /// @param[in]  e    次对角（长度 n-1；n == 1 时可为空）
 /// @param[out] z    特征向量矩阵（行主序，长度 n*n）；可为 nullptr（不计算）
-/// @return true 成功；false 表示迭代未收敛
+/// @return true 成功；false 表示迭代未收敛或阶数越界
+/// @note **n 的上界是 D-45 ① 的落点**：本函数与它的三个调用者（Gauss 规则、
+///       Chebyshev 两型节点）共处同一族 O(n²) 工作区 ⇒ 统一按 `kMaxNodes`
+///       封顶；越界在**分配之前**就被判红（内部缓冲 `ev(n)` 与调用者的 `z(n²)`）。
 inline bool TridiagEigen(int64_t n, double* d, const double* e, double* z)
 {
-    if (n <= 0) {
+    if ((n < 1) || (n > kMaxNodes)) {
         return false;
     }
     if (n == 1) {
@@ -250,13 +283,16 @@ inline bool TridiagEigen(int64_t n, double* d, const double* e, double* z)
 }
 
 /// 生成 Gauss–Legendre 规则（Golub–Welsch：Legendre 的 Jacobi 矩阵）
-/// @param[in]  n 节点数（≥ 1）
+/// @param[in]  n 节点数（1 ≤ n ≤ 1024）
 /// @param[out] x 节点（升序，长度 n）
 /// @param[out] w 权（长度 n；Σw = 2）
-/// @return true 成功；false 表示特征分解未收敛
+/// @return true 成功；false 表示特征分解未收敛或阶数越界
+/// @note **n ≤ `kMaxNodes` 是 D-45 ① 的落点**：特征向量工作区是 O(n²)
+///       （n = 1024 ⇒ 8 MiB）⇒ 上界写在公共头 `XmNumeric_GaussLegendreRule`
+///       并由该入口先行判红。
 inline bool GaussLegendreRule(int64_t n, double* x, double* w)
 {
-    if (n <= 0) {
+    if ((n < 1) || (n > kMaxNodes)) {
         return false;
     }
     std::vector<double> d(static_cast<size_t>(n), 0.0);
@@ -280,13 +316,15 @@ inline bool GaussLegendreRule(int64_t n, double* x, double* w)
 }
 
 /// 生成 Gauss–Chebyshev(I) 节点与权（T_n 的零点；权为 π/n 的等权）
-/// @param[in]  n 节点数（≥ 1）
+/// @param[in]  n 节点数（1 ≤ n ≤ 1024）
 /// @param[out] x 节点（升序，长度 n）
 /// @param[out] w 权（长度 n；Σw = π）
-/// @return true 成功；false 表示特征分解未收敛
+/// @return true 成功；false 表示特征分解未收敛或阶数越界
+/// @note **n ≤ `kMaxNodes` 是 D-45 ① 的落点**：与 Gauss 规则同族的 O(n²)
+///       特征向量工作区（n = 1024 ⇒ 8 MiB）。
 inline bool ChebyshevNodesGauss(int64_t n, double* x, double* w)
 {
-    if (n <= 0) {
+    if ((n < 1) || (n > kMaxNodes)) {
         return false;
     }
     std::vector<double> d(static_cast<size_t>(n), 0.0);
@@ -311,12 +349,15 @@ inline bool ChebyshevNodesGauss(int64_t n, double* x, double* w)
 }
 
 /// 生成 Chebyshev–Lobatto 节点（T_{n-1} 的极值点 = ±1 与 U_{n-2} 的零点）
-/// @param[in]  n 节点数（≥ 2）
-/// @param[out] x 节点（升序，长度 n；x[0] = −1、x[n-1] = 1）
-/// @return true 成功；false 表示特征分解未收敛
+/// @param[in]  n 节点数（2 ≤ n ≤ 1024）
+/// @param[out] x 节点（升序，长度 n；x[0] = −1、x[n−1] = 1）
+/// @return true 成功；false 表示特征分解未收敛或阶数越界
+/// @note **n ≤ `kMaxNodes` 是 D-45 ① 的落点**：内部 Jacobi 矩阵工作区为
+///       O(n)（n = 1024 ⇒ 16 KiB），与同族的 O(n²) 入口共用一个上界 ⇒ 封顶
+///       全族、避免两处上限漂移。
 inline bool ChebyshevNodesLobatto(int64_t n, double* x)
 {
-    if (n < 2) {
+    if ((n < 2) || (n > kMaxNodes)) {
         return false;
     }
     if (n == 2) {
@@ -398,12 +439,17 @@ inline void ClenshawEval(int64_t n, const double* c, double x, double* value)
 }
 
 /// 离散余弦变换（DCT-I 结构）的矩阵–向量积：out_j = Σ_k in_k·T_j(x_k)
-/// @param[in]  n  节点数（≥ 1）；节点须按 x_0 = 1 … x_{n-1} = −1 降序
+/// @param[in]  n  节点数（1 ≤ n ≤ 1024）；节点须按 x_0 = 1 … x_{n−1} = −1 降序
 /// @param[in]  x  节点（长度 n，降序）
 /// @param[in]  in 输入向量（长度 n）
 /// @param[out] out 输出向量（长度 n）
+/// @note **n ≤ `kMaxNodes` 是 D-45 ① 的落点**：内部递推缓冲 `t(n)` 的分配量有
+///       可证上界 ⇒ 分配失败不可达。
 inline void ChebyshevDctTransform(int64_t n, const double* x, const double* in, double* out)
 {
+    if ((n < 1) || (n > kMaxNodes)) {
+        return;
+    }
     for (int64_t j = 0; j < n; ++j) {
         out[j] = 0.0;
     }
@@ -417,13 +463,15 @@ inline void ChebyshevDctTransform(int64_t n, const double* x, const double* in, 
 }
 
 /// Chebyshev 基下的离散变换（Fejér 权 + 首末折半）：coef = (2/N)·M·V·M·in
-/// @param[in]  n    节点数（≥ 2）
-/// @param[in]  x    节点（长度 n，降序：x[0] = 1 … x[n-1] = −1）
+/// @param[in]  n    节点数（2 ≤ n ≤ 1024）
+/// @param[in]  x    节点（长度 n，降序：x[0] = 1 … x[n−1] = −1）
 /// @param[in]  in   输入向量（长度 n）
 /// @param[out] coef 输出系数（长度 n；已含首末折半 ⇒ Σ coef_j·T_j(x) 即插值式）
+/// @note **n ≤ `kMaxNodes` 是 D-45 ① 的落点**：两个 O(n) 内部缓冲的分配量有
+///       可证上界 ⇒ 分配失败不可达。
 inline void ChebyshevTransform(int64_t n, const double* x, const double* in, double* coef)
 {
-    if (n < 2) {
+    if ((n < 2) || (n > kMaxNodes)) {
         return;
     }
     const double scale = 2.0 / static_cast<double>(n - 1);
@@ -441,13 +489,15 @@ inline void ChebyshevTransform(int64_t n, const double* x, const double* in, dou
 }
 
 /// Chebyshev 基下的离散逆变换：in = V·M·coef（M 为首末折半）
-/// @param[in]  n    节点数（≥ 2）
+/// @param[in]  n    节点数（2 ≤ n ≤ 1024）
 /// @param[in]  x    节点（长度 n，降序）
 /// @param[in]  coef 系数（长度 n）
 /// @param[out] in   输出向量（长度 n）
+/// @note **n ≤ `kMaxNodes` 是 D-45 ① 的落点**：内部 O(n) 缓冲的分配量有可证
+///       上界 ⇒ 分配失败不可达。
 inline void ChebyshevInverseTransform(int64_t n, const double* x, const double* coef, double* in)
 {
-    if (n < 2) {
+    if ((n < 2) || (n > kMaxNodes)) {
         return;
     }
     std::vector<double> halfCoef(static_cast<size_t>(n), 0.0);
@@ -463,12 +513,17 @@ inline void ChebyshevInverseTransform(int64_t n, const double* x, const double* 
 ///       · m 偶：U_m = 2(T_m + T_{m−2} + … + T_2) + T_0
 ///       · m 奇：U_m = 2(T_m + T_{m−2} + … + T_1)
 ///       ⇒ j 偶时 T_j' = 2j·(T_{j−1} + T_{j−3} + …)；j 奇时 T_j' = 2j·(T_{j−1} + … + T_2) + j·T_0
-/// @param[in]  n      系数个数（≥ 1）
+/// @param[in]  n      系数个数（1 ≤ n ≤ 1024）
 /// @param[in]  a      原系数（长度 n）
 /// @param[in]  order  导数阶数（0 ≤ order ≤ 3）
 /// @param[out] out    导数系数（长度 n；order = 0 时与 a 相同）
+/// @note **n ≤ `kMaxNodes` 是 D-45 ① 的落点**：内部滚动缓冲 `tmp(n)` 的分配量
+///       有可证上界 ⇒ 分配失败不可达。
 inline void ChebyshevDerivativeCoeffs(int64_t n, const double* a, int32_t order, double* out)
 {
+    if ((n < 1) || (n > kMaxNodes)) {
+        return;
+    }
     for (int64_t j = 0; j < n; ++j) {
         out[j] = a[j];
     }
@@ -805,17 +860,19 @@ bool ChebyshevFit(const double* x, const double* y, int64_t n, double* coef);
 void ChebyshevFitEval(const double* coef, int64_t n, double t, double* v, double* v1, double* v2);
 
 /// 三对角方程组求解（Thomas 算法；对称正定的自然样条用）
-/// @param[in]  n  阶数（≥ 1）
+/// @param[in]  n  阶数（1 ≤ n ≤ 1 048 576）
 /// @param[in]  a  次对角下（长度 n-1）
 /// @param[in]  b  对角（长度 n）
 /// @param[in]  c  次对角上（长度 n-1）
 /// @param[in]  d  右端（长度 n）
 /// @param[out] x 解（长度 n）
-/// @return true 成功；false 表示某个主元为 0（奇异）
+/// @return true 成功；false 表示某个主元为 0（奇异）或阶数越界
+/// @note **n ≤ `kMaxWorkElems` 是 D-45 ① 的落点**：三个 O(n) 内部缓冲
+///       （dd / piv / mult）的分配量有可证上界 ⇒ 分配失败不可达。
 inline bool SolveTridiagonal(int64_t n, const double* a, const double* b, const double* c,
                              const double* d, double* x)
 {
-    if (n <= 0) {
+    if ((n < 1) || (n > kMaxWorkElems)) {
         return false;
     }
     /* 消元因子、修改后的右端、修改后的对角**分三个数组**：

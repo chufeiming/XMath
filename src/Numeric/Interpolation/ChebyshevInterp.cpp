@@ -29,6 +29,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O602：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：拟合与求值入口加点数上界
+ *                      判红（三块 O(n²) 工作区 ⇒ 分配量有可证上界 ⇒ 分配失败
+ *                      不可达，25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -45,6 +48,12 @@ namespace numeric {
 bool ChebyshevFit(const double* x, const double* y, int64_t n, double* coef)
 {
     if ((x == nullptr) || (y == nullptr) || (coef == nullptr) || (n < 2)) {
+        return false;
+    }
+    /* D-45 ①「有界分配」：本函数有三块 **O(n²)** 的工作区（基矩阵 V、正交基 Q、
+     * 上三角 R）⇒ n 越界在**分配之前**就被判红 ⇒ 分配量有可证上界 ⇒ 分配失败
+     * 不可达（25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码）。 */
+    if (n > kMaxNodes) {
         return false;
     }
     const double span = x[n - 1] - x[0];
@@ -137,6 +146,10 @@ void ChebyshevFitEval(const double* coef, int64_t n, double t, double* v, double
         *v = value;
     }
     if ((v1 == nullptr) && (v2 == nullptr)) {
+        return;
+    }
+    /* D-45 ①：导数系数缓冲 `d1` / `d2` 是 O(n) ⇒ 上界先判红 */
+    if ((n < 1) || (n > kMaxNodes)) {
         return;
     }
     std::vector<double> d1(static_cast<size_t>(n), 0.0);

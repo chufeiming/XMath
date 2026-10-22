@@ -28,6 +28,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O605：L6 数值方法层首批落地）
+ *      2026-10-23  rev2  W18（D-45 ①「有界分配」）：加求导点数与拟合节点数的
+ *                      上界判红 ⇒ 层内工作区的分配量有可证上界 ⇒ 分配失败不可达
+ *                      （25 篇 §3）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -56,6 +59,16 @@ XmStatus CheckDiffCommon(const XmDiffOptions* opt, const XmDiffResult* result, i
         return XM_BAD_PARAM;
     }
     if (opt->n < 1) {
+        return XM_BAD_PARAM;
+    }
+    /* D-45 ①「有界分配」：求导点数决定层内工作区的大小（复步长 4 块 n 元缓冲；
+     * Richardson 是 n·(levels+1) 块元缓冲）⇒ 上界先判红 ⇒ 分配量有可证上界 ⇒
+     * 分配失败不可达（25 篇 §3：分配失败必须被处理，XM_OOM 是正常返回码）。
+     * 拟合节点数另有一档更严的上界（其节点生成走 O(n²) 工作区）。 */
+    if (opt->n > xm::numeric::kMaxWorkElems) {
+        return XM_BAD_PARAM;
+    }
+    if (opt->chebNodes > xm::numeric::kMaxNodes) {
         return XM_BAD_PARAM;
     }
     if (opt->x == nullptr) {
