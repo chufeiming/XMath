@@ -187,6 +187,10 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
         "L4 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
         "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
     CrossLayerEntry(
+        "allow", "Optim", "Core",
+        "L5 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何函数；负责人裁定 2026-10-23 登记）"),
+    CrossLayerEntry(
         "allow", "Stats", "Core",
         "L8 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
         "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),

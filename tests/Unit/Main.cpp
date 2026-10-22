@@ -94,6 +94,9 @@ extern "C" int XmTest_StatsDistribution_Run(void);
 /* M4 波次（L5 优化 / L9 自动微分 / L11 平台）的九个套件入口。
    ⚠ **由层负责人预先冻结并登记**（接口先行）：组员只交付套件文件本体，
    不碰本登记表——否则并行写冲突，且漏登记表现为「覆盖悄悄消失」。 */
+extern "C" int XmTest_OptimContract_Run(void);
+extern "C" int XmTest_OptimLineSearch_Run(void);
+extern "C" int XmTest_OptimSolver_Run(void);
 extern "C" int XmTest_PlatformArray_Run(void);
 extern "C" int XmTest_PlatformSerialize_Run(void);
 extern "C" int XmTest_PlatformProbe_Run(void);
@@ -156,6 +159,9 @@ int main(int argc, char** argv)
         {"StatsPrng", XmTest_StatsPrng_Run},
         {"StatsStream", XmTest_StatsStream_Run},
         {"StatsDistribution", XmTest_StatsDistribution_Run},
+        {"OptimContract", XmTest_OptimContract_Run},
+        {"OptimLineSearch", XmTest_OptimLineSearch_Run},
+        {"OptimSolver", XmTest_OptimSolver_Run},
         {"PlatformArray", XmTest_PlatformArray_Run},
         {"PlatformSerialize", XmTest_PlatformSerialize_Run},
         {"PlatformProbe", XmTest_PlatformProbe_Run},
