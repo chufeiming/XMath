@@ -131,26 +131,49 @@ if(NOT MSVC)
 endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# ── GoogleTest 集成（T1 断言层第二运行器；离线时可 -DXM_WITH_GTEST=OFF） ─────
-option(XM_WITH_GTEST "集成 GoogleTest（FetchContent 自动拉取）" ON)
+# ── GoogleTest 集成（T1 断言层第二运行器；**默认 OFF**，见下方理由） ──────────
+option(XM_WITH_GTEST "集成 GoogleTest（副运行器；需联网拉取，**拉不到不阻断构建**）" OFF)
 if(XM_WITH_GTEST)
     # ⚠ 先找系统已装的 GTest，找不到才联网拉 —— 离线环境下 `FetchContent` 会硬失败，
     #   而**自研测试框架（xmt::）才是本仓的断言台账**，GTest 只是副运行器（21 篇）。
     #   ⇒ 拉不到 GTest **不得阻断构建**（R3 实测：此前默认 ON 会在离线时直接失败）。
+    # ★ **2026-10-23 订正**：上面那句「**不得阻断构建**」在此前**只写在注释里、代码没做到**
+    #   —— `FetchContent_MakeAvailable` 在下载失败时是 **FATAL_ERROR** ⇒ 直接**终止 configure**
+    #   ⇒ 实测：本机到 GitHub 的 HTTPS 通路全死（hosts 把 `github.com` 指向 `127.0.0.1`）
+    #   ⇒ **裸 `cmake -S . -B build`（默认 ON）直接失败**，且失败点**在到达门禁注册块之前**
+    #   ⇒ 连「破坏对照」都会被这个无关故障顶掉 ⇒ ⇒ **两条改法**：
+    #   ① **默认改为 OFF**（`gtest` 预设显式打开 ⇒ 需要它的路径一条不少）；
+    #   ② **自己下载并自判状态**，失败 ⇒ **警告 + 跳过 GTest 副运行器**，**不阻断构建**
+    #   （GTest 缺失**不减少任何覆盖** —— 断言台账是自研框架 xmt::）。
     find_package(GTest QUIET)
-    if(NOT GTest_FOUND)
-        message(STATUS "XMath: 系统未找到 GoogleTest ⇒ 尝试联网拉取 v1.15.2（本次构建需要网络）")
-        include(FetchContent)
-        set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-        set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-        set(gtest_build_tests OFF CACHE BOOL "" FORCE)
-        set(gtest_build_samples OFF CACHE BOOL "" FORCE)
-        FetchContent_Declare(googletest
-            URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-        FetchContent_MakeAvailable(googletest)
-    else()
+    if(GTest_FOUND)
         message(STATUS "XMath: 使用系统已装的 GoogleTest ${GTest_VERSION}")
+    else()
+        set(_xm_gtest_url
+            "https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip")
+        set(_xm_gtest_zip
+            "${CMAKE_CURRENT_BINARY_DIR}/_deps_cache/googletest-v1.15.2.zip")
+        file(DOWNLOAD "${_xm_gtest_url}" "${_xm_gtest_zip}"
+             STATUS _xm_gtest_status TIMEOUT 30)
+        list(GET _xm_gtest_status 0 _xm_gtest_rc)
+        if(NOT _xm_gtest_rc EQUAL 0)
+            list(GET _xm_gtest_status 1 _xm_gtest_msg)
+            message(WARNING
+                "XMath: 拉不到 GoogleTest（${_xm_gtest_msg}）⇒ **跳过 GTest 副运行器**，"
+                "**不阻断构建**（本仓断言台账 = 自研框架 xmt::；GTest 缺失不减少覆盖）"
+                "⇒ 需要它请保证网络可达，或先装系统 GTest")
+        else()
+            message(STATUS "XMath: 已下载 GoogleTest v1.15.2 ⇒ 接入副运行器")
+            include(FetchContent)
+            set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+            set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+            set(gtest_build_tests OFF CACHE BOOL "" FORCE)
+            set(gtest_build_samples OFF CACHE BOOL "" FORCE)
+            FetchContent_Declare(googletest
+                URL "${_xm_gtest_zip}"
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+            FetchContent_MakeAvailable(googletest)
+        endif()
     endif()
 endif()
 
