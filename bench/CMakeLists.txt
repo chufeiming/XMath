@@ -5,7 +5,8 @@
 #  说明:   基准输出为**文本表**（B-xx.<suite> | suite | value | unit），供
 #          tools/gates/benchgate.py 比对；报告头必须带**后端配置与硬件标识**，
 #          否则基线不可解释（18 篇 §1.1）
-#  变更:   2026-10-23  rev3 登记 B-15/B-16（L8）、B-21（横切-V）、B-22（L11）三个域的基准源文件
+#  变更:   2026-10-23  rev4 登记 B-19（L9）的基准源文件并显式链接 xmath_autodiff
+#          2026-10-23  rev3 登记 B-15/B-16（L8）、B-21（横切-V）、B-22（L11）三个域的基准源文件
 #          2026-10-21  rev2 登记各域黄金基准源文件（B-01…B-07 / B-08…B-12 /
 #                              B-13…B-14 / B-17…B-18 / B-20）
 #          2026-10-20  rev1 初版（M0 骨架期：空 harness，后续按域填充）
@@ -24,6 +25,7 @@ add_executable(xmath_bench
     StatsBench.cpp
     VerifyBench.cpp
     PlatformBench.cpp
+    AutodiffBench.cpp
     )
 
 target_link_libraries(xmath_bench PRIVATE xmath_core)
@@ -40,6 +42,7 @@ target_link_libraries(xmath_bench PRIVATE xmath_geom)      # L10：B-17、B-18
 target_link_libraries(xmath_bench PRIVATE xmath_stats)     # L8：B-15、B-16
 target_link_libraries(xmath_bench PRIVATE xmath_verify)    # 横切-V：B-21
 target_link_libraries(xmath_bench PRIVATE xmath_platform)  # L11：B-22
+target_link_libraries(xmath_bench PRIVATE xmath_autodiff)  # L9：B-19
 
 target_compile_features(xmath_bench PRIVATE cxx_std_20)
 

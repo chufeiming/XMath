@@ -20,10 +20,13 @@
  *
  *      **各域套件的落位**：按 18 篇 §2 的 B-xx 编号分文件登记（`SpecialBench.cpp` /
  *      `NumericBench.cpp` / `LinalgBench.cpp` / `GeometryBench.cpp` /
- *      `ArithBench.cpp` / `StatsBench.cpp` / `VerifyBench.cpp` / `PlatformBench.cpp`），
- *      源文件在 `bench/CMakeLists.txt` **逐个显式登记**。
- *      **基准待补的 B-xx（B-19）不产出读数**，只在本文件的说明行里如实登记
- *      （"**层已落地** ⇒ 基准待补"），**不得编造**。
+ *      `ArithBench.cpp` / `StatsBench.cpp` / `VerifyBench.cpp` / `PlatformBench.cpp` /
+ *      `AutodiffBench.cpp`），源文件在 `bench/CMakeLists.txt` **逐个显式登记**。
+ *      ★ **口径订正（2026-10-23，rev4）**：本段原写「**基准待补的 B-xx（B-19）**
+ *      不产出读数，只在说明行里如实登记」⇒ **该条已失效** —— B-19 的基准实现
+ *      **已补齐**（`AutodiffBench.cpp`）⇒ ⇒ **18 篇 §6 的验收锚点「B-01…B-22 每条
+ *      在 `bench/` 下有对应的基准实现」现已全部满足（22/22）** ⇒ ⇒ 本文件**不再**
+ *      登记 B-19 的「基准待补」说明行。
  *      ★ **口径订正（2026-10-23）**：本段原写「**层未落地**的 B-xx（B-15/B-16/B-19/
  *      B-21/B-22）不产出读数」—— 那四层（L8 / L9 / 横切-V / L11）**早已落地** ⇒
  *      「层未落地」与事实相反（登记表不得写与事实相反的话）⇒ 且「层未落地」与
@@ -38,6 +41,8 @@
  *  线程:   immutable（纯输出，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev5 接入 B-19（L9 自动微分）的基准实现 ⇒ 该族**已出读数**
+ *                        ⇒ 撤销「基准待补」的说明行 ⇒ 18 篇 §6 验收锚点 22/22
  *      2026-10-23  rev4 补齐 B-15/B-16（L8）、B-21（横切-V）、B-22（L11）的基准实现；
  *                        订正「层未落地」的错误措辞为「基准待补」
  *      2026-10-21  rev3 接入各域黄金基准（B-01…B-07 / B-08…B-12 / B-13…B-14 /
@@ -90,10 +95,11 @@ int main(void)
     xmbench::runStatsBench(rep);      /* B-15、B-16（L8）*/
     xmbench::runVerifyBench(rep);     /* B-21（横切-V）*/
     xmbench::runPlatformBench(rep);   /* B-22（L11）*/
+    xmbench::runAutodiffBench(rep);   /* B-19（L9）*/
 
     /* ── 基准待补的 B-xx：如实登记，不产出读数（18 篇 §6 的验收锚点）──────── */
-    rep.addNote("B-19（L9 自动微分：前向 / 反向）：**层已落地**（L9 自动微分层已入库）"
-                "⇒ **基准待补**（本批未实现 ⇒ 无可测对象 ⇒ 不编造读数）");
+    /* ★ 2026-10-23 rev4：B-19 的基准实现已补齐（`AutodiffBench.cpp`）⇒ 该族**已出读数**
+     *   ⇒ 此处**不再**登记「基准待补」说明行 ⇒ 目前**没有**待补的 B-xx。 */
 
     rep.flush();
     return 0;
