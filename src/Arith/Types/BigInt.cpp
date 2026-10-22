@@ -20,11 +20,14 @@
  *      **R3 能力边界分两档，且必须可区分**：输入侧超界（表示能力边界）→
  *      XM_UNSUPPORTED；运算侧溢出（算得动但溢出）→ XM_NUMERIC（04 篇 §4.3 纪律 5
  *      第 5 条）。两者对调用方的处置动作不同（换后端 vs 改算法），混成一个码，
- *      调用方只能猜。
+ *      调用方只能猜。⚠ **rev2**：幅值上界由 64 位上移到 **65536 位**
+ *      （`kXmIBigIntPublicMaxLimbs` = 1024 字）；两档的**划分不变**，只是边界
+ *      本身变宽了——边界是可预知的常量，不是运行期的意外。
  *
  *      **R4 幂运算先做位数上界估计**：否则 `2^(2^32)` 这类请求会把库拖进近乎
- *      无限的长算。本构型的结果必须装得进 64 位，故先按 `|base| >= 2` 的位数下界
- *      判定，注定溢出即立刻返回 XM_NUMERIC（不浪费调用方的等待）。
+ *      无限的长算。先按 `|base| >= 2` 的位数下界判定（结果位数的下界），
+ *      注定溢出即立刻返回 XM_NUMERIC（不浪费调用方的等待）；估计只给**下界**，
+ *      真正的越界判定在结果返回前再做一次（上下界夹逼才不漏判）。
  *------------------------------------------------------------------------------
  *  依赖:   arith/bigint、core/mem、core/status、arith/internal/types、
  *          arith/internal/checkedint
@@ -40,12 +43,15 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201：L0-Arith 任意精度整数公共 API）
+ *      2026-10-22  rev2  多字内核（台账 A-049）：幅值上界 64 位 → 65536 位；
+ *                    解析/格式化下沉到内核的分块文本化底座
  *============================================================================*/
 
 #include "XMath/Arith/BigInt.h"
 
 #include <stddef.h>
 #include <stdint.h>
+#include <cstring>
 
 #include "XMath/Core/Mem.h"
 #include "XMath/Core/Status.h"
@@ -89,61 +95,9 @@ XmStatus Publish(XmBigIntRep* tmp, XmBigInt* out)
     return st;
 }
 
-/// 幅值的十进制位数（digits 可为 NULL：只数位数）；失败返回 -1
-int32_t DecimalDigits(const XmBigIntRep* mag, char* digits)
-{
-    if ((mag == nullptr) || (mag->nlimbs == 0)) {
-        if (digits != nullptr) {
-            digits[0] = '0'; /* 零的十进制表示是 "0"，不是空串 */
-        }
-        return 1;
-    }
-    XmBigIntRep cur = xm::arith::XmI_BigIntEmptyRep();
-    XmBigIntRep ten = xm::arith::XmI_BigIntEmptyRep();
-    XmBigIntRep quot = xm::arith::XmI_BigIntEmptyRep();
-    XmBigIntRep rem = xm::arith::XmI_BigIntEmptyRep();
-    XmStatus st = xm::arith::XmI_BigIntCopyRep(mag, &cur);
-    if (!XM_SUCCEEDED(st)) {
-        return -1;
-    }
-    st = xm::arith::XmI_BigIntSetU64(10ULL, 1, &ten);
-    int32_t n = 0;
-    while (XM_SUCCEEDED(st) && (cur.nlimbs != 0)) {
-        st = xm::arith::XmI_BigIntDivModMag(&cur, &ten, &quot, &rem);
-        if (!XM_SUCCEEDED(st)) {
-            break;
-        }
-        if (digits != nullptr) {
-            digits[n] = static_cast<char>('0' + static_cast<int32_t>(rem.limbs[0]));
-        }
-        ++n;
-        xm::arith::XmI_BigIntReset(&cur);
-        xm::arith::XmI_BigIntMove(&cur, &quot);
-        xm::arith::XmI_BigIntReset(&rem);
-    }
-    xm::arith::XmI_BigIntReset(&cur);
-    xm::arith::XmI_BigIntReset(&ten);
-    xm::arith::XmI_BigIntReset(&quot);
-    xm::arith::XmI_BigIntReset(&rem);
-    return XM_SUCCEEDED(st) ? n : -1;
-}
-
 /// 字符转数字值（返回 -1 表示非法）
-int32_t DigitValue(char c, int32_t base)
-{
-    int32_t v = -1;
-    if ((c >= '0') && (c <= '9')) {
-        v = static_cast<int32_t>(c) - static_cast<int32_t>('0');
-    } else if ((c >= 'a') && (c <= 'z')) {
-        v = static_cast<int32_t>(c) - static_cast<int32_t>('a') + 10;
-    } else if ((c >= 'A') && (c <= 'Z')) {
-        v = static_cast<int32_t>(c) - static_cast<int32_t>('A') + 10;
-    }
-    if ((v < 0) || (v >= base)) {
-        return -1;
-    }
-    return v;
-}
+/// @note 数字字符的判定与进制解析已下沉到 `XmI_BigIntParseMagnitude`
+///       （`src/Arith/Backend/BigIntDecimal.cpp`）⇒ 本文件不再私持一份。
 
 } /* namespace */
 
@@ -212,28 +166,14 @@ XmStatus XmBigInt_FromStr(const char* s, int32_t base, XmBigInt* out)
         sign = (s[0] == '-') ? -1 : 1;
         i = 1;
     }
-    if (s[i] == '\0') {
-        return XM_DOMAIN; /* 只有符号没有数字：非法串 */
-    }
-    const uint64_t ubase = static_cast<uint64_t>(base);
-    uint64_t mag = 0ULL;
-    for (; s[i] != '\0'; ++i) {
-        const int32_t digit = DigitValue(s[i], base);
-        if (digit < 0) {
-            return XM_DOMAIN; /* 非法数字字符 */
-        }
-        /* 幅值溢出检测：mag × base + digit 是否装得下 64 位（不依赖 128 位类型） */
-        const uint64_t d = static_cast<uint64_t>(digit);
-        if (mag > (UINT64_MAX - d) / ubase) {
-            return XM_UNSUPPORTED; /* 超出本构型的表示能力边界（04 篇 §4.3） */
-        }
-        mag = (mag * ubase) + d;
-    }
+    /* 解析下沉到内核的多字解析器（分块推进 ⇒ 代价与「块数 × 字数」成正比） */
     XmBigIntRep tmp = xm::arith::XmI_BigIntEmptyRep();
-    const XmStatus st = xm::arith::XmI_BigIntSetU64(mag, sign, &tmp);
+    const XmStatus st = xm::arith::XmI_BigIntParseMagnitude(
+        s + i, static_cast<int32_t>(std::strlen(s + i)), base, &tmp);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
+    xm::arith::XmI_BigIntSetSign(&tmp, sign); /* 零的符号恒为 0（无 -0） */
     return Publish(&tmp, out);
 }
 
@@ -359,7 +299,7 @@ XmStatus XmBigInt_Add(const XmBigInt a, const XmBigInt b, XmBigInt* out)
         return st;
     }
     xm::arith::XmI_BigIntSetSign(&tmp, sign);
-    if (!xm::arith::XmI_BigIntFitsBuiltin(&tmp)) {
+    if (!xm::arith::XmI_BigIntFitsPublic(&tmp)) {
         xm::arith::XmI_BigIntReset(&tmp);
         return XM_NUMERIC; /* 算得动但溢出（04 篇 §4.3 纪律 5 第 5 条） */
     }
@@ -400,7 +340,7 @@ XmStatus XmBigInt_Sub(const XmBigInt a, const XmBigInt b, XmBigInt* out)
         return st;
     }
     xm::arith::XmI_BigIntSetSign(&tmp, sign);
-    if (!xm::arith::XmI_BigIntFitsBuiltin(&tmp)) {
+    if (!xm::arith::XmI_BigIntFitsPublic(&tmp)) {
         xm::arith::XmI_BigIntReset(&tmp);
         return XM_NUMERIC;
     }
@@ -418,7 +358,7 @@ XmStatus XmBigInt_Mul(const XmBigInt a, const XmBigInt b, XmBigInt* out)
         return st;
     }
     xm::arith::XmI_BigIntSetSign(&tmp, a->rep.sign * b->rep.sign);
-    if (!xm::arith::XmI_BigIntFitsBuiltin(&tmp)) {
+    if (!xm::arith::XmI_BigIntFitsPublic(&tmp)) {
         xm::arith::XmI_BigIntReset(&tmp);
         return XM_NUMERIC;
     }
@@ -443,7 +383,7 @@ XmStatus XmBigInt_Div(const XmBigInt a, const XmBigInt b, XmBigInt* out)
         return st;
     }
     xm::arith::XmI_BigIntSetSign(&quot, a->rep.sign * b->rep.sign);
-    if (!xm::arith::XmI_BigIntFitsBuiltin(&quot)) {
+    if (!xm::arith::XmI_BigIntFitsPublic(&quot)) {
         xm::arith::XmI_BigIntReset(&quot);
         return XM_NUMERIC;
     }
@@ -468,7 +408,7 @@ XmStatus XmBigInt_Mod(const XmBigInt a, const XmBigInt b, XmBigInt* out)
         return st;
     }
     xm::arith::XmI_BigIntSetSign(&rem, a->rep.sign); /* 向零截断：余数符号随被除数 */
-    if (!xm::arith::XmI_BigIntFitsBuiltin(&rem)) {
+    if (!xm::arith::XmI_BigIntFitsPublic(&rem)) {
         xm::arith::XmI_BigIntReset(&rem);
         return XM_NUMERIC;
     }
@@ -549,7 +489,7 @@ XmStatus XmBigInt_Pow(const XmBigInt a, uint32_t exp, XmBigInt* out)
         return st;
     }
     xm::arith::XmI_BigIntSetSign(&result, ((exp % 2u) == 1u) ? ra.sign : 1);
-    if (!xm::arith::XmI_BigIntFitsBuiltin(&result)) {
+    if (!xm::arith::XmI_BigIntFitsPublic(&result)) {
         xm::arith::XmI_BigIntReset(&result);
         return XM_NUMERIC;
     }
@@ -580,9 +520,10 @@ XmStatus XmBigInt_ToStr(const XmBigInt v, char* buf, size_t cap, size_t* len)
         return XM_BAD_PARAM;
     }
     const XmBigIntRep& rep = v->rep;
-    const int32_t ndigits = DecimalDigits(&rep, nullptr);
-    if (ndigits < 0) {
-        return XM_OOM;
+    int32_t ndigits = 0;
+    XmStatus st = xm::arith::XmI_BigIntToDecimal(&rep, nullptr, 0, &ndigits);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
     }
     const size_t signLen = (rep.sign < 0) ? 1u : 0u;
     const size_t need = signLen + static_cast<size_t>(ndigits);
@@ -603,19 +544,20 @@ XmStatus XmBigInt_ToStr(const XmBigInt v, char* buf, size_t cap, size_t* len)
         return XM_OOM;
     }
     digits = static_cast<char*>(raw);
-    const int32_t got = DecimalDigits(&rep, digits);
-    if (got != ndigits) {
+    int32_t got = 0;
+    st = xm::arith::XmI_BigIntToDecimal(&rep, digits, ndigits, &got);
+    if (!XM_SUCCEEDED(st) || (got != ndigits)) {
         XmMem_Free(digits);
-        return XM_OOM;
+        return XM_SUCCEEDED(st) ? XM_OOM : st;
     }
     size_t pos = 0u;
     if (signLen == 1u) {
         buf[0] = '-';
         pos = 1u;
     }
-    /* digits 是低位在前（十进制除法的自然顺序）⇒ 写入时按高位在前反排 */
-    for (int32_t i = 0; i < ndigits; ++i) {
-        buf[pos + static_cast<size_t>(ndigits - 1 - i)] = digits[i];
+    /* 内核给出的十进制数字已是**高位在前** */
+    for (int32_t i = 0; i < got; ++i) {
+        buf[pos + static_cast<size_t>(i)] = digits[i];
     }
     XmMem_Free(digits);
     *len = need;

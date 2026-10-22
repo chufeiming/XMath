@@ -24,6 +24,12 @@
  *      远超 64 位（引擎是多字的），但**规约后**的分子分母才受能力边界约束。
  *      这个区分很重要：若中间量也被限制，则 `1/3 + 1/6` 这类本应可算的式子会
  *      失败。
+ *
+ *      **R5 有理数的能力边界与整数**刻意分开**（台账 A-049 的连带面）：整数已
+ *      放宽到 65536 位，但有理数的内核是**欧几里得规约**，其步数随位数增长 ⇒
+ *      分子/分母仍限 64 位（`kXmIRationalMaxBits`），且构造入口的**输入**幅值
+ *      限两个 64 位字（`kXmIRationalMaxInputLimbs`）。把两者写成同一个常量就是
+ *      谎称能力（04 篇 §4.3 纪律 6）。
  *------------------------------------------------------------------------------
  *  依赖:   arith/rational、arith/bigint、core/mem、core/status、arith/internal/types
  *  导出:   XmRational_Release、XmRational_Copy、XmRational_FromInts、
@@ -37,6 +43,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O203：L0-Arith 有理数公共 API）
+ *      2026-10-22  rev2  能力边界与整数解耦（台账 A-049）：分子/分母仍限 64 位，
+ *                    但改由专用常量承载，并加构造入口的输入侧工作量上界
  *============================================================================*/
 
 #include "XMath/Arith/Rational.h"
@@ -175,7 +183,7 @@ XmStatus Reduce(XmBigIntRep* num, XmBigIntRep* den)
         xm::arith::XmI_BigIntSetSign(num, numSign);
         xm::arith::XmI_BigIntSetSign(den, denSign);
     }
-    if (!xm::arith::XmI_BigIntFitsBuiltin(num) || !xm::arith::XmI_BigIntFitsBuiltin(den)) {
+    if (!xm::arith::XmI_BigIntFitsSingleLimb(num) || !xm::arith::XmI_BigIntFitsSingleLimb(den)) {
         return XM_UNSUPPORTED; /* 规约后仍超界：表示能力边界（04 篇 §4.3） */
     }
     return XM_OK;
@@ -315,6 +323,15 @@ XmStatus XmRational_FromBigInts(const XmBigInt num, const XmBigInt den, XmRation
     if (denRep->sign == 0) {
         return XM_DOMAIN;
     }
+    /* 输入侧的工作量上界：欧几里得规约的**步数随输入位数增长**（04 篇 §4.3
+       纪律 6 的能力边界纪律）。分子/分母各自的幅值超过两个 64 位字时，规约
+       的代价不可预知 ⇒ 按能力边界拒绝（可判定、不挂死）。
+       ⚠ 这条上界**只约束输入**，不约束结果：规约后的分子/分母仍按
+       `XmI_BigIntFitsSingleLimb`（64 位）判定（见 `Reduce`）。 */
+    if ((numRep->nlimbs > xm::arith::kXmIRationalMaxInputLimbs) ||
+        (denRep->nlimbs > xm::arith::kXmIRationalMaxInputLimbs)) {
+        return XM_UNSUPPORTED;
+    }
     XmBigIntRep numCopy = xm::arith::XmI_BigIntEmptyRep();
     XmBigIntRep denCopy = xm::arith::XmI_BigIntEmptyRep();
     XmStatus st = xm::arith::XmI_BigIntCopyTo(numRep, &numCopy);
@@ -391,7 +408,7 @@ XmStatus XmRational_MaxBits(int32_t* bits)
     if (bits == nullptr) {
         return XM_BAD_PARAM;
     }
-    *bits = xm::arith::kXmIBigIntMaxBits;
+    *bits = xm::arith::kXmIRationalMaxBits;
     return XM_OK;
 }
 

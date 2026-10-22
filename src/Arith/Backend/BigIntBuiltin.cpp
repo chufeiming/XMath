@@ -22,6 +22,13 @@
  *      容易出偏差，而本层的长除法只服务于**精确**语义，不需要商位估计的常数
  *      优化。逐位法（余数左移一位、够大就减）实现直白、正确性可逐位核对，
  *      代价是 O(位数 × 字数)。
+ *      ⚠ **rev2（台账 A-049 的连带修复）**：逐位法的正确性依赖「余数左移一位」
+ *      在**多字**缓冲上不丢高位——而原实现的进位方向与右移相同（从高位字往低位
+ *      字推进）⇒ 字 i 的最高位在字 i+1 被改写之后才产生、被丢弃 ⇒ 多字余数
+ *      退化成单字 ⇒ 多字长除法的**商恒为 0、余数退化为「被除数 mod 2^64」**。
+ *      该缺陷此前**不可见**（公共面把幅值钳在 64 位 ⇒ 余数永远是单字 ⇒ 两种进位
+ *      方向在单字下等价）。幅值上移后必须修正，且**单字路径的行为逐位不变**
+ *      （64 位下的既有断言全部保持绿）。
  *
  *      **R4 内存只走 Core 分配器**：尾数缓冲经 `XmMem_Alloc` 申请、`XmMem_Free`
  *      归还（01 篇 §5：禁裸内存分配与裸释放）。本文件**不**含异常、
@@ -35,6 +42,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201：L0-Arith 内置回退整数后端）
+ *      2026-10-22  rev2  多字内核启用后的连带修复：左移的进位方向修正（原先
+ *                    多字长除法的商恒为 0、余数退化为 mod 2^64——此前因
+ *                    64 位钳制而不可见）
  *============================================================================*/
 
 #include "XMath/Core/Mem.h"
@@ -69,12 +79,20 @@ void BitSet(XmBigIntRep* rep, int32_t bit)
 }
 
 /// 整个缓冲（nwords 个字）左移一位；返回被挤出的最高位
+/// @note **进位方向**：左移时，字 i 的最高位要移到字 i+1 ⇒ 进位必须**从低位字
+///       流向高位字** ⇒ 循环必须**从低位到高位**推进。
+///       ⚠ rev2（台账 A-049 的连带修复）：原实现从高位字向低位字推进（进位方向
+///       与右移相同）⇒ 字 i 的最高位在字 i+1 被改写**之后**才产生，被丢弃 ⇒
+///       多字缓冲左移时**高位数据逐位丢失**（余数退化成单字 ⇒ 多字长除法的商恒为
+///       0、余数退化为「被除数 mod 2^64」）。
+///       该缺陷此前**不可见**：公共面把幅值钳在 64 位 ⇒ 余数永远是单字 ⇒ 单字路径
+///       下两种进位方向等价。幅值上移后必须修正。
 uint64_t ShiftLeft1(XmBigIntRep* rep, int32_t nwords)
 {
     uint64_t carry = 0ULL;
-    for (int32_t i = nwords - 1; i >= 0; --i) {
-        const uint64_t next = rep->limbs[i] >> 63;
-        rep->limbs[i] = (rep->limbs[i] << 1) | carry;
+    for (int32_t i = 0; i < nwords; ++i) {
+        const uint64_t next = rep->limbs[i] >> 63;    /* 本字的最高位要移上去 */
+        rep->limbs[i] = (rep->limbs[i] << 1) | carry;  /* carry 来自低位字 */
         carry = next;
     }
     return carry;
@@ -513,13 +531,9 @@ int32_t XmI_BigIntBitLength(const XmBigIntRep* rep)
     return (i * 64) + top + 1;
 }
 
-bool XmI_BigIntFitsBuiltin(const XmBigIntRep* rep)
-{
-    if (rep == nullptr) {
-        return true;
-    }
-    return rep->nlimbs <= kXmIBigIntBuiltinLimbs;
-}
+/* 幅值边界判定（`XmI_BigIntFitsSingleLimb` / `XmI_BigIntFitsPublic`）已随
+   盒式头 R2 的「共享助手只有一份」提到 Internal/Types.hpp 并内联 ⇒ 本文件
+   不再持有第二份实现（两份实现迟早漂移，见 Internal/Types.hpp 盒式头 R2）。 */
 
 } /* namespace arith */
 } /* namespace xm */

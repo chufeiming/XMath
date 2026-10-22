@@ -6,6 +6,7 @@
 #  变更:   2026-10-20  rev1  初版（骨架期）
 #           2026-10-20  rev2  W2-O201/O202/O203：登记内置回退整数后端、整数 /
 #                             有理数 / 定标数三个公共 API 实现
+#           2026-10-22  rev3  台账 A-049：登记多字文本化底座（BigIntDecimal.cpp）
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -13,6 +14,7 @@
 #       而链接期只在"确有调用方"时才暴露，表现为"功能静默缺失"。
 set(XM_SRC_L0_ARITH
     src/Arith/Backend/BigIntBuiltin.cpp
+    src/Arith/Backend/BigIntDecimal.cpp
     src/Arith/Types/BigInt.cpp
     src/Arith/Types/Rational.cpp
     src/Arith/Types/Fixed.cpp

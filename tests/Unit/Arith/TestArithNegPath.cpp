@@ -29,6 +29,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201/O202/O203：L0-Arith 负路径与失败契约）
+ *      2026-10-22  rev2  能力边界订正（台账 A-049）：超界算例改用 65536 位边界，
+ *                    并补「64 位不再是边界」的落地证据
  *============================================================================*/
 
 #include "XMath/Arith/BigInt.h"
@@ -37,6 +39,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "Framework/Assert.h"
 #include "Framework/Case.h"
@@ -84,9 +87,16 @@ int XmTest_ArithNegPath_Run(void)
     c.Status(XmBigInt_FromStr("12a", 10, &bigOut), XM_DOMAIN, "BigInt_FromStr 非法字符判值域外");
     c.Check(bigOut == one, "BigInt_FromStr 值域外不写出参");
     c.Status(XmBigInt_FromStr("", 10, &bigOut), XM_DOMAIN, "BigInt_FromStr 空串内容判值域外");
-    c.Status(XmBigInt_FromStr("123456789012345678901234567890", 10, &bigOut), XM_UNSUPPORTED,
-             "BigInt_FromStr 超能力边界判不支持");
-    c.Check(bigOut == one, "BigInt_FromStr 不支持时不写出参");
+    c.Status(XmBigInt_FromStr("-", 10, &bigOut), XM_DOMAIN, "BigInt_FromStr 只有符号判值域外");
+    /* 输入侧超能力边界（65536 位 ⇒ 65537 位即越界）：2^65536 = 0x1 + 16384 个 0 */
+    {
+        std::string overHex;
+        overHex.push_back('1');
+        overHex.append(16384u, '0');
+        c.Status(XmBigInt_FromStr(overHex.c_str(), 16, &bigOut), XM_UNSUPPORTED,
+                 "BigInt_FromStr 超能力边界判不支持");
+        c.Check(bigOut == one, "BigInt_FromStr 不支持时不写出参");
+    }
 
     int32_t i32 = 0;
     c.Status(XmBigInt_Sign(nullptr, &i32), XM_BAD_PARAM, "BigInt_Sign 空句柄判坏参数");
@@ -136,16 +146,45 @@ int XmTest_ArithNegPath_Run(void)
     c.Check(bigOut == one, "BigInt_Mod 失败不写出参");
     c.Status(XmBigInt_Div(one, nullptr, &bigOut), XM_BAD_PARAM, "BigInt_Div 空除数判坏参数");
 
-    /* 运算侧溢出 = 算得动但溢出 ⇒ XM_NUMERIC（与输入侧 XM_UNSUPPORTED 可区分） */
-    XmBigInt half2 = nullptr; /* 2^63：与自身相加即越过 64 位幅值边界 */
-    c.Status(XmBigInt_FromU64(1ULL << 63, &half2), XM_OK, "准备：2^63");
-    c.Status(XmBigInt_Add(half2, half2, &bigOut), XM_NUMERIC, "BigInt_Add 溢出判数值失效");
-    c.Check(bigOut == one, "BigInt_Add 溢出不写出参");
-    c.Status(XmBigInt_Mul(big, big, &bigOut), XM_NUMERIC, "BigInt_Mul 溢出判数值失效");
-    c.Check(bigOut == one, "BigInt_Mul 溢出不写出参");
-    c.Status(XmBigInt_Pow(big, 4u, &bigOut), XM_NUMERIC, "BigInt_Pow 结果溢出判数值失效");
-    c.Check(bigOut == one, "BigInt_Pow 溢出不写出参");
-    XmBigInt_Release(half2);
+    /* 运算侧溢出 = 算得动但溢出 ⇒ XM_NUMERIC（与输入侧 XM_UNSUPPORTED 可区分）
+       ⚠ rev2（台账 A-049）：能力边界由 64 位上移到 65536 位 ⇒ 越界算例必须
+       **真的**越过边界（2^65535 + 2^65535 = 2^65536 ⇒ 65537 位）。 */
+    {
+        std::string hexLimit;
+        hexLimit.push_back('8');
+        hexLimit.append(16383u, '0'); /* 2^65535：恰好 65536 位 */
+        XmBigInt atLimit = nullptr;
+        c.Status(XmBigInt_FromStr(hexLimit.c_str(), 16, &atLimit), XM_OK,
+                 "准备：恰好 65536 位的整数");
+        c.Status(XmBigInt_Add(atLimit, atLimit, &bigOut), XM_NUMERIC, "BigInt_Add 溢出判数值失效");
+        c.Check(bigOut == one, "BigInt_Add 溢出不写出参");
+        std::string hexHalf;
+        hexHalf.push_back('1');
+        hexHalf.append(8192u, '0'); /* 2^32768 */
+        XmBigInt halfWide = nullptr;
+        c.Status(XmBigInt_FromStr(hexHalf.c_str(), 16, &halfWide), XM_OK, "准备：2^32768");
+        c.Status(XmBigInt_Mul(halfWide, halfWide, &bigOut), XM_NUMERIC, "BigInt_Mul 溢出判数值失效");
+        c.Check(bigOut == one, "BigInt_Mul 溢出不写出参");
+        c.Status(XmBigInt_Pow(halfWide, 2u, &bigOut), XM_NUMERIC, "BigInt_Pow 结果溢出判数值失效");
+        c.Check(bigOut == one, "BigInt_Pow 溢出不写出参");
+        XmBigInt_Release(halfWide);
+        XmBigInt_Release(atLimit);
+    }
+
+    /* 64 位不再是能力边界：2^63 + 2^63 = 2^64 必须成功（多字内核的落地证据） */
+    {
+        XmBigInt half2 = nullptr;
+        c.Status(XmBigInt_FromU64(1ULL << 63, &half2), XM_OK, "准备：2^63");
+        XmBigInt sum64 = nullptr;
+        c.Status(XmBigInt_Add(half2, half2, &sum64), XM_OK, "BigInt_Add 2^63+2^63 成功");
+        int32_t bits64 = 0;
+        if (sum64 != nullptr) {
+            c.Status(XmBigInt_BitLength(sum64, &bits64), XM_OK, "取 2^64 的位长");
+            c.Check(bits64 == 65, "2^63+2^63 的位长 = 65（已跨过 64 位）");
+        }
+        XmBigInt_Release(sum64);
+        XmBigInt_Release(half2);
+    }
 
     /* ══ BigInt：文本化两段式 ═══════════════════════════════════════════════ */
     size_t len = 12345u;

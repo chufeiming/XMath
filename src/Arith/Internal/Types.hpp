@@ -4,7 +4,7 @@
  *  文件:   Types.hpp
  *  模块:   arith（L0 精确与任意精度算术） / internal（内部表示与共享助手声明）
  *  职责:   三个精确值类型的内部表示（Rep）、不变量常量、长度上限常量、
- *          内置回退尾数原语的声明，以及跨 TU 共享的唯一一份助手实现
+ *          内置回退尾数原语与文本化原语的声明，以及跨 TU 共享的唯一一份助手实现
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -27,13 +27,24 @@
  *      归还（01 篇 §5：禁裸内存分配与裸释放）。本头因此**不**含模板、
  *      不含异常、不含静态可变状态。
  *
- *      **R5 内置回退的能力边界是常量而非运行期状态**：04 篇 §4.3 把"仅 64 位
- *      范围"写成**能力边界**（不是待补的 bug）。把它固化成常量，能力查询
+ *      **R5 能力边界是常量而非运行期状态**：04 篇 §4.3 把"表示能力边界"写成
+ *      **可预知的常量**（不是待补的 bug）。固化成常量后，能力查询
  *      （`XmBigInt_MaxBits`）便只是查表 ⇒ 降级**可预知**（04 篇 §4.3 纪律 5）。
+ *      ⚠ **rev2 订正**：台账 A-049 登记的"L0-Arith 的内置 BigInt 后端幅值上限
+ *      只有 64 位"已在本轮**补齐为多字内核** ⇒ 能力边界由 64 位上移到
+ *      `kXmIBigIntPublicMaxLimbs`（1024 字 = 65536 位）。**上限从常量查表，
+ *      不从运行期状态推导**这条纪律不变。
+ *
+ *      **R6 整数与有理数的能力边界**是**两个不同的常量**：整数是任意精度值
+ *      语义（幅值上界只受内存与算法代价约束 ⇒ 65536 位）；有理数的内核是
+ *      **欧几里得规约**，其步数随位数增长 ⇒ 分子/分母仍限 64 位。把两者写成
+ *      同一个常量就是谎称能力（04 篇 §4.3 纪律 6：能力边界不是待补的 bug，
+ *      也不是可以随手放宽的承诺）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、arith/bigint（仅类型别名与句柄声明）
  *  导出:   XmBigIntOpaque、XmRationalOpaque、XmFixedOpaque 三个内部布局；
- *          xm::arith 命名空间内的 Rep 结构、不变量常量、尾数原语与共享助手
+ *          xm::arith 命名空间内的 Rep 结构、不变量常量、尾数原语、文本化原语
+ *          与共享助手
  *  不变量: XmBigIntRep 满足 sign==0 ⇒ nlimbs==0、nlimbs>0 ⇒ 最高字非零；
  *          XmRationalRep 恒满足 分母 > 0 且 gcd(|分子|,分母)==1；
  *          XmFixedRep 恒满足 units >= 0、sign==0 ⇒ units==0
@@ -41,6 +52,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201：L0-Arith 内部表示与尾数原语）
+ *      2026-10-22  rev2  多字能力边界（台账 A-049）：幅值上限 64 位 → 65536 位
+ *                    （1024 字），新增文本化原语声明与两条边界判定助手
  *============================================================================*/
 #ifndef XMATH_ARITH_INTERNAL_TYPES_H
 #define XMATH_ARITH_INTERNAL_TYPES_H
@@ -53,14 +66,29 @@
 namespace xm {
 namespace arith {
 
-/// 尾数长度硬上限（字）：2²⁰ 字 = 8 MiB（04 篇 §4.3 的长度上限）
+/// 尾数长度硬上限（字）：2²⁰ 字 = 8 MiB（04 篇 §4.3 的长度上限；**结构性天花板**）
+/// @note 这是**分配层面的**天花板（防止一次请求吃掉任意内存），不是公共面承诺的
+///       能力边界；公共面的能力边界见 `kXmIBigIntPublicMaxLimbs`。
 constexpr int32_t kXmIBigIntMaxLimbs = 1 << 20;
 
-/// 内置回退可表示的最大幅值位数：64（04 篇 §1「内置回退只是 64 位占位实现」）
-constexpr int32_t kXmIBigIntMaxBits = 64;
+/// 公共 API 的幅值上限（字）：2¹⁰ 字 = 1024 字 = 8 KiB/值
+/// @note 这是**公共面承诺的能力边界**（`XmBigInt_MaxBits` 报告的就是它）：
+///       超过它 ⇒ 输入侧 `XM_UNSUPPORTED`（表示能力边界）、运算侧 `XM_NUMERIC`
+///       （算得动但溢出），两者必须可区分（04 篇 §4.3 纪律 5 第 5 条）。
+constexpr int32_t kXmIBigIntPublicMaxLimbs = 1 << 10;
 
-/// 内置回退的尾数字数上限：1 字（幅值 64 位 ⇒ 单字即可承载）
-constexpr int32_t kXmIBigIntBuiltinLimbs = 1;
+/// 公共 API 的幅值上限（位）：65536 位（= 1024 字 × 64 位）
+constexpr int32_t kXmIBigIntMaxBits = kXmIBigIntPublicMaxLimbs * 64;
+
+/// 有理数的分子/分母上限（位）：64
+/// @note **与整数的公共上限刻意不同**：有理数的内核是**欧几里得规约**，其步数随
+///       位数增长 ⇒ 把有理数放到与整数同一边界会让规约代价失控（盒式头 R6）。
+constexpr int32_t kXmIRationalMaxBits = 64;
+
+/// 有理数构造入口的输入上限（字）：2 字 = 128 位
+/// @note 规约后的分子/分母仍受 `kXmIRationalMaxBits` 约束；这条上限约束的是
+///       **构造入口的输入幅值**，作用是把欧几里得规约的步数钉在可预期的量级内。
+constexpr int32_t kXmIRationalMaxInputLimbs = 2;
 
 /// 定标数可表示的最大二进制小数位数（幅值 64 位 ⇒ 缩放后仍需装得下）
 constexpr int32_t kXmIFixedMaxFracBits = 63;
@@ -134,10 +162,58 @@ XmStatus XmI_BigIntGcdMag(const XmBigIntRep* a, const XmBigIntRep* b, XmBigIntRe
 /// 幅值的二进制位长（零 ⇒ 0）
 int32_t XmI_BigIntBitLength(const XmBigIntRep* rep);
 
-/// 幅值是否落在内置回退的能力边界内（单字 ⇒ 64 位）
-bool XmI_BigIntFitsBuiltin(const XmBigIntRep* rep);
+/* ── 文本化底座（内置回退后端；实现在 src/Arith/Backend/BigIntDecimal.cpp）── */
+
+/**
+ * 解析无符号数字串（任意进制 2..36）⇒ 幅值（多字）
+ * @param[in]  digits  数字串（**不含**符号；符号由调用方剥离并另行置位）
+ * @param[in]  ndigits 数字个数
+ * @param[in]  base    进制（2..36）
+ * @param[out] out     产出的 Rep（**失败时不写**）
+ * @return XM_OK 解析成功。
+ * @retval XM_BAD_PARAM digits / out 为空，或 base 越界。
+ * @retval XM_DOMAIN    空串或含非法数字字符（不属于该进制）。
+ * @retval XM_UNSUPPORTED 幅值超出公共能力边界（kXmIBigIntPublicMaxLimbs）。
+ * @retval XM_OOM       分配失败。
+ * @note 零的规范形：`sign == 0` 且无尾数字（04 篇 §2.1）。
+ */
+XmStatus XmI_BigIntParseMagnitude(const char* digits, int32_t ndigits, int32_t base,
+                                  XmBigIntRep* out);
+
+/**
+ * 把幅值写成十进制数字（**高位在前**、无符号、不含结尾 '\0'）
+ * @param[in]  rep    幅值
+ * @param[out] digits 目标缓冲；传 NULL 时只报位数（不写任何字符）
+ * @param[in]  cap    缓冲容量（字节；digits 为 NULL 时忽略）
+ * @param[out] ndigits 十进制位数（不含 '\0'）
+ * @return XM_OK 成功。
+ * @retval XM_BAD_PARAM rep / ndigits 为空。
+ * @retval XM_OOM       分配失败。
+ * @note 调用方保证 `digits` 非 NULL 时容量足够（公共 API 层先查容量再填充）。
+ */
+XmStatus XmI_BigIntToDecimal(const XmBigIntRep* rep, char* digits, int32_t cap, int32_t* ndigits);
 
 /* ── 跨 TU 共享的助手（唯一一份实现；见盒式头 R2）────────────────────────── */
+
+/// 幅值是否装得进**单个** 64 位字（有理数的分子/分母边界）
+/// @note 内联而非外置调用：64 位路径每次算术都要问一次边界，外置调用会给热路径
+///       加一次函数调用（01 篇 §7 的"共享助手只有一份"并不要求外置定义）。
+inline bool XmI_BigIntFitsSingleLimb(const XmBigIntRep* rep)
+{
+    if (rep == nullptr) {
+        return true;
+    }
+    return rep->nlimbs <= 1;
+}
+
+/// 幅值是否落在**公共 API 的能力边界**内（≤ kXmIBigIntPublicMaxLimbs 字）
+inline bool XmI_BigIntFitsPublic(const XmBigIntRep* rep)
+{
+    if (rep == nullptr) {
+        return true;
+    }
+    return rep->nlimbs <= kXmIBigIntPublicMaxLimbs;
+}
 
 /// 归零的 Rep（未持有尾数缓冲）
 inline XmBigIntRep XmI_BigIntEmptyRep()

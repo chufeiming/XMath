@@ -32,6 +32,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201/O202/O203：L0-Arith 性质与边界断言）
+ *      2026-10-22  rev2  补多字有理数的约分不变量与构造入口的输入上界断言
+ *                    （台账 A-049 的连带面）
  *============================================================================*/
 
 #include "XMath/Arith/BigInt.h"
@@ -40,6 +42,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "Framework/Assert.h"
 #include "Framework/Case.h"
@@ -66,9 +69,11 @@ int64_t NextSmall(uint64_t& state)
 }
 
 /// 取一个幅度**受本构型能力边界约束**的 int64（bits 位）
-/// 为什么要有界：内置回退的整数只承载 64 位幅值（04 篇 §4.3），若性质测试
-/// 自己先越过那条边界，失败原因就是"超能力"而不是"性质被违反"——那样的红是
-/// 噪声。故整数性质用 18 位（有理数用 12 位）：乘积与通分中间量都留在 64 位内。
+/// 为什么要有界：能力边界虽已上移到 65536 位（台账 A-049），但本文件判的是
+/// **64 位范围内的代数律**，且要与 int64 参考值逐位对照 ⇒ 取值仍限制在 64 位内
+/// （整数性质用 18 位、有理数用 12 位：乘积与通分中间量都留在 64 位内）。
+/// ⚠ 若性质测试自己先越过能力边界，失败原因就是"超能力"而不是"性质被违反"
+/// ——那样的红是噪声。
 int64_t NextBounded(uint64_t& state, int32_t bits)
 {
     const uint64_t mask = (1ULL << bits) - 1ULL;
@@ -449,8 +454,7 @@ int XmTest_ArithProperties_Run(void)
         static_cast<int64_t>(static_cast<uint64_t>(INT64_MAX) + 1ULL);
     c.Check(wrapped != INT64_MAX, "自检：回绕值与正确值不同（溢出判定非恒真）");
 
-    /* ══ 7. 定标数的位宽不变与溢出可检测 ═══════════════════════════════════ */
-    XmFixed fx = nullptr;
+    /* ══ 7. 定标数的位宽不变与溢出可检测 ═══════════════════════════════════ */    XmFixed fx = nullptr;
     c.Status(XmFixed_FromI64(3, 4, &fx), XM_OK, "构造 3（4 位小数）的定标数");
     int64_t units = 0;
     c.Status(XmFixed_Units(fx, &units), XM_OK, "取定标数单位数");
@@ -521,6 +525,49 @@ int XmTest_ArithProperties_Run(void)
         XmBigInt_Release(r);
         XmBigInt_Release(b);
         XmBigInt_Release(a);
+    }
+
+    /* ══ 9. 多字有理数：既有的约分 / 分母恒正不变量在**宽输入**下仍成立 ═════
+       ⚠ 台账 A-049 的连带面：整数放宽到 65536 位后，有理数的构造入口必须对
+       **输入幅值**设上界（128 位），否则欧几里得规约的步数不可预知。断言：
+       ① 128 位输入可构造且仍恒约分、分母恒正；② 超过上界的输入被**显式拒绝**
+       （XM_UNSUPPORTED，不写出参）⇒ 能力边界是**可判定**的，不是"碰巧没崩"。 */
+    {
+        /* 分子 = 分母 = 2^127（十六进制 0x8 + 31 个 0 ⇒ 128 位）⇒ 既约后 1/1 */
+        std::string hex127 = "8";
+        hex127.append(31u, '0');
+        XmBigInt wide = nullptr;
+        c.Status(XmBigInt_FromStr(hex127.c_str(), 16, &wide), XM_OK, "构造 128 位整数");
+        XmRational r1 = nullptr;
+        c.Status(XmRational_FromBigInts(wide, wide, &r1), XM_OK, "由 128 位整数对构造有理数");
+        if (r1 != nullptr) {
+            XmBigInt rn = nullptr;
+            XmBigInt rd = nullptr;
+            c.Status(XmRational_NumDen(r1, &rn, &rd), XM_OK, "取有理数的分子分母");
+            int64_t nv = 0;
+            int64_t dv = 0;
+            c.Status(XmBigInt_ToI64(rn, &nv), XM_OK, "分子转 int64");
+            c.Status(XmBigInt_ToI64(rd, &dv), XM_OK, "分母转 int64");
+            c.Check((nv == 1) && (dv == 1), "2^127 / 2^127 既约为 1/1（多字规约路径）");
+            c.Check(dv > 0, "多字规约后分母恒正");
+            XmBigInt_Release(rd);
+            XmBigInt_Release(rn);
+            XmRational_Release(r1);
+        }
+        /* 超过 128 位的输入 ⇒ 显式拒绝（能力边界可判定） */
+        std::string hexWide = "1";
+        hexWide.append(40u, '0'); /* 2^160 ⇒ 161 位 > 128 位 */
+        XmBigInt tooWide = nullptr;
+        c.Status(XmBigInt_FromStr(hexWide.c_str(), 16, &tooWide), XM_OK, "构造 161 位整数");
+        XmRational sentinel = nullptr;
+        c.Status(XmRational_FromInts(1, 2, &sentinel), XM_OK, "准备：有理数哨兵 1/2");
+        XmRational rOut = sentinel;
+        c.Status(XmRational_FromBigInts(tooWide, tooWide, &rOut), XM_UNSUPPORTED,
+                 "有理数构造入口拒绝超输入上界的分子分母");
+        c.Check(rOut == sentinel, "有理数构造失败不写出参");
+        XmBigInt_Release(tooWide);
+        XmBigInt_Release(wide);
+        XmRational_Release(sentinel);
     }
 
     return c.Report("ArithProperties");

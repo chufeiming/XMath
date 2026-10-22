@@ -23,6 +23,18 @@
  *      **R4 与整数的互操作经 XmBigInt 而非裸整型**：04 篇 §2.4 第 4 条"分子分母
  *      分离"的收益就是"与整数的互操作无需转换"。故 `XmRational_NumDen` 出参是
  *      两个新建的整数句柄（调用方负责释放），而不是内部缓冲的借用指针。
+ *
+ *      **R5 有理数的能力边界与整数**刻意分开**（台账 A-049 的连带面）：整数已
+ *      放宽到 65536 位，但有理数的内核是**欧几里得规约**，步数随位数增长 ⇒
+ *      分子/分母仍限 64 位，且构造入口的**输入**幅值限 128 位（钉住规约步数）。
+ *      把两者写成同一个常量就是谎称能力（04 篇 §4.3 纪律 6）。
+ *
+ *      **R6 出参是「新建句柄」，本层不释放出参原有的句柄**：`XmRational_FromInts` /
+ *      `XmRational_FromBigInts` / `XmRational_Copy` / `XmRational_Add` / `Sub` /
+ *      `Mul` / `Div` / `Neg` / `Abs` 在成功时都**新建**句柄并写入出参，**不释放出参
+ *      变量原先持有的句柄**。调用方若复用同一个出参变量，必须先
+ *      `XmRational_Release` 旧句柄，否则旧句柄泄漏（实测证据与基线对照见
+ *      `BigInt.h` R5；本条是**契约补登**，此前未言明，不改行为）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、arith/bigint
  *  导出:   XmRational、XmRational_Release、XmRational_Copy、XmRational_FromInts、
@@ -36,6 +48,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O203：L0-Arith 有理数契约）
+ *      2026-10-22  rev2  能力边界与整数解耦（台账 A-049）+ 锚点 6 笔误订正
+ *                    （6/−4 ⇒ −3/2，分母 2）
+ *                    ＋ 出参所有权契约补登（R6：出参为新建句柄，本层不释放旧句柄）
  *============================================================================*/
 #ifndef XMATH_ARITH_RATIONAL_H
 #define XMATH_ARITH_RATIONAL_H
@@ -84,9 +99,10 @@ XmStatus XmRational_Copy(const XmRational v, XmRational* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM out 为空。
  * @retval XM_DOMAIN    分母为零（值域外）。
- * @retval XM_UNSUPPORTED 规约后的分子或分母超出本构型表示能力（04 篇 §4.3）。
+ * @retval XM_UNSUPPORTED 规约后的分子或分母超出本构型的幅值能力边界（04 篇 §4.3）。
  * @retval XM_OOM       尾数分配失败。
- * @note 例：`XmRational_FromInts(6, -4, &r)` 得分子 -3、分母 4（04 篇 §6 锚点 6）。
+ * @note 例：`XmRational_FromInts(6, -4, &r)` 得分子 -3、分母 2（既约分数 **−3/2**；
+ *       04 篇 §6 锚点 6 的原文"分母为 4"是笔误，负责人已裁定按数学值 −3/2 勘误）。
  * @see XmRational_FromBigInts()
  */
 XmStatus XmRational_FromInts(int64_t num, int64_t den, XmRational* out);
@@ -99,8 +115,11 @@ XmStatus XmRational_FromInts(int64_t num, int64_t den, XmRational* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM num / den / out 为空。
  * @retval XM_DOMAIN    分母为零（值域外）。
- * @retval XM_UNSUPPORTED 规约后的分子或分母超出本构型表示能力。
+ * @retval XM_UNSUPPORTED 规约后的分子或分母超出本构型的幅值能力边界（64 位），
+ *                       **或**输入幅值超过构造入口的输入上界（分子/分母各 128 位）。
  * @retval XM_OOM       尾数分配失败。
+ * @note 输入上界（128 位）钉住**欧几里得规约的步数**：规约步数随输入位数增长，
+ *       不设上界则代价不可预知（04 篇 §4.3 纪律 6 的能力边界纪律）。
  * @see XmRational_FromInts()
  */
 XmStatus XmRational_FromBigInts(const XmBigInt num, const XmBigInt den, XmRational* out);
@@ -264,7 +283,10 @@ XmStatus XmRational_FromStr(const char* s, XmRational* out);
  * @param[out] bits 位数上限（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM bits 为空。
- * @note 本轮所有构型均为内置回退，故恒为 64（分子与分母各自的上限）。
+ * @note 本轮所有构型均为内置回退，故恒为 **64**（分子与分母各自的上限）。
+ * @note ⚠ 该上限**刻意小于整数的 65536 位**（`XmBigInt_MaxBits()`）：有理数的
+ *       内核是欧几里得规约，其步数随位数增长 ⇒ 把两者写成同一个常量就是谎称
+ *       能力（04 篇 §4.3 纪律 6）。
  * @see XmRational_FromInts()
  */
 XmStatus XmRational_MaxBits(int32_t* bits);

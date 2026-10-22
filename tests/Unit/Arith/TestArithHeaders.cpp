@@ -28,6 +28,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201/O202/O203：L0-Arith 契约冻结断言）
+ *      2026-10-22  rev2  能力边界订正（台账 A-049）：整数 64 位 → 65536 位；
+ *                    有理数仍为 64 位（两者刻意解耦）
  *============================================================================*/
 
 #include "XMath/Arith/BigInt.h"
@@ -108,10 +110,10 @@ int XmTest_ArithHeaders_Run(void)
     int32_t bits = -1;
     c.Status(XmBigInt_MaxBits(&bits), XM_OK, "整数能力查询成功");
     c.Check(bits == xm::arith::kXmIBigIntMaxBits, "整数能力位数 = 内部常量");
-    c.Check(bits == 64, "内置回退的整数能力边界 = 64 位");
+    c.Check(bits == 65536, "内置后端的整数能力边界 = 65536 位（多字内核）");
     int32_t rbits = -1;
     c.Status(XmRational_MaxBits(&rbits), XM_OK, "有理数能力查询成功");
-    c.Check(rbits == 64, "内置回退的有理数分子分母上限 = 64 位");
+    c.Check(rbits == 64, "内置后端的有理数分子分母上限 = 64 位（与整数解耦）");
     int32_t fbits = -1;
     c.Status(XmFixed_MaxFracBits(&fbits), XM_OK, "定标数能力查询成功");
     c.Check(fbits == xm::arith::kXmIFixedMaxFracBits, "定标数小数位上限 = 内部常量");

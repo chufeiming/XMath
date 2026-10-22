@@ -18,16 +18,32 @@
  *      范式 1 的例外）：本层结果恒精确、误差恒为 0，带上界是伪信息。本头的判定
  *      类结果恒可判定为精确（04 篇 §4.4 纪律 8），故不引入 XmCert 出参。
  *
- *      **R3 内置回退的表示能力边界如实登记**（04 篇 §1 与 §4.3：内置回退"只是
- *      64 位占位实现"）：本构型下公开接口只承载 64 位幅值。输入侧超界 →
- *      XM_UNSUPPORTED（表示能力边界），运算侧溢出 → XM_NUMERIC（算得动但溢出），
- *      两者必须可区分（03 篇 §7：缺后端时不得静默降级）。`XmBigInt_MaxBits` 把该
- *      边界变成**可预知**的查询，而不是运行期意外。
+ *      **R3 内置后端的幅值能力边界如实登记**（04 篇 §1 与 §4.3）：内置后端是
+ *      **多字内核**，本构型下公开接口承载的幅值上限为 **65536 位**
+ *      （1024 个 64 位字 = 8 KiB/值）。输入侧超界 → XM_UNSUPPORTED（表示能力
+ *      边界），运算侧溢出 → XM_NUMERIC（算得动但溢出），两者必须可区分
+ *      （03 篇 §7：缺后端时不得静默降级）。`XmBigInt_MaxBits` 把该边界变成
+ *      **可预知**的查询，而不是运行期意外。
+ *      ⚠ **rev2（台账 A-049）**：本条原写"只承载 64 位幅值"——那是**能力现状**
+ *      而非契约，本轮已把内置后端补齐为多字内核 ⇒ 边界由 64 位上移到 65536 位。
+ *      **边界仍是一个可查的常量，不是"无限制"**：调用方在请求前即可知道会不会
+ *      超界（04 篇 §4.3 纪律 5 第 3 条的同一手法）。
  *
  *      **R4 定长整数的溢出即失败，绝不静默回绕**（04 篇 §4.2 纪律 4）：溢出必须
  *      返回 XM_NUMERIC 且不写出参；禁止"回绕 + 事后比较"（UB 级）与"饱和到
  *      INT64_MAX"（静默改变数学语义）。三档检测（标准函数 / 编译器内建 / 纯 64 位
  *      恒等式）在所有编译器上给出**相同判定**。
+ *
+ *      **R5 出参是「新建句柄」，本层不释放出参原有的句柄**：凡以 `XmBigInt*` 为
+ *      出参的入口（`XmBigInt_Copy` / `FromI64` / `FromU64` / `FromStr` / `Add` /
+ *      `Sub` / `Mul` / `Div` / `Mod` / `Neg` / `Abs` / `Pow`）在成功时都**新建**句柄
+ *      并写入出参，**不释放出参变量原先持有的句柄**。调用方若复用同一个出参变量，
+ *      必须先 `XmBigInt_Release` 旧句柄，否则旧句柄泄漏。
+ *      ⚠ 本条是**实测补登**（此前未言明，属契约歧义）：ASan 构型下
+ *      `tests/Unit/Verify/TestVerifyInterval.cpp` 把同一个 `XmRational*` 出参写了
+ *      两次 ⇒ LeakSanitizer 报 96 字节泄漏（6 次分配）。对照探针实测：该泄漏在
+ *      **基线 HEAD 同样复现**（基线与现树均为 48 字节 / 3 次分配，同一分配栈），
+ *      **不是本轮多字改动引入**；本条只把此前未言明的契约写进公共头，不改行为。
  *------------------------------------------------------------------------------
  *  依赖:   core/status
  *  导出:   XmBigInt、XmBigInt_Release、XmBigInt_Copy、XmBigInt_FromI64、
@@ -44,6 +60,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201：L0-Arith 任意精度整数与定长溢出契约）
+ *      2026-10-22  rev2  多字内核（台账 A-049）：幅值能力边界 64 位 → 65536 位
+ *                    （签名与布局零变更，只改能力边界与失败语义）
+ *                    ＋ 出参所有权契约补登（R5：出参为新建句柄，本层不释放旧句柄）
  *============================================================================*/
 #ifndef XMATH_ARITH_BIGINT_H
 #define XMATH_ARITH_BIGINT_H
@@ -60,6 +79,8 @@ extern "C" {
 /// 任意精度整数句柄（**布局私有**，只经 `XmBigInt_*` 接口访问）[STABLE]
 /// @note 语义：符号 + 尾数（小端序，64 位字）；`sign ∈ {-1, 0, +1}`；
 ///       `sign == 0` 表示数值为零（此时无尾数字）；尾数最高字恒非零。
+/// @note 尾数长度可变（**多字**）：本构型的幅值上限为 65536 位（1024 字），
+///       由 `XmBigInt_MaxBits()` 查询（04 篇 §4.3 的能力边界纪律）。
 /// @note 04 篇 §2.1 的类型不变量在**构造点强制**（04 篇 §4.4 纪律 9），
 ///       调用方拿不到未规范化的值。
 typedef struct XmBigIntOpaque* XmBigInt;
@@ -117,11 +138,13 @@ XmStatus XmBigInt_FromU64(uint64_t v, XmBigInt* out);
  * @param[out] out  新建句柄（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM s 为空、base 越界或 out 为空。
- * @retval XM_DOMAIN    串含非法数字字符（不属于该进制）。
- * @retval XM_UNSUPPORTED 数值超出本构型的表示能力边界（04 篇 §4.3）。
+ * @retval XM_DOMAIN    串含非法数字字符（不属于该进制），或只有符号没有数字。
+ * @retval XM_UNSUPPORTED 数值超出本构型的幅值能力边界（> 65536 位，04 篇 §4.3）。
  * @retval XM_OOM       尾数分配失败。
- * @note 本构型下最多 19 位十进制（64 位幅值）；超出返回 XM_UNSUPPORTED 而**不是**
- *       静默截断（03 篇 §7：后端缺失不得改变语义）。
+ * @note 本构型下最多 19729 位十进制（65536 位幅值）；超出返回 XM_UNSUPPORTED 而
+ *       **不是**静默截断（03 篇 §7：后端缺失不得改变语义）。
+ * @note 解析按**块**推进（每次吃下 base^k 位，k 取使 base^k ≤ 2^32−1 的最大 k），
+ *       故代价与「块数 × 字数」成正比，而非与位数成正比的平方。
  * @warning 失败时不写 out（调用方可据此断言出参为哨兵值）。
  * @see XmBigInt_ToStr()
  */
@@ -154,6 +177,7 @@ XmStatus XmBigInt_IsZero(const XmBigInt v, int32_t* is_zero);
  * @param[out] bits 位长；零的位长为 0（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v 为空或 bits 为空。
+ * @note 位长的上界即幅值能力边界（65536 位，见 `XmBigInt_MaxBits()`）。
  * @see XmBigInt_MaxBits()
  */
 XmStatus XmBigInt_BitLength(const XmBigInt v, int32_t* bits);
@@ -188,9 +212,11 @@ XmStatus XmBigInt_ToU64(const XmBigInt v, uint64_t* out);
  * @param[out] out 结果句柄（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
- * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
- * @retval XM_UNSUPPORTED 操作数本身超出本构型表示能力（表示能力边界）。
+ * @retval XM_NUMERIC    结果幅值超出本构型的幅值能力边界（算得动但溢出）。
+ * @retval XM_UNSUPPORTED 操作数本身超出本构型的幅值能力边界（表示能力边界）。
  * @note 误差恒为 0；不做任何舍入（精确类型）。
+ * @note 内置后端为**多字**内核（尾数按 64 位字存放，跨字进位/借位）⇒ 操作数与
+ *       结果都可超过 64 位（上限见 `XmBigInt_MaxBits()`）。
  * @see XmBigInt_Sub(), XmBigInt_Mul()
  */
 XmStatus XmBigInt_Add(const XmBigInt a, const XmBigInt b, XmBigInt* out);
@@ -202,8 +228,8 @@ XmStatus XmBigInt_Add(const XmBigInt a, const XmBigInt b, XmBigInt* out);
  * @param[out] out 结果句柄（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
- * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
- * @retval XM_UNSUPPORTED 操作数本身超出本构型表示能力（表示能力边界）。
+ * @retval XM_NUMERIC    结果幅值超出本构型的幅值能力边界（算得动但溢出）。
+ * @retval XM_UNSUPPORTED 操作数本身超出本构型的幅值能力边界（表示能力边界）。
  * @see XmBigInt_Add(), XmBigInt_Neg()
  */
 XmStatus XmBigInt_Sub(const XmBigInt a, const XmBigInt b, XmBigInt* out);
@@ -215,8 +241,8 @@ XmStatus XmBigInt_Sub(const XmBigInt a, const XmBigInt b, XmBigInt* out);
  * @param[out] out 结果句柄（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
- * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
- * @retval XM_UNSUPPORTED 操作数本身超出本构型表示能力（表示能力边界）。
+ * @retval XM_NUMERIC    结果幅值超出本构型的幅值能力边界（算得动但溢出）。
+ * @retval XM_UNSUPPORTED 操作数本身超出本构型的幅值能力边界（表示能力边界）。
  * @note 内置回退为朴素 O(n²) 乘法，无 Karatsuba / FFT（04 篇 §4.3 纪律 6）。
  * @see XmBigInt_Add(), XmBigInt_Pow()
  */
@@ -230,7 +256,7 @@ XmStatus XmBigInt_Mul(const XmBigInt a, const XmBigInt b, XmBigInt* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_DOMAIN    除数为零。
- * @retval XM_NUMERIC    商幅值超出本构型表示能力。
+ * @retval XM_NUMERIC    商幅值超出本构型的幅值能力边界。
  * @note 截断方向恒为**向零**（与 C 的整数除一致），不随平台变化。
  * @see XmBigInt_Mod()
  */
@@ -279,7 +305,7 @@ XmStatus XmBigInt_Abs(const XmBigInt a, XmBigInt* out);
  * @param[out] out 结果句柄（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / out 为空。
- * @retval XM_NUMERIC    结果幅值超出本构型表示能力（算得动但溢出）。
+ * @retval XM_NUMERIC    结果幅值超出本构型的幅值能力边界（算得动但溢出）。
  * @retval XM_OOM       尾数分配失败。
  * @note 指数 0 时结果为 1（含 `0^0 = 1` 的约定）；负指数与分数次幂**不在本层**
  *       语义内（04 篇 §5「未覆盖」条目）。
@@ -324,8 +350,9 @@ XmStatus XmBigInt_ToStr(const XmBigInt v, char* buf, size_t cap, size_t* len);
  * @retval XM_BAD_PARAM bits 为空。
  * @note 该查询把"降级"变成**可预知**的：调用方在请求前即可知道会不会超界
  *       （04 篇 §4.3 纪律 5 第 3 条的同一手法）。
- * @note 本轮所有构型均为内置回退，故恒为 64（04 篇 §5「未覆盖：GMP / MPFR 的
- *       具体算法实现」已预登记该缺口）。
+ * @note 本轮所有构型均为内置回退，故恒为 **65536**（= 1024 个 64 位字）；
+ *       ⚠ 这是**有限**的上界，不是"无限制"：输入侧超界返回 `XM_UNSUPPORTED`，
+ *       运算侧超界返回 `XM_NUMERIC`（04 篇 §4.3 能力边界表）。
  * @see XmBigInt_BitLength()
  */
 XmStatus XmBigInt_MaxBits(int32_t* bits);
