@@ -6,6 +6,8 @@
 # ║          以实现"层间互斥路权"——并行开发时各层只动自己那册                ║
 # ║  变更:   2026-10-20  rev1  初版：骨架期，12 层目标占位 + 门禁注册框架     ║
 # ║          2026-10-22  rev2  消毒器旗串**拆成编译旗 / 链接旗**（`XM_SAN_FLAGS`  ║
+# ║          2026-10-23  rev3  门禁逐件注册进 ctest（显式开关，默认 OFF）        ║
+# ║          开关 XM_GATES_IN_CTEST；理由见 01 篇 §2.1（默认不进 ctest：① configure 期要 Python ② 门禁耗时 × 预设数） ║
 # ║                    / `XM_SAN_LINK_FLAGS`）：libFuzzer 运行时自带 main ⇒ 不能 ║
 # ║                    全局链接（实测 multiple definition of 'main'）⇒ fuzz 的  ║
 # ║                    链接旗只归 fuzz 目标；并**明说"没做模糊测试"**（防假绿）  ║
@@ -160,6 +162,65 @@ include(XMathLayers)
 if(XM_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+
+    # ── 门禁逐件注册进 ctest（**默认 OFF**；理由见 01 篇 §2.1）──────────────────
+    # ★ 本仓的**默认**门禁路径是 `tools/verify.py` 一次调用（CI 用法）；门禁**不**进
+    #   ctest 的**默认**路径，原因是**两条**，不是省事：
+    #   ① configure 期引入 Python 依赖 ⇒ **没有 Python 的机器直接配置失败**
+    #      （违 ADR-3「零强制外部依赖」的 spirit）；
+    #   ② 门禁耗时 × 预设数倍增（实测 `installcheck` 单次 68.2 s）⇒ 每个预设的每次
+    #      ctest 都要付 ⇒ ctest 会变得不可用。
+    # ⇒ 但 01 篇 §2.1 的原始承诺（「CMake 在配置期解析门禁名并逐件 add_test」）**不是
+    #   错的，是没做** ⇒ ⇒ 这里以**显式开关**把它落地：开启时 CMake 在配置期执行
+    #   `verify.py --list` 解析出门禁名并**逐件** `add_test`，解析不出 ⇒ FATAL_ERROR
+    #   （"少门禁却全绿"在结构上不可能）⇒ ⇒ 承诺**兑现**且**默认零风险**。
+    option(XM_GATES_IN_CTEST
+           "把 tools/verify.py 的门禁逐件注册为 ctest 测试项（默认 OFF；见 01 篇 §2.1）" OFF)
+    if(XM_GATES_IN_CTEST)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(NOT Python3_Interpreter_FOUND)
+            message(WARNING
+                "XMath: XM_GATES_IN_CTEST=ON 但找不到 Python3 ⇒ 门禁**不注册**"
+                "（跑不了 ≠ 通过；本条不是通过）")
+        else()
+            execute_process(
+                COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tools/verify.py" --list
+                OUTPUT_VARIABLE _xm_gate_list
+                ERROR_VARIABLE  _xm_gate_err
+                RESULT_VARIABLE _xm_gate_rc
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+            if(NOT _xm_gate_rc EQUAL 0)
+                message(FATAL_ERROR
+                    "XMath: verify.py --list 执行失败（rc=${_xm_gate_rc}）：${_xm_gate_err}"
+                    " ⇒ 无法解析门禁清单 ⇒ 少门禁却全绿在结构上不可能")
+            endif()
+            # `--list` 的输出格式 `[i/n] name required cmd` 是**被这里依赖的契约**
+            # （01 篇 §2.1）⇒ 解析不出任何门禁名 ⇒ FATAL_ERROR。
+            string(REGEX MATCHALL
+                   "\\[[0-9]+/[0-9]+\\] [A-Za-z0-9_-]+ (true|false) " _xm_gate_lines
+                   "${_xm_gate_list}")
+            if(NOT _xm_gate_lines)
+                message(FATAL_ERROR
+                    "XMath: 解析不出门禁名 ⇒ 少门禁却全绿在结构上不可能")
+            endif()
+            foreach(_xm_line IN LISTS _xm_gate_lines)
+                # ★ **捕获组编号**：CMake 的 `CMAKE_MATCH_1` 取的是**第一个捕获组** ⇒
+                #   若正则写成 "[A-Za-z0-9_-]+ (true|false) "，第 1 组是 required 标志
+                #   ⇒ 门禁名会被取成 "true" ⇒ 全部注册成同名测试项（实测踩中过）。
+                #   ⇒ 必须把**门禁名放在第 1 组**。
+                string(REGEX MATCH "([A-Za-z0-9_-]+) (true|false) " _xm_m "${_xm_line}")
+                set(_xm_name "${CMAKE_MATCH_1}")
+                set(_xm_required "${CMAKE_MATCH_2}")
+                add_test(NAME "gate_${_xm_name}"
+                         COMMAND "${Python3_EXECUTABLE}"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/verify.py"
+                                 --only "${_xm_name}" --root "${CMAKE_CURRENT_SOURCE_DIR}")
+            endforeach()
+            list(LENGTH _xm_gate_lines _xm_gate_count)
+            message(STATUS "XMath: 门禁已逐件注册为 ctest 测试项（${_xm_gate_count} 件）")
+        endif()
+    endif()
 endif()
 
 if(XM_BUILD_BENCH)

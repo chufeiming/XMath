@@ -2,10 +2,26 @@
 #  XMath — 下游 find_package(XMath CONFIG) 的配置包模板
 #  文件:   cmake/XMathConfig.cmake.in
 #  职责:   被 configure_package_config_file 处理，产出 XMathConfig.cmake
-#  说明:   @PACKAGE_INIT@ 由 CMake 展开，负责 find_dependency 与路径前缀；
+#  依赖:   CMake >= 3.20（configure_package_config_file / write_basic_package_version_file）
+#  导出:   XMathConfig.cmake（下游 find_package(XMath CONFIG) 的入口）
+#  不变量: ① 模板占位符**全文件只出现一次**，且在文件末尾（本文件头说明段里的
+#              占位符已被有意改写，理由见下）；② 展开后 PACKAGE_INIT 定义的两个宏
+#              （set_and_check / check_required_components）各恰好出现一次
+#  线程:   无（构建期一次性处理）
+#  说明:   本文件末尾的模板占位符由 CMake 展开，负责 find_dependency 与路径前缀；
 #          本仓**零强制外部依赖**，故无需 find_dependency(任何东西)——
 #          可选后端全部是编译期开关，不是运行期依赖。
+#          ⚠ **占位符在本文件里只能出现一次，且必须在文件末尾**：
+#            configure_package_config_file 会把模板里**每一处**该占位符都展开成
+#            整块宏定义（而不是只替换第一次）⇒ 若在注释里也原样写上占位符，
+#            装出来的 XMathConfig.cmake 里宏会被定义**两次**、且文件头注释会被
+#            整块宏定义撑破（注释中途被真实代码打开）。
+#            2026-10-23 实测：tools/gates/installcheck.py 首次运行即报出该缺陷
+#            （展开标记出现 2 次 / 两个宏各定义 2 次）——**有实现 ≠ 有证据**，
+#            安装/导出规则从 2026-10-20 起就存在，却从未被真正安装验证过。
 #  变更:   2026-10-20  rev1  初版（可安装化：下游可 find_package 消费）
+#          2026-10-23  rev2  修占位符写法：原注释里写了原样占位符 ⇒ 装出来的包
+#                        配置里 PACKAGE_INIT 宏被重复定义（installcheck 抓出）
 #===============================================================================
 @PACKAGE_INIT@
 

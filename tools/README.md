@@ -29,6 +29,7 @@ tools/
     ├── deadopts.py    G9 死选项
     ├── buildgraph.py  G4 构建图（CMake 层图 + 源文件逐个登记）
     ├── benchgate.py   G6 性能回归
+    ├── installcheck.py G10 安装导出与下游可消费性（find_package CONFIG）
     └── __init__.py    包标记
 ```
 
@@ -50,11 +51,11 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 本批次四件门禁按交付清单留在 `tools/` 根：当前 `tools/` 根只有 6 个 `.py`
 （4 件门禁 + 1 个编排器 + 1 个跨门禁共享基元 `xmfs.py`），扣除编排器豁免后计 4 件，
-**远未触及软阈 8**；批次 2 的 8 件门禁进入 `tools/gates/`（连同包标记共 9 件，仍在软阈内）。
+**远未触及软阈 8**；批次 2 的 8 件门禁 + 后续落地的 `installcheck` 进入 `tools/gates/`（连同包标记共 10 件，仍在软阈内）。
 
 ---
 
-## 2. 退出码语义（统一，全部 12 件门禁 + 编排器一律照此）
+## 2. 退出码语义（统一，全部 13 件门禁 + 编排器一律照此）
 
 | 码 | 含义 | 说明 |
 |---|---|---|
@@ -70,7 +71,7 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 ---
 
-## 3. 门禁清单（当前已落地 12 件；**唯一真值源 = `verify.py --list`**）
+## 3. 门禁清单（当前已落地 13 件；**唯一真值源 = `verify.py --list`**）
 
 ### 3.1 `verify.py` —— 门禁编排器
 
@@ -287,7 +288,7 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 已落地的门禁（`--list` 自动包含，`verify.py` 的 GATES 表是唯一真值源）：
 `plancheck` · `depscan` · `lint` · `gbkscan` · `abi` · `headercheck` ·
-`numcheck` · `bitwise` · `ghostapi` · `deadopts` · `buildgraph` · `bench`。
+`numcheck` · `bitwise` · `ghostapi` · `deadopts` · `buildgraph` · `bench` · `installcheck`（G10：安装导出与 `find_package(XMath CONFIG)` 下游可消费性；**required=true** —— M4-④ 的唯一机器判据）。
 其中 `numcheck` / `bitwise` / `bench` 标 `required=false`
 ——不是"不重要"，而是**当前跑不出结论或红条待清偿**（空洞期，报出、不阻断、
 **绝不被当作通过**；清偿条件写在各自 note 与 26 篇台账）。
@@ -307,8 +308,8 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 - 各门禁的 `--selftest` 只覆盖**判据**的正反例，不覆盖"整仓真实树"——
   后者由编排器每次真跑给出。
 - **§3 只详述了五件门禁的判据口径**（`verify.py` / `lint.py` / `depscan.py` /
-  `plancheck.py` / `gbkscan.py`）；其余**八件**（`abi` / `headercheck` / `numcheck` /
-  `bitwise` / `ghostapi` / `deadopts` / `buildgraph` / `benchgate`）**只有清单条目**，
+  `plancheck.py` / `gbkscan.py`）；其余**九件**（`abi` / `headercheck` / `numcheck` /
+  `bitwise` / `ghostapi` / `deadopts` / `buildgraph` / `benchgate` / `installcheck`）**只有清单条目**，
   其判据口径**尚未在本文件展开** ⇒ 判据口径的正本在各脚本的**盒式文件头**与
   21 篇测试规范里。**本文件刻意不扩写**：扩写等于制造**第二份真值源**，违反本文件
   开头「任何门禁清单都不许写在第二个地方」的自陈纪律。
