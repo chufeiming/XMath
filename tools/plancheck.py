@@ -725,6 +725,86 @@ def check_doc_tables(root: str, cache: Optional[xmfs.XmSourceCache] = None
     return errors, warns, notes
 
 
+# ── ⑤ 设计稿「悬挂续行」（条目被截断后半句错插到别处） ─────────────────────
+#
+# ★ 这条判据的由来（2026-10-23 负责人实测）：`ddf953f`（L9 自动微分批次）入库后，
+# 28 篇的 **D-51 条目**的「来源」行被**截断**在「（2026-10-23；含一次」处，而它的**后半句**
+# （「**量具口径订正**：组员自报「5 个 TU」⇒ 实测直接 **3** / 传递 **7**）。」）
+# 被**错插到文末**、成了**孤立的续行残片** ⇒ 读者看到的是一个**半句**。
+#   - **为什么它特别毒**：① 文件**行数不变、内容不少** ⇒ 任何「文件有内容」的检查都看不见；
+#     ② **不报错、不崩** ⇒ 没有红信号；③ 它是**一次性补丁脚本**按计算锚点插入造成的
+#     ⇒ **同一类操作会复发** ⇒ 必须有机器判据。
+#   - ⇒ **推广**：凡用脚本改设计稿，插入点必须**机器校验**，不能只看脚本退出码。
+#
+# 口径：
+#   ① **悬挂续行** = 一行以「≥2 个空白 + `**`」开头（**没有列表标记** `-` / `*` / `1.`），
+#      且它**前面一行是空行**；
+#   ② 再看**上一非空行**：若它是一个**已完结的条目**（以句号/右括号/右引号等**终止符**收尾）
+#      ⇒ 「完整条目 + 空行 + 无列表标记的加粗行」⇒ 判 **ERROR**（条目被截断后半句错插的形态）；
+#   ③ 若上一非空行是**仍在等待内容**的条目（以 `：` / `——` 等**引导符**收尾）
+#      ⇒ 那可能是**合法的分隔续行** ⇒ 只记 **WARN**（提示可能误读为独立段），**不判红**；
+#   ④ 本仓当前实测：**ERROR 0 条、WARN 0 条** ⇒ 判据零假红。
+
+RE_DANGLING_BOLD = re.compile(r"^[ \t]{2,}\*\*")
+# 条目**已完结**的终止符（行尾最后一个非空白字符）
+RE_TERMINATOR = re.compile(r"[。．.！!？?）)」』】]$")
+# 条目**仍在等待内容**的引导符
+RE_LEADIN = re.compile(r"[：:，,、；;—－\-~～]$")
+
+
+def check_doc_dangling(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                       ) -> Tuple[List[Issue], List[Issue], List[str]]:
+    """设计稿**悬挂续行**：被截断的条目后半句被错插到别处 ⇒ 半句悬空。
+
+    判据与口径见本函数上方的注释块。**只判「缺列表标记」的行** ⇒
+    正常的有序/无序列表项（`- ` / `1. `）**不受影响**。
+    """
+    if cache is None:
+        cache = new_cache()
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    notes: List[str] = []
+    doc_dir = os.path.join(root, "txt", "XMath")
+    if not os.path.isdir(doc_dir):
+        return errors, warns, notes
+
+    listed = [("txt/XMath/%s" % name, os.path.join(doc_dir, name))
+              for name in sorted(os.listdir(doc_dir)) if name.endswith(".md")]
+    n_cand = 0
+    for rel_doc, full in cache.existing_set(listed):
+        raw = cache.get(rel_doc, full)
+        if raw is None:
+            continue
+        lines = raw.split("\n")
+        for i, ln in enumerate(lines):
+            if not RE_DANGLING_BOLD.match(ln):
+                continue
+            if i == 0 or lines[i - 1].strip() != "":
+                continue
+            n_cand += 1
+            k = i - 1
+            while k >= 0 and lines[k].strip() == "":
+                k -= 1
+            prev_nb = lines[k].strip() if k >= 0 else ""
+            where = "上一非空行 = %s" % (prev_nb[:60] if prev_nb else "（无）")
+            if prev_nb and RE_TERMINATOR.search(prev_nb):
+                errors.append(Issue(
+                    rel_doc, i + 1, "DANGL", "ERROR",
+                    "悬挂续行：上一非空行是**已完结**的条目（%s），而本行是"
+                    "「≥2 空白 + `**`」开头、**无列表标记**、且与上一非空行之间隔了空行"
+                    " ⇒ 形似某条目被**截断**后其后半句被错插到此处 ⇒ 读者看到的是半句"
+                    % where))
+            else:
+                warns.append(Issue(
+                    rel_doc, i + 1, "DANGL", "WARN",
+                    "悬挂续行（可能合法）：本行是「≥2 空白 + `**`」开头、**无列表标记**，"
+                    "且与上一非空行之间隔了空行（%s）⇒ 若是分隔续行请去掉中间空行，"
+                    "否则易被误读为独立段" % where))
+    notes.append("设计稿悬挂续行：扫描 %d 篇、%d 个候选（%d 条 ERROR / %d 条 WARN）"
+                 % (len(listed), n_cand, len(errors), len(warns)))
+    return errors, warns, notes
+
+
 # ── ⑤ 公共头 ↔ 实现镜像（函数级，XMath 专属） ─────────────────────────────
 
 RE_DEF = r"\b%s\s*\([^;{]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{"
@@ -1287,6 +1367,39 @@ def selftest() -> int:
         expect(not any(e.rule == "DOCTBL" for e in errors),
                "DOCTBL-N2：两张被空行隔开的表不应被并成一张")
 
+    # ── 设计稿悬挂续行（条目被截断后半句错插到别处） ─────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_dang_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n- **来源**：某组员交付报告（2026-10-23）。\n\n\n"
+               "  **量具口径订正**：组员自报「5 个 TU」⇒ 实测直接 **3**）。\n")
+        errors, warns, _n = check_doc_dangling(tmp)
+        expect(any(e.rule == "DANGL" and e.level == "ERROR" for e in errors),
+               "DANGL-P1：完结条目之后的孤立加粗续行应判红（半句被错插的形态）")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_dang2_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n- **裁定**：\n\n  **采纳**某方案。\n")
+        errors, warns, _n = check_doc_dangling(tmp)
+        expect(not any(e.rule == "DANGL" and e.level == "ERROR" for e in errors),
+               "DANGL-N1：仍在等待内容的条目（以 `：` 收尾）后的分隔续行不应判红")
+        expect(any(e.rule == "DANGL" and e.level == "WARN" for e in warns),
+               "DANGL-N2：上述形态应记 WARN（易被误读为独立段）")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_dang3_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n- **来源**：某组员交付报告。\n"
+               "  **量具口径订正**：实测直接 **3**。\n"
+               "- 下一条目：正文。\n")
+        errors, _w, _n = check_doc_dangling(tmp)
+        expect(not any(e.rule == "DANGL" for e in errors),
+               "DANGL-N3：紧跟父行的正常续行不应判红")
+
     # ── 公共头 ↔ 实现镜像（函数级） ───────────────────────────────────────
     with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror_") as tmp:
         inc = os.path.join(tmp, "include", "XMath", "Core")
@@ -1595,6 +1708,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     errors += tbl_err
     warns += tbl_warn
     notes += tbl_notes
+    dang_err, dang_warn, dang_notes = check_doc_dangling(root, cache)
+    errors += dang_err
+    warns += dang_warn
+    notes += dang_notes
     mir_err, mir_warn, mir_notes = check_mirror(root, cache)
     errors += mir_err
     warns += mir_warn

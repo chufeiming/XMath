@@ -68,6 +68,7 @@ add_executable(xmath_tests
     Unit/Optim/TestOptimContract.cpp
     Unit/Optim/TestOptimLineSearch.cpp
     Unit/Optim/TestOptimSolver.cpp
+    Unit/Optim/TestOptimAllocFailure.cpp
     Unit/Autodiff/TestAutodiffForward.cpp
     Unit/Autodiff/TestAutodiffReverse.cpp
     Unit/Autodiff/TestAutodiffOperator.cpp

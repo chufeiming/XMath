@@ -91,12 +91,13 @@ extern "C" int XmTest_StatsContract_Run(void);
 extern "C" int XmTest_StatsPrng_Run(void);
 extern "C" int XmTest_StatsStream_Run(void);
 extern "C" int XmTest_StatsDistribution_Run(void);
-/* M4 波次（L5 优化 / L9 自动微分 / L11 平台）的九个套件入口。
+/* M4 波次（L5 优化 / L9 自动微分 / L11 平台）的十个套件入口。
    ⚠ **由层负责人预先冻结并登记**（接口先行）：组员只交付套件文件本体，
    不碰本登记表——否则并行写冲突，且漏登记表现为「覆盖悄悄消失」。 */
 extern "C" int XmTest_OptimContract_Run(void);
 extern "C" int XmTest_OptimLineSearch_Run(void);
 extern "C" int XmTest_OptimSolver_Run(void);
+extern "C" int XmTest_OptimAllocFailure_Run(void);
 extern "C" int XmTest_AutodiffForward_Run(void);
 extern "C" int XmTest_AutodiffReverse_Run(void);
 extern "C" int XmTest_AutodiffOperator_Run(void);
@@ -170,6 +171,7 @@ int main(int argc, char** argv)
         {"OptimContract", XmTest_OptimContract_Run},
         {"OptimLineSearch", XmTest_OptimLineSearch_Run},
         {"OptimSolver", XmTest_OptimSolver_Run},
+        {"OptimAllocFailure", XmTest_OptimAllocFailure_Run},
         {"AutodiffForward", XmTest_AutodiffForward_Run},
         {"AutodiffReverse", XmTest_AutodiffReverse_Run},
         {"AutodiffOperator", XmTest_AutodiffOperator_Run},
