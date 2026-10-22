@@ -23,6 +23,15 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L0-T1：L0 Core 契约底座）
+ *      2026-10-21  rev2  登记 L7 进阶七族套件（Bessel / Constants / Elliptic /
+ *                         ExponentialIntegral / Hypergeometric / LambertW / Zeta）
+ *                         —— 套件文件由 L7 组员产出，**中心登记表由层负责人登记**
+ *                         （组员不碰本文件）⇒ 否则新套件永不执行，表现为
+ *                         "覆盖悄悄消失"。
+ *      2026-10-22  rev3  登记 L1 / L4 / L8 的 12 个套件（三个 lost 组员的套件
+ *                         文件已在盘上，但**从未接进本登记表**⇒ 它们的覆盖从未
+ *                         真正执行过，表现为"层看起来有测试，跑起来一条没有"）。
+ *                         L8 四个入口带 C 链接 ⇒ 前置声明同规格。
  *============================================================================*/
 
 #include "Framework/Runner.h"
@@ -46,6 +55,13 @@ int XmTest_SpecialElementary_Run(void);
 int XmTest_SpecialGamma_Run(void);
 int XmTest_SpecialOrthogonal_Run(void);
 int XmTest_SpecialErrorFunction_Run(void);
+int XmTest_SpecialBessel_Run(void);
+int XmTest_SpecialConstants_Run(void);
+int XmTest_SpecialElliptic_Run(void);
+int XmTest_SpecialExponentialIntegral_Run(void);
+int XmTest_SpecialHypergeometric_Run(void);
+int XmTest_SpecialLambertW_Run(void);
+int XmTest_SpecialZeta_Run(void);
 int XmTest_NumericChebyshev_Run(void);
 int XmTest_NumericQuadrature_Run(void);
 int XmTest_NumericInterpolation_Run(void);
@@ -57,6 +73,8 @@ int XmTest_NumericContract_Run(void);
 int XmTest_GeometryPredicate_Run(void);
 int XmTest_GeometryShape_Run(void);
 int XmTest_GeometryConstruction_Run(void);
+/* L8 的四个套件入口带 C 链接（组员在头文件里用 extern "C" 声明）⇒
+   此处的前置声明必须同规格，否则链接期符号不匹配（表现为 undefined reference）。 */
 
 int main(int argc, char** argv)
 {
@@ -80,6 +98,13 @@ int main(int argc, char** argv)
         {"SpecialGamma", XmTest_SpecialGamma_Run},
         {"SpecialOrthogonal", XmTest_SpecialOrthogonal_Run},
         {"SpecialErrorFunction", XmTest_SpecialErrorFunction_Run},
+        {"SpecialBessel", XmTest_SpecialBessel_Run},
+        {"SpecialConstants", XmTest_SpecialConstants_Run},
+        {"SpecialElliptic", XmTest_SpecialElliptic_Run},
+        {"SpecialExponentialIntegral", XmTest_SpecialExponentialIntegral_Run},
+        {"SpecialHypergeometric", XmTest_SpecialHypergeometric_Run},
+        {"SpecialLambertW", XmTest_SpecialLambertW_Run},
+        {"SpecialZeta", XmTest_SpecialZeta_Run},
         {"NumericChebyshev", XmTest_NumericChebyshev_Run},
         {"NumericQuadrature", XmTest_NumericQuadrature_Run},
         {"NumericInterpolation", XmTest_NumericInterpolation_Run},

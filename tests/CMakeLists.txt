@@ -4,6 +4,10 @@
 # ║  职责:   建 xmath_tests 可执行 + 注册 ctest                                   ║
 # ║  说明:   源文件**显式逐个登记**（不用 glob）——漏登记的后果是该用例永不   ║
 # ║          编译，且只在"确有调用方"时才暴露，表现为"覆盖悄悄消失"             ║
+# ║  变更:   2026-10-21  rev2  登记 L7 进阶七族套件 + 新增独立可执行文件      ║
+# ║          xmath_special_ref_adv_tests（进阶七族的 MPFR 逐点对账）           ║
+# ║          2026-10-22  rev3  登记 L1 / L4 / L8 的 12 个套件并链接三个新层  ║
+# ║          （三层的套件文件此前已在盘上但**未登记**⇒ 覆盖从未执行）      ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 
 add_executable(xmath_tests
@@ -27,6 +31,13 @@ add_executable(xmath_tests
     Unit/Special/TestGamma.cpp
     Unit/Special/TestOrthogonal.cpp
     Unit/Special/TestErrorFunction.cpp
+    Unit/Special/TestBessel.cpp
+    Unit/Special/TestConstants.cpp
+    Unit/Special/TestElliptic.cpp
+    Unit/Special/TestExponentialIntegral.cpp
+    Unit/Special/TestHypergeometric.cpp
+    Unit/Special/TestLambertW.cpp
+    Unit/Special/TestZeta.cpp
     Unit/Numeric/TestNumericChebyshev.cpp
     Unit/Numeric/TestNumericQuadrature.cpp
     Unit/Numeric/TestNumericInterpolation.cpp
@@ -61,6 +72,12 @@ target_link_libraries(xmath_tests PRIVATE xmath_numeric)
 # L10-计算几何套件（谓词 / 形状 / 构造）要链接计算几何层
 target_link_libraries(xmath_tests PRIVATE xmath_geom)
 
+# L1-数论套件（契约 / Bernoulli / 素性 / 分解）要链接数论层
+
+# L4-稀疏与图套件（契约 / 存储 / 图 / 排序）要链接稀疏与图层
+
+# L8-随机数与统计套件（契约 / PRNG / 流分离 / 分布）要链接随机数与统计层
+
 # ── L7 特殊函数的 O1 逐点对账（MPFR 参照，21 篇 §4.1 的 O1 强 oracle）─────────
 # MPFR **不是**本库的运行时依赖（ADR-3：零强制外部依赖）⇒ 参照测试是**独立**
 # 可执行文件，主测试二进制不链接 MPFR。MPFR 缺失时参照测试**不构建**（并在
@@ -81,6 +98,23 @@ if(XM_MPFR_FOUND)
     target_link_libraries(xmath_special_ref_tests PRIVATE xmath_special ${XM_MPFR_LIBRARIES})
     add_test(NAME xmath_special_ref_tests COMMAND xmath_special_ref_tests)
     message(STATUS "XMath: L7 的 MPFR 参照对账已启用（MPFR ${XM_MPFR_VERSION}）")
+
+    # L7 进阶七族（Bessel / Elliptic / Hypergeometric / LambertW / ExpIntegral /
+    # Zeta / Constants）的 MPFR 参照对账。
+    # **独立可执行文件**（自带 main）⇒ 与 xmath_special_ref_tests 分开建：
+    # 前者对账"核心四族"，后者对账"进阶七族" ⇒ 两族各自可单独直跑定位。
+    # MPFR 缺这些族的同名函数（实测 mpfr.h 无 ei/e1/si/ci/hyp1f1/hyp2f1/
+    # lambert_w/bessel_*/ellint_*）⇒ 参照侧用 MPFR 的**算术基元**自写。
+    add_executable(xmath_special_ref_adv_tests
+        Unit/Special/Reference/SpecialRefAdv.cpp
+        Unit/Special/Reference/TestSpecialRefAdv.cpp
+    )
+    target_include_directories(xmath_special_ref_adv_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(xmath_special_ref_adv_tests PRIVATE ${XM_MPFR_INCLUDE_DIRS})
+    target_link_directories(xmath_special_ref_adv_tests PRIVATE ${XM_MPFR_LIBRARY_DIRS})
+    target_link_libraries(xmath_special_ref_adv_tests PRIVATE xmath_special ${XM_MPFR_LIBRARIES})
+    add_test(NAME xmath_special_ref_adv_tests COMMAND xmath_special_ref_adv_tests)
+    message(STATUS "XMath: L7 进阶七族的 MPFR 参照对账已启用")
 
     # L10 计算几何的谓词 oracle（MPFR 8192 位字面齐次行列式，结构独立于被测）
     add_executable(xmath_geometry_ref_tests

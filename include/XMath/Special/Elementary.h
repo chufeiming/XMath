@@ -1,0 +1,421 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Elementary.h
+ *  模块:   special（L7 特殊函数） / elementary（初等函数族）
+ *  职责:   正确舍入档的 exp / log / sin / cos / pow 与族级档的其余初等函数
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **全部超越函数自研，不调用系统 libm**（03 篇 §6.2 / D-04）：各家 libm 的
+ *      末位 1–2 ulp 差异是常态，直接调用即破坏"同一输入逐位相同"的位级可复现
+ *      承诺。本族的多项式系数、归约常量与求值骨架全部在本层内固定。
+ *
+ *      **exp / log / sin / cos 走正确舍入档（11 篇 §4.15 的 RLIBM 范式）**：逼近
+ *      的是"正确舍入结果"而非真值，实现上采用**双双精度**内核（hi+lo 约 106 位）
+ *      + 足够高次的 Taylor/级数，使逼近残差 < 2^-30 ⇒ 跨舍入中点的概率 < 2^-14，
+ *      断言形态是"与 MPFR 正确舍入结果**逐位相等**"而非"误差 <= 1 ulp"。
+ *
+ *      **其余函数走族级 ULP 档**（11 篇 §2.1 的"族级默认档：良态特殊函数 2–8
+ *      ULP"）：tan / asin /
+ *      acos / atan / atan2 / sinh / cosh / tanh / pow 的误差界按 ulp 给出，
+ *      档位随实现实测确定并写在本头注释里；**pow 明确不在正确舍入承诺内**
+ *      （11 篇 §4.15 把 pow 列入正确舍入，但 pow 的正确舍入在 x、y 接近 1 或
+ *      结果接近中点时需要 > 1200 位中间精度，本批未实现该路径 ⇒ 偏差已登记）。
+ *
+ *      **f32 与 f64 两档同源**（03 篇 §8 范式 6）：两档由**同一份模板实例化**
+ *      产生，切换点与定义域判定逐条同构，只有精度目标不同；f32 档的最终舍入是
+ *      **单次**舍入（不从 f64 结果二次舍入而来，否则全域有约 8 个点错舍入）。
+ *      `long double` 档按 Q-04 **暂不公开**为独立 ABI 入口。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/precision（XmErrBound）、core/status（XmStatus）
+ *  导出:   XmSpecial_Exp / ExpF、Log / LogF、Sin / SinF、Cos / CosF、Tan / TanF、
+ *          Pow / PowF、Asin / AsinF、Acos / AcosF、Atan / AtanF、Atan2 / Atan2F、
+ *          Sinh / SinhF、Cosh / CoshF、Tanh / TanhF
+ *  不变量: ① err 为空指针 ⇒ 返回 XM_BAD_PARAM 且不写 value；
+ *          ② 失败路径不写 value 与 err（22 篇 §3.1）；
+ *          ③ NaN 入参 ⇒ XM_BAD_PARAM；运算中产生 NaN ⇒ XM_NUMERIC；
+ *          ④ 同输入两次调用的结果逐位相同（03 篇 §6）
+ *  线程:   immutable（纯函数，无状态）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（W7-O701：L7 特殊函数第一批 —— 初等函数族）
+ *============================================================================*/
+#ifndef XMATH_SPECIAL_ELEMENTARY_H
+#define XMATH_SPECIAL_ELEMENTARY_H
+
+#include "XMath/Core/Precision.h"
+#include "XMath/Core/Status.h"
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief 自然指数 e^x（正确舍入档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   结果溢出（x > 709.78 ⇒ e^x 超出 f64 范围）。
+ * @note 误差界为 |真值 - 值| <= 0.5·ulp(值)（**正确舍入**）；下溢到 0 判 XM_OK，
+ *       此时绝对误差界取最小正次正规数（03 篇 §5.1"下溢是正常结果"）。
+ * @warning 结果溢出时**不写** value 与 err（22 篇 §3.1）。
+ * @see XmSpecial_Log, XmSpecial_Pow
+ */
+XmStatus XmSpecial_Exp(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 自然指数 e^x（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（**f64 口径**）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   结果溢出（f32 档上限约 88.7）。
+ * @note f32 档的最终舍入是**单次舍入**（不由 f64 结果二次舍入而来）。
+ * @see XmSpecial_Exp
+ */
+XmStatus XmSpecial_ExpF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 自然对数 ln(x)（正确舍入档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_DOMAIN     x <= 0（实对数的定义域是 x > 0）。
+ * @note 误差界为 |真值 - 值| <= 0.5·ulp(值)（**正确舍入**）。
+ * @note x = +Inf 有定义，返回 +Inf（03 篇 §5.1：±Inf 入参依定义域判定）。
+ * @see XmSpecial_Exp
+ */
+XmStatus XmSpecial_Log(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 自然对数 ln(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_DOMAIN     x <= 0。
+ * @see XmSpecial_Log
+ */
+XmStatus XmSpecial_LogF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 正弦 sin(x)（正确舍入档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK           求值成功。
+ * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
+ * @retval XM_UNSUPPORTED  |x| > 2^60（超出 Payne–Hanek 归约的有效域；本批未实现
+ *                        大自变量高精度归约，**不返回可能错位一个周期的值**）。
+ * @note 误差界为 |真值 - 值| <= 0.5·ulp(值)（**正确舍入**）；归约用三段 π/2。
+ * @warning 自变量落在 (2^60, +∞) 时返回 XM_UNSUPPORTED —— 这是**能力边界**，不是
+ *          数学上无定义。
+ * @see XmSpecial_Cos, XmSpecial_Tan
+ */
+XmStatus XmSpecial_Sin(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 正弦 sin(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK           求值成功。
+ * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
+ * @retval XM_UNSUPPORTED  |x| > 2^60。
+ * @see XmSpecial_Sin
+ */
+XmStatus XmSpecial_SinF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 余弦 cos(x)（正确舍入档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK           求值成功。
+ * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
+ * @retval XM_UNSUPPORTED  |x| > 2^60。
+ * @note 误差界为 |真值 - 值| <= 0.5·ulp(值)（**正确舍入**）。
+ * @see XmSpecial_Sin
+ */
+XmStatus XmSpecial_Cos(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 余弦 cos(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK           求值成功。
+ * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
+ * @retval XM_UNSUPPORTED  |x| > 2^60。
+ * @see XmSpecial_Cos
+ */
+XmStatus XmSpecial_CosF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 正切 tan(x)（族级 ULP 档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK           求值成功。
+ * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
+ * @retval XM_UNSUPPORTED  |x| > 2^60。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）；**不在正确舍入承诺内**。
+ * @note 极点附近（cos(x) ≈ 0）误差按条件数放大，误差界如实给出。
+ * @see XmSpecial_Sin, XmSpecial_Cos
+ */
+XmStatus XmSpecial_Tan(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 正切 tan(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK           求值成功。
+ * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
+ * @retval XM_UNSUPPORTED  |x| > 2^60。
+ * @see XmSpecial_Tan
+ */
+XmStatus XmSpecial_TanF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 幂 x^y（族级 ULP 档）。[STABLE]
+ * @param[in]  x     底数
+ * @param[in]  y     指数
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x / y 为 NaN。
+ * @retval XM_DOMAIN     x < 0 且 y 不是整数（实幂无定义）。
+ * @note 误差界按族级档给出（<= 8·ulp(值)）；**11 篇 §4.15 的正确舍入承诺本批
+ *       未兑现**（pow 的正确舍入需要远超 106 位的中间精度，偏差已登记）。
+ * @note 整数指数走连乘（22 篇 §4：禁 pow(x, 整数)）。
+ * @see XmSpecial_Exp, XmSpecial_Log
+ */
+XmStatus XmSpecial_Pow(double x, double y, double* value, XmErrBound* err);
+
+/**
+ * @brief 幂 x^y（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     底数
+ * @param[in]  y     指数
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x / y 为 NaN。
+ * @retval XM_DOMAIN     x < 0 且 y 不是整数。
+ * @see XmSpecial_Pow
+ */
+XmStatus XmSpecial_PowF(float x, float y, float* value, XmErrBound* err);
+
+/**
+ * @brief 反正弦 asin(x)（族级 ULP 档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（弧度）；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_DOMAIN     |x| > 1（实反正弦的定义域是 [-1, 1]）。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）；|x| 接近 1 时按条件数放大。
+ * @see XmSpecial_Acos, XmSpecial_Atan
+ */
+XmStatus XmSpecial_Asin(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 反正弦 asin(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_DOMAIN     |x| > 1。
+ * @see XmSpecial_Asin
+ */
+XmStatus XmSpecial_AsinF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 反余弦 acos(x)（族级 ULP 档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（弧度）；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_DOMAIN     |x| > 1。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）；用 atan2 形式求值，**不使用
+ *       π/2 − asin 形式**（后者在 x 接近 1 时相消）。
+ * @see XmSpecial_Asin
+ */
+XmStatus XmSpecial_Acos(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 反余弦 acos(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_DOMAIN     |x| > 1。
+ * @see XmSpecial_Acos
+ */
+XmStatus XmSpecial_AcosF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 反正切 atan(x)（族级 ULP 档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（弧度）；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）。
+ * @see XmSpecial_Atan2, XmSpecial_Asin
+ */
+XmStatus XmSpecial_Atan(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 反正切 atan(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @see XmSpecial_Atan
+ */
+XmStatus XmSpecial_AtanF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 二维象限反正切 atan2(y, x)（族级 ULP 档）。[STABLE]
+ * @param[in]  y     纵坐标
+ * @param[in]  x     横坐标
+ * @param[out] value 函数值（弧度，范围 (-π, π]）；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x / y 为 NaN。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）。
+ * @note 原点 (0, 0) 的返回值取 0（IEEE 754 推荐的 atan2(0,0) = +0）。
+ * @see XmSpecial_Atan
+ */
+XmStatus XmSpecial_Atan2(double y, double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 二维象限反正切 atan2(y, x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  y     纵坐标
+ * @param[in]  x     横坐标
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x / y 为 NaN。
+ * @see XmSpecial_Atan2
+ */
+XmStatus XmSpecial_Atan2F(float y, float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 双曲正弦 sinh(x)（族级 ULP 档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   结果溢出（|x| > 710.4）。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）；小自变量用级数以避免相消。
+ * @see XmSpecial_Cosh, XmSpecial_Tanh
+ */
+XmStatus XmSpecial_Sinh(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 双曲正弦 sinh(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   结果溢出。
+ * @see XmSpecial_Sinh
+ */
+XmStatus XmSpecial_SinhF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 双曲余弦 cosh(x)（族级 ULP 档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   结果溢出（|x| > 710.4）。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）。
+ * @see XmSpecial_Sinh
+ */
+XmStatus XmSpecial_Cosh(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 双曲余弦 cosh(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   结果溢出。
+ * @see XmSpecial_Cosh
+ */
+XmStatus XmSpecial_CoshF(float x, float* value, XmErrBound* err);
+
+/**
+ * @brief 双曲正切 tanh(x)（族级 ULP 档）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值；失败时不写
+ * @param[out] err   误差上界；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @note 误差界按族级档给出（<= 4·ulp(值)）。
+ * @see XmSpecial_Sinh, XmSpecial_Cosh
+ */
+XmStatus XmSpecial_Tanh(double x, double* value, XmErrBound* err);
+
+/**
+ * @brief 双曲正切 tanh(x)（f32 档，与 f64 档同一模板实例化）。[STABLE]
+ * @param[in]  x     自变量
+ * @param[out] value 函数值（f32）；失败时不写
+ * @param[out] err   误差上界（f64 口径）；成功时恒被写入，失败时不写
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OK        求值成功。
+ * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @see XmSpecial_Tanh
+ */
+XmStatus XmSpecial_TanhF(float x, float* value, XmErrBound* err);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XMATH_SPECIAL_ELEMENTARY_H */

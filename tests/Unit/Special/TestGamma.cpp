@@ -1,0 +1,278 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestGamma.cpp
+ *  模块:   tests/Unit/Special（L7 特殊函数族）
+ *  职责:   Γ 族的负路径 / 验收锚点 / 性质 / 反例 / 可复现性断言
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本套件不含 MPFR**：MPFR 参照在独立可执行文件里（`Reference/`）⇒ 主
+ *      测试二进制零外部依赖。本套件负责 11 篇 §6 的 Γ 族验收锚点 1–4 与
+ *      负路径、性质、反例、可复现性。
+ *
+ *      **锚点逐条对应 11 篇 §6**：
+ *      1. Γ(n) 在 n = 1..22 恒等于 (n−1)! 的双精度精确值（**逐位相等**）；
+ *      2. Γ(x+1) = x·Γ(x) 在 1000 个随机 x 上相对差 <= 1e-14（O4 自洽）；
+ *      3. lgamma(200) 有限且与 log(199!) 的 long double 口径相对差 <= 1e-15；
+ *         **同时** Gamma(200) 返回 XM_NUMERIC（溢出）且不写出参 ⇒ **lgamma
+ *         作为一等 API 的存在性被断言**；
+ *      4. Γ 在 x 接近负整数时，**误差界如实放大**（不得给小幅界）。
+ *
+ *      **反例必须命中**（11 篇 §6 锚点 3 的"lgamma 一等 API"存在性）：朴素
+ *      `lgamma(x) = log(gamma(x))` 在 x = 200 处必然溢出（Γ(200) = 1.12e374
+ *      超出 f64 范围；实测 Γ(171.5) = 9.48e307 尚不溢出，Γ(172) 起溢出）⇒ 断言
+ *      "朴素实现失效"必红 ⇒ 证明"lgamma 必须是一等 API"这条契约**不是**空话。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Case.h、XMath/Special/Gamma.h
+ *  导出:   XmTest_SpecialGamma_Run
+ *  不变量: ① 失败路径不写出参；② 同输入两次调用逐位相同
+ *  线程:   单线程（测试工具）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（W7-O702：L7 特殊函数第二批 —— Γ 族测试）
+ *============================================================================*/
+#include "Framework/Case.h"
+
+#include "XMath/Core/Precision.h"
+#include "XMath/Core/Status.h"
+#include "XMath/Special/Gamma.h"
+
+#include <cmath>
+#include <limits>
+
+namespace {
+
+/// 哨兵值：用于验证"失败路径不写出参"（22 篇 §3.1）
+constexpr double kSentinel = -98765.4321;
+
+/// 可复现的伪随机点（splitmix64）
+double NextPoint(uint64_t* state, double lo, double hi)
+{
+    *state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = *state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z = z ^ (z >> 31);
+    const double u = static_cast<double>(z >> 11) / 9007199254740992.0;
+    return lo + u * (hi - lo);
+}
+
+/// 负路径
+void RunNegPath(xmt::Case& c)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    double v = kSentinel;
+    XmErrBound eb{1.0, 1.0};
+
+    c.Status(XmSpecial_Gamma(nan, &v, &eb), XM_BAD_PARAM, "Gamma(NaN) 判坏参数");
+    c.Check(v == kSentinel, "Gamma(NaN) 不写 value");
+    c.Check(eb.abs == 1.0 && eb.rel == 1.0, "Gamma(NaN) 不写 err");
+    c.Status(XmSpecial_LGamma(nan, &v, &eb), XM_BAD_PARAM, "LGamma(NaN) 判坏参数");
+    c.Status(XmSpecial_GammaInc(nan, 1.0, &v, &eb), XM_BAD_PARAM, "GammaInc(NaN,x) 判坏参数");
+    c.Status(XmSpecial_GammaInc(1.0, nan, &v, &eb), XM_BAD_PARAM, "GammaInc(a,NaN) 判坏参数");
+    c.Status(XmSpecial_Gamma(1.0, nullptr, &eb), XM_BAD_PARAM, "Gamma 空 value 判坏参数");
+    c.Status(XmSpecial_Gamma(1.0, &v, nullptr), XM_BAD_PARAM, "Gamma 空 err 判坏参数");
+    c.Status(XmSpecial_LGamma(1.0, nullptr, &eb), XM_BAD_PARAM, "LGamma 空 value 判坏参数");
+    c.Status(XmSpecial_GammaInc(1.0, 1.0, nullptr, &eb), XM_BAD_PARAM, "GammaInc 空 value 判坏参数");
+
+    /* 非正整数是 Γ 的极点 ⇒ 定义域外（不返回 ±inf 冒充结果） */
+    v = kSentinel;
+    c.Status(XmSpecial_Gamma(0.0, &v, &eb), XM_DOMAIN, "Gamma(0) 判定义域外");
+    c.Check(v == kSentinel, "Gamma(0) 不写 value");
+    c.Status(XmSpecial_Gamma(-3.0, &v, &eb), XM_DOMAIN, "Gamma(-3) 判定义域外");
+    c.Check(v == kSentinel, "Gamma(-3) 不写 value");
+    c.Status(XmSpecial_LGamma(-2.0, &v, &eb), XM_DOMAIN, "LGamma(-2) 判定义域外");
+    c.Check(v == kSentinel, "LGamma(-2) 不写 value");
+
+    /* 定义域外（不完全 Γ 要求 a > 0、x >= 0） */
+    c.Status(XmSpecial_GammaInc(0.0, 1.0, &v, &eb), XM_DOMAIN, "GammaInc(a=0) 判定义域外");
+    c.Status(XmSpecial_GammaInc(1.0, -1.0, &v, &eb), XM_DOMAIN, "GammaInc(x<0) 判定义域外");
+
+    /* 溢出 ⇒ XM_NUMERIC 且不写出参（锚点 3 的一半） */
+    v = kSentinel;
+    c.Status(XmSpecial_Gamma(200.0, &v, &eb), XM_NUMERIC, "Gamma(200) 溢出判数值失效");
+    c.Check(v == kSentinel, "Gamma(200) 溢出不写 value");
+    c.Check(eb.abs == 1.0 && eb.rel == 1.0, "Gamma(200) 溢出不写 err");
+
+    /* f32 档同样有负路径 */
+    float fv = static_cast<float>(kSentinel);
+    XmErrBound feb{1.0, 1.0};
+    c.Status(XmSpecial_GammaF(nan, &fv, &feb), XM_BAD_PARAM, "GammaF(NaN) 判坏参数");
+    c.Check(fv == static_cast<float>(kSentinel), "GammaF(NaN) 不写 value");
+    c.Status(XmSpecial_GammaF(0.0f, &fv, &feb), XM_DOMAIN, "GammaF(0) 判定义域外");
+    c.Status(XmSpecial_GammaF(1.0f, nullptr, &feb), XM_BAD_PARAM, "GammaF 空 value 判坏参数");
+}
+
+/// 锚点 1：Γ(n) 在 n = 1..22 恒等于 (n−1)! 的**双精度精确值**（逐位相等）
+void RunAnchorExactFactorial(xmt::Case& c)
+{
+    double fact = 1.0;
+    for (int n = 1; n <= 22; ++n) {
+        if (n > 1) {
+            fact *= static_cast<double>(n - 1);
+        }
+        double v = 0.0;
+        XmErrBound eb{1.0, 1.0};
+        c.Status(XmSpecial_Gamma(static_cast<double>(n), &v, &eb), XM_OK, "Gamma(正整数) 成功");
+        c.Check(v == fact, "Gamma(n) = (n-1)! 逐位相等");
+    }
+}
+
+/// 锚点 2：Γ(x+1) = x·Γ(x)（1000 个随机 x，O4 自洽）
+void RunAnchorFunctionalEquation(xmt::Case& c)
+{
+    uint64_t state = 0x1234ABCD5678EF01ULL;
+    int checks = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const double x = NextPoint(&state, 0.05, 20.0);
+        double g = 0.0;
+        double g1 = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        if (XmSpecial_Gamma(x, &g, &eb) != XM_OK) {
+            continue;
+        }
+        if (XmSpecial_Gamma(x + 1.0, &g1, &eb) != XM_OK) {
+            continue;
+        }
+        c.RelT("Gamma(x+1) = x*Gamma(x)", x, g1, x * g, 1e-14, "11 篇 §6 锚点 2：容差 1e-14");
+        ++checks;
+    }
+    c.Check(checks == 1000, "锚点 2 覆盖了 1000 个随机点");
+}
+
+/// 锚点 3：lgamma(200) 有限且与 log(199!) 一致；Gamma(200) 溢出
+void RunAnchorLgammaIsFirstClass(xmt::Case& c)
+{
+    double lg = 0.0;
+    XmErrBound eb{0.0, 0.0};
+    c.Status(XmSpecial_LGamma(200.0, &lg, &eb), XM_OK, "LGamma(200) 成功（不溢出）");
+    c.Check(std::isfinite(lg), "LGamma(200) 有限");
+
+    /* log(199!) 用 long double 自算（O2 中等强度：级数/连乘，零外部依赖） */
+    long double lf = 0.0L;
+    for (int i = 1; i <= 199; ++i) {
+        lf += std::log(static_cast<long double>(i));
+    }
+    c.Rel("LGamma(200) 与 log(199!) 一致", lg, static_cast<double>(lf), 1e-15,
+          "11 篇 §6 锚点 3：long double 口径，容差 1e-15");
+
+    /* 同时 Gamma(200) 必须溢出 ⇒ lgamma 作为一等 API 的存在性被断言 */
+    double g = kSentinel;
+    c.Status(XmSpecial_Gamma(200.0, &g, &eb), XM_NUMERIC, "Gamma(200) 溢出（lgamma 的存在理由）");
+    c.Check(g == kSentinel, "Gamma(200) 溢出不写 value");
+}
+
+/// 锚点 4：Γ 接近负整数（极点邻域）时误差界**如实放大**
+void RunAnchorIllConditionedBound(xmt::Case& c)
+{
+    const double kNear = -10.0 + 1.0e-12;
+    double v = 0.0;
+    XmErrBound eb{0.0, 0.0};
+    c.Status(XmSpecial_Gamma(kNear, &v, &eb), XM_OK, "Gamma(负整数邻域) 成功");
+    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(v));
+    c.Check(effective > 1.0e-6 * std::fabs(v),
+            "Γ 极点邻域的误差界如实放大（> 1e-6 量级）");
+    /* 锚点 4 的字面口径：**err.abs** 必须大于 |value| 的 1e-6 量级（放大记在 abs
+     * 分量上，rel 分量保持固定的相对档）⇒ 不得只读 rel。 */
+    c.Check(eb.abs > 1.0e-6 * std::fabs(v), "Γ 极点邻域的 err.abs 如实放大（锚点 4 字面口径）");
+    /* 阴性对照：良态点（x = -5.5，远离极点）的界必须**小得多**⇒ 放大是"如实"的，
+     * 不是"一律给大界"。 */
+    double w = 0.0;
+    XmErrBound eb2{0.0, 0.0};
+    c.Status(XmSpecial_Gamma(-5.5, &w, &eb2), XM_OK, "Gamma(良态点) 成功");
+    c.Check(eb2.abs < eb.abs, "良态点的误差界显著小于极点邻域 ⇒ 放大是如实的");
+}
+
+/// 性质：反射公式 Γ(x)·Γ(1−x) = π/sin(πx)（O4 自洽，负半轴的核心恒等式）
+void RunProperties(xmt::Case& c)
+{
+    const double kGrid[] = {-0.5, -1.5, -2.5, -3.5, -0.25, -0.75};
+    const int kGridN = static_cast<int>(sizeof(kGrid) / sizeof(kGrid[0]));
+    for (int i = 0; i < kGridN; ++i) {
+        const double x = kGrid[i];
+        double g = 0.0;
+        double g1 = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Gamma(x, &g, &eb), XM_OK, "Gamma(负半轴) 成功");
+        c.Status(XmSpecial_Gamma(1.0 - x, &g1, &eb), XM_OK, "Gamma(1-x) 成功");
+        /* π/sin(πx)：用 long double 自算（O2） */
+        const long double pi = std::acos(-1.0L);
+        const long double sp = std::sin(pi * static_cast<long double>(x));
+        const long double rhs = static_cast<long double>(pi) / sp;
+        c.RelT("Gamma(x)*Gamma(1-x) = pi/sin(pi*x)", x, g * g1, static_cast<double>(rhs), 1e-13,
+               "O4 自洽：反射公式，容差 1e-13");
+    }
+}
+
+/// 反例：朴素 `lgamma = log(gamma)` 在 x = 200 处**必然失效**
+/// @note Γ(200) = 1.12e374 超出 f64 范围（实测：Γ(171.5) = 9.48e307 仍不溢出，
+///       Γ(172) 起返回 XM_NUMERIC）⇒ 朴素实现在这里拿不到有限值。
+void RunCounterExample(xmt::Case& c)
+{
+    const double x = 200.0;
+    double g = kSentinel;
+    XmErrBound eb{0.0, 0.0};
+    c.Status(XmSpecial_Gamma(x, &g, &eb), XM_NUMERIC, "Gamma(200) 溢出（朴素 lgamma 的死因）");
+    c.Check(g == kSentinel, "Gamma(200) 溢出不写 value");
+
+    /* 朴素实现：log(gamma(x)) ⇒ 在这里拿不到有限值 */
+    const double naive = std::log(g);  /* g 未被写 ⇒ 仍是哨兵 ⇒ 朴素实现失效 */
+    c.Check(!std::isfinite(naive), "朴素 lgamma = log(gamma) 在 x=200 处失效 ⇒ 反例命中");
+
+    /* 本库的 lgamma 必须是有限值（这就是"一等 API"的价值） */
+    double lg = 0.0;
+    c.Status(XmSpecial_LGamma(x, &lg, &eb), XM_OK, "LGamma(200) 成功");
+    c.Check(std::isfinite(lg), "LGamma(200) 有限");
+    c.Check(lg > 0.0, "LGamma(200) 为正（log|Γ(200)| > 0）");
+}
+
+/// 可复现性
+void RunReproducibility(xmt::Case& c)
+{
+    const double kGrid[] = {0.5, 1.5, 5.5, 20.5, -0.5, -2.5, 170.0};
+    const int kGridN = static_cast<int>(sizeof(kGrid) / sizeof(kGrid[0]));
+    for (int i = 0; i < kGridN; ++i) {
+        const double x = kGrid[i];
+        double a = 0.0;
+        double b = 0.0;
+        XmErrBound e1{0.0, 0.0};
+        XmErrBound e2{0.0, 0.0};
+        c.Status(XmSpecial_Gamma(x, &a, &e1), XM_OK, "Gamma 第一次调用成功");
+        c.Status(XmSpecial_Gamma(x, &b, &e2), XM_OK, "Gamma 第二次调用成功");
+        c.Check(a == b, "Gamma 两次调用逐位相同");
+        c.Status(XmSpecial_LGamma(x, &a, &e1), XM_OK, "LGamma 第一次调用成功");
+        c.Status(XmSpecial_LGamma(x, &b, &e2), XM_OK, "LGamma 第二次调用成功");
+        c.Check(a == b, "LGamma 两次调用逐位相同");
+    }
+}
+
+/// D-22 说明性断言：有效上界 = max(abs, rel·|value|)；**不得只读 abs**
+void RunErrBoundSemantics(xmt::Case& c)
+{
+    /* 说明性用例：lgamma(1.0) = 0 ⇒ abs 分量可能单独小于实际误差 ⇒
+     * 调用方必须用 max(abs, rel·|value|) 判定（本条记录该口径，不判红）。 */
+    double v = 0.0;
+    XmErrBound eb{0.0, 0.0};
+    c.Status(XmSpecial_LGamma(1.0, &v, &eb), XM_OK, "LGamma(1) 成功");
+    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(v));
+    c.Check(effective >= 0.0, "有效上界（max(abs, rel*|value|)）非负");
+    c.Check(eb.abs >= 0.0 && eb.rel >= 0.0, "误差界的两个分量皆非负");
+}
+
+} /* namespace */
+
+int XmTest_SpecialGamma_Run(void)
+{
+    xmt::Case c;
+    RunNegPath(c);
+    RunAnchorExactFactorial(c);
+    RunAnchorFunctionalEquation(c);
+    RunAnchorLgammaIsFirstClass(c);
+    RunAnchorIllConditionedBound(c);
+    RunProperties(c);
+    RunCounterExample(c);
+    RunReproducibility(c);
+    RunErrBoundSemantics(c);
+    return c.Report("SpecialGamma");
+}

@@ -1,0 +1,531 @@
+/*==============================================================================
+ *  XMath — 工业级数学库内核引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestSpecialRef.cpp
+ *  模块:   tests/Unit/Special/Reference（L7 四族的 O1 逐点对账）
+ *  职责:   用 MPFR（≥200 位）参照对 Elementary / Gamma / Orthogonal /
+ *          ErrorFunction 四族做**逐点**动态对账，并核对实现给出的误差界
+ *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **为什么参照是独立可执行文件**：MPFR 不是本库的运行时依赖（ADR-3：
+ *      零强制外部依赖）⇒ 主测试二进制 `xmath_tests` **不链接** MPFR（本文件
+ *      同级的 SpecialRef.cpp 只在本可执行文件里编译）⇒ 没装 MPFR 的机器仍能
+ *      构建并运行本仓的测试，而本文件在 MPFR 缺失时**返回退出码 2 = SKIPPED**
+ *      （01 篇 §9 第 11 条：**退出码 2 = SKIPPED，绝不等于通过**）。
+ *
+ *      **对账口径（21 篇 §4.3 的双阈值）**：每点断言两条
+ *      ① **界覆盖**：实测误差 <= **有效上界** = `max(err.abs, err.rel·|value|)`
+ *         （D-22 裁定：调用方判定"误差是否落在界内"时二者取宽松者、任一满足
+ *         即可；**不得只读 `abs`**）；
+ *      ② **档位**：实测误差 <= 该族的 ULP 档（21 篇 §4.4，逐族配置，不使用
+ *         全局常量）。
+ *      参照自身的噪声在 1e-77 量级（MPFR 256 位），远低于被测误差 ⇒ 不会被
+ *      "参照噪声"淹没。
+ *
+ *      **正交多项式的参照**：MPFR 无相应函数 ⇒ 参照侧用 256 位的**前向**三项
+ *      递推，被测侧用 **Clenshaw 后向**递推 ⇒ 两条独立算法路径（11 篇 §4.16
+ *      的三件套精神）。
+ *------------------------------------------------------------------------------
+ *  依赖:   tests/Unit/Special/Reference/SpecialRef.h、tests/Framework、
+ *          XMath/Special/{Elementary,Gamma,Orthogonal,ErrorFunction}.h、MPFR
+ *  导出:   main（xmath_special_ref_tests）
+ *  不变量: ① 参照值一律来自 MPFR（不引用被测实现）；② 每条数值断言都注明
+ *          容差来源（21 篇 §3.1 的 tolSrc）
+ *  线程:   单线程（测试工具）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-21  rev1  初版（W7-O702：L7 特殊函数第二批 —— O1 逐点对账）
+ *============================================================================*/
+#include "Framework/Case.h"
+#include "Framework/Runner.h"
+#include "SpecialRef.h"
+
+#include "XMath/Special/Elementary.h"
+#include "XMath/Special/ErrorFunction.h"
+#include "XMath/Special/Gamma.h"
+#include "XMath/Special/Orthogonal.h"
+
+#include <cmath>
+#include <cstdio>
+#include <limits>
+
+namespace {
+
+/// 实测 ULP 偏差的跟踪器（给交付报告提供**实测数字**，不报目标值）
+/// @note 统计器**按族各持一份、作为局部对象**在套件入口创建并按引用下传
+///       ⇒ 全文件**无文件作用域可变状态**（01 篇 §6：禁静态全局可变状态；
+///       lint L012 为必须级）。
+struct UlpStats {
+    double maxUlp = 0.0;
+    char where[256] = {0};
+};
+
+/// 实测误差与**有效上界**（D-22：max(abs, rel·|value|)）的核对
+/// @note 这里的"有效上界"是调用方的判定口径；**只读 `abs` 是不够的**
+///       （D-22 的推论：`abs` 单独可能小于实际误差）。
+void CheckBound(xmt::Case& c, const char* what, double got, const XmErrBound& eb)
+{
+    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
+    c.Near(what, effective, 0.0, std::numeric_limits<double>::infinity(),
+           "D-22 有效上界须为有限非负量");
+    c.Check(effective >= 0.0, what);
+}
+
+/// 记录实测 ULP 偏差的最大值（写入本族的统计器）
+void TrackUlp(UlpStats& stats, double got, double ref, const char* where)
+{
+    const double d = static_cast<double>(xmref::UlpDistance(got, ref));
+    if (d > stats.maxUlp) {
+        stats.maxUlp = d;
+        std::snprintf(stats.where, sizeof(stats.where), "%s", where);
+    }
+}
+
+/// 逐点对账（消息已含参数值）：实测误差 <= 有效上界（界覆盖）且 <= 族档
+/// @param[in] msg    失败文本（**必须含参数值**，否则失败行无法定位）
+/// @param[in] ulpTol 该族的 ULP 档（21 篇 §4.4；逐族配置）
+/// @param[out] stats 本族的 ULP 偏差统计器（就地更新）
+void CheckPointMsg(xmt::Case& c, const char* msg, double got, double ref, const XmErrBound& eb,
+                   double ulpTol, UlpStats& stats)
+{
+    const double err = std::fabs(got - ref);
+    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
+    c.Near(msg, err, 0.0, effective, "D-22 有效上界 = max(err.abs, err.rel*|value|)");
+    c.Ulp(msg, got, ref, ulpTol);
+    TrackUlp(stats, got, ref, msg);
+}
+
+/// 逐点对账：同上，但自动把参数值编进失败文本
+void CheckPoint(xmt::Case& c, const char* tag, double param, double got, double ref,
+                const XmErrBound& eb, double ulpTol, UlpStats& stats)
+{
+    char msg[224];
+    std::snprintf(msg, sizeof msg, "%s (x=%.17g)", tag, param);
+    CheckPointMsg(c, msg, got, ref, eb, ulpTol, stats);
+}
+
+/// 界覆盖的**真实口径**判据：自报有效上界 >= |真值 − 被测值|（MPFR 256 位，向上取整）
+/// @note 这条**不是** CheckPointMsg 里那条"界覆盖"的重复：后者拿"正确舍入到
+///       double"的参照值作差 ⇒ 被测值也正确舍入时差**恒为 0** ⇒ 那条判据是**空
+///       的**（测不出"界给得太紧"——Erfc 的 x < 0 段就是这样漏过去的：值 0 ULP
+///       对，但自报界比真实误差小 8 倍）。本条把被测值当**精确的 double** 送进
+///       MPFR 作差 ⇒ 得到的才是真实误差量级。
+/// @param[in] fam 参照族
+/// @param[in] a   第一入参（atan2 用 y、pow 用 x、GammaInc 用 α）
+/// @param[in] b   第二入参（atan2 用 x、pow 用 y、GammaInc 用 x；其余族忽略）
+void CheckTrueBound(xmt::Case& c, const char* what, xmref::XmRefFamily fam, double a, double b,
+                    double got, const XmErrBound& eb)
+{
+    const double trueErr = xmref::TrueAbsErr(fam, a, b, got);
+    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
+    c.Near(what, trueErr, 0.0, effective,
+           "自报有效上界须覆盖 MPFR 实测的真实误差（256 位，向上取整）");
+}
+
+/// 正交族的"界覆盖真实误差"判据（口径同 CheckTrueBound）
+void CheckTrueBoundOrtho(xmt::Case& c, const char* what, uint8_t family, int32_t n,
+                         const double* params, double x, double got, const XmErrBound& eb)
+{
+    const double trueErr = xmref::OrthoTrueAbsErr(family, n, params, x, got);
+    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
+    c.Near(what, trueErr, 0.0, effective,
+           "自报有效上界须覆盖 MPFR 实测的真实误差（256 位，向上取整）");
+}
+
+/// 固定的可复现伪随机点集（21 篇 §4.2：固定输入集 + 可复现种子的随机集）
+double NextPoint(uint64_t* state, double lo, double hi)
+{
+    /* splitmix64 ⇒ 可复现、与实现无关 */
+    *state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = *state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z = z ^ (z >> 31);
+    const double u = static_cast<double>(z >> 11) / 9007199254740992.0;  /* [0,1) */
+    return lo + u * (hi - lo);
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * Elementary 族
+ * -------------------------------------------------------------------------- */
+
+int RunElementary(xmt::Case& c, UlpStats& stats)
+{
+    /* 正确舍入档（11 篇 §4.15）：exp / log / sin / cos 的断言形式是"逐位相等"
+     * ⇒ ULP 档取 0。 */
+    const double kExactUlp = 0.0;
+
+    const double kGrid[] = {0.0,   0.5,   -0.5,  1.0,   -1.0,   1.5,   -1.5,  2.0,
+                             -2.0,  3.14159265358979, -3.14159265358979, 10.0, -10.0, 100.0,
+                             -100.0, 1000.0, -1000.0, 1.0e6, -1.0e6, 1.0e10, -1.0e10};
+    const int kGridN = static_cast<int>(sizeof(kGrid) / sizeof(kGrid[0]));
+
+    for (int i = 0; i < kGridN; ++i) {
+        const double x = kGrid[i];
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+
+        const XmStatus st = XmSpecial_Exp(x, &v, &eb);
+        if (st == XM_OK) {
+            CheckPoint(c, "exp 与 MPFR 逐位相等", x, v, xmref::ExpRef(x), eb, kExactUlp, stats);
+            CheckBound(c, "exp 误差界有效", v, eb);
+            CheckTrueBound(c, "exp 的界覆盖真实误差", xmref::XM_REF_EXP, x, 0.0, v, eb);
+        } else {
+            /* exp 在 x > 709.78 处溢出 ⇒ XM_NUMERIC（负路径另测） */
+            c.Status(st, XM_NUMERIC, "exp 溢出点返回 XM_NUMERIC");
+        }
+
+        const XmStatus stc = XmSpecial_Cos(x, &v, &eb);
+        c.Status(stc, XM_OK, "cos 正常点成功");
+        CheckPoint(c, "cos 与 MPFR 逐位相等", x, v, xmref::CosRef(x), eb, kExactUlp, stats);
+        CheckBound(c, "cos 误差界有效", v, eb);
+        CheckTrueBound(c, "cos 的界覆盖真实误差", xmref::XM_REF_COS, x, 0.0, v, eb);
+
+        const XmStatus sts = XmSpecial_Sin(x, &v, &eb);
+        c.Status(sts, XM_OK, "sin 正常点成功");
+        CheckPoint(c, "sin 与 MPFR 逐位相等", x, v, xmref::SinRef(x), eb, kExactUlp, stats);
+        CheckBound(c, "sin 误差界有效", v, eb);
+        CheckTrueBound(c, "sin 的界覆盖真实误差", xmref::XM_REF_SIN, x, 0.0, v, eb);
+
+        if (x > 0.0) {
+            const XmStatus stl = XmSpecial_Log(x, &v, &eb);
+            c.Status(stl, XM_OK, "log 正常点成功");
+            CheckPoint(c, "log 与 MPFR 逐位相等", x, v, xmref::LogRef(x), eb, kExactUlp, stats);
+            CheckBound(c, "log 误差界有效", v, eb);
+            CheckTrueBound(c, "log 的界覆盖真实误差", xmref::XM_REF_LOG, x, 0.0, v, eb);
+        }
+    }
+
+    /* 随机点集（可复现种子） */
+    uint64_t state = 0x5EED1234ABCD0001ULL;
+    for (int i = 0; i < 200; ++i) {
+        const double x = NextPoint(&state, -100.0, 100.0);
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Exp(x, &v, &eb), XM_OK, "exp 随机点成功");
+        CheckPoint(c, "exp 随机点与 MPFR 逐位相等", x, v, xmref::ExpRef(x), eb, kExactUlp, stats);
+        CheckTrueBound(c, "exp 随机点的界覆盖真实误差", xmref::XM_REF_EXP, x, 0.0, v, eb);
+        c.Status(XmSpecial_Sin(x, &v, &eb), XM_OK, "sin 随机点成功");
+        CheckPoint(c, "sin 随机点与 MPFR 逐位相等", x, v, xmref::SinRef(x), eb, kExactUlp, stats);
+        CheckTrueBound(c, "sin 随机点的界覆盖真实误差", xmref::XM_REF_SIN, x, 0.0, v, eb);
+        c.Status(XmSpecial_Cos(x, &v, &eb), XM_OK, "cos 随机点成功");
+        CheckPoint(c, "cos 随机点与 MPFR 逐位相等", x, v, xmref::CosRef(x), eb, kExactUlp, stats);
+        CheckTrueBound(c, "cos 随机点的界覆盖真实误差", xmref::XM_REF_COS, x, 0.0, v, eb);
+        const double p = 1.0 + NextPoint(&state, 0.0, 10.0);
+        c.Status(XmSpecial_Log(p, &v, &eb), XM_OK, "log 随机点成功");
+        CheckPoint(c, "log 随机点与 MPFR 逐位相等", x, v, xmref::LogRef(p), eb, kExactUlp, stats);
+        CheckTrueBound(c, "log 随机点的界覆盖真实误差", xmref::XM_REF_LOG, p, 0.0, v, eb);
+    }
+
+    /* pow：族级档（头文件写 <= 8·ulp） */
+    for (int i = 0; i < kGridN; ++i) {
+        const double x = kGrid[i];
+        for (int e = -3; e <= 3; ++e) {
+            const double y = static_cast<double>(e);
+            double v = 0.0;
+            XmErrBound eb{0.0, 0.0};
+            const XmStatus st = XmSpecial_Pow(x, y, &v, &eb);
+            if (st != XM_OK) {
+                continue;  // 负底数 + 非整数指数是定义域外（负路径另测）
+            }
+            CheckPoint(c, "pow 与 MPFR 逐点对账", x, v, xmref::PowRef(x, y), eb, 8.0, stats);
+            CheckBound(c, "pow 误差界有效", v, eb);
+            CheckTrueBound(c, "pow 的界覆盖真实误差", xmref::XM_REF_POW, x, y, v, eb);
+        }
+    }
+
+    /* 其余族级档函数（<= 4·ulp，头注释声明） */
+    for (int i = 0; i < kGridN; ++i) {
+        const double x = kGrid[i];
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        if (XmSpecial_Tan(x, &v, &eb) == XM_OK) {
+            CheckPoint(c, "tan 与 MPFR 逐点对账", x, v, xmref::TanRef(x), eb, 4.0, stats);
+            CheckBound(c, "tan 误差界有效", v, eb);
+            CheckTrueBound(c, "tan 的界覆盖真实误差", xmref::XM_REF_TAN, x, 0.0, v, eb);
+        }
+        if (XmSpecial_Atan(x, &v, &eb) == XM_OK) {
+            CheckPoint(c, "atan 与 MPFR 逐点对账", x, v, xmref::AtanRef(x), eb, 4.0, stats);
+            CheckBound(c, "atan 误差界有效", v, eb);
+            CheckTrueBound(c, "atan 的界覆盖真实误差", xmref::XM_REF_ATAN, x, 0.0, v, eb);
+        }
+        if (XmSpecial_Sinh(x, &v, &eb) == XM_OK) {
+            CheckPoint(c, "sinh 与 MPFR 逐点对账", x, v, xmref::SinhRef(x), eb, 4.0, stats);
+            CheckBound(c, "sinh 误差界有效", v, eb);
+            CheckTrueBound(c, "sinh 的界覆盖真实误差", xmref::XM_REF_SINH, x, 0.0, v, eb);
+        }
+        if (XmSpecial_Cosh(x, &v, &eb) == XM_OK) {
+            CheckPoint(c, "cosh 与 MPFR 逐点对账", x, v, xmref::CoshRef(x), eb, 4.0, stats);
+            CheckBound(c, "cosh 误差界有效", v, eb);
+            CheckTrueBound(c, "cosh 的界覆盖真实误差", xmref::XM_REF_COSH, x, 0.0, v, eb);
+        }
+        if (XmSpecial_Tanh(x, &v, &eb) == XM_OK) {
+            CheckPoint(c, "tanh 与 MPFR 逐点对账", x, v, xmref::TanhRef(x), eb, 4.0, stats);
+            CheckBound(c, "tanh 误差界有效", v, eb);
+            CheckTrueBound(c, "tanh 的界覆盖真实误差", xmref::XM_REF_TANH, x, 0.0, v, eb);
+        }
+        if (std::fabs(x) <= 1.0) {
+            if (XmSpecial_Asin(x, &v, &eb) == XM_OK) {
+                CheckPoint(c, "asin 与 MPFR 逐点对账", x, v, xmref::AsinRef(x), eb, 4.0, stats);
+                CheckBound(c, "asin 误差界有效", v, eb);
+                CheckTrueBound(c, "asin 的界覆盖真实误差", xmref::XM_REF_ASIN, x, 0.0, v, eb);
+            }
+            if (XmSpecial_Acos(x, &v, &eb) == XM_OK) {
+                CheckPoint(c, "acos 与 MPFR 逐点对账", x, v, xmref::AcosRef(x), eb, 4.0, stats);
+                CheckBound(c, "acos 误差界有效", v, eb);
+                CheckTrueBound(c, "acos 的界覆盖真实误差", xmref::XM_REF_ACOS, x, 0.0, v, eb);
+            }
+        }
+        if (XmSpecial_Atan2(x, 0.5, &v, &eb) == XM_OK) {
+            CheckPoint(c, "atan2 与 MPFR 逐点对账", x, v, xmref::Atan2Ref(x, 0.5), eb, 4.0, stats);
+            CheckBound(c, "atan2 误差界有效", v, eb);
+            CheckTrueBound(c, "atan2 的界覆盖真实误差", xmref::XM_REF_ATAN2, x, 0.5, v, eb);
+        }
+    }
+    return 0;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * Gamma 族
+ * -------------------------------------------------------------------------- */
+
+int RunGamma(xmt::Case& c, UlpStats& stats)
+{
+    /* Γ / lgamma 是**正确舍入档**（头注释：误差 <= 0.5·ulp）⇒ ULP 档取 1。 */
+    const double kGammaUlp = 1.0;
+    /* 不完全 Γ 走族级档（头注释未逐条声明 ⇒ 取 8·ulp 的族档） */
+    const double kGammaIncUlp = 8.0;
+
+    const double kGrid[] = {0.1,   0.5,   1.0,   1.5,   2.0,   3.0,   4.5,   7.0,
+                             10.0,  20.0,  50.0,  100.0,  170.0,  -0.5,  -1.5,  -2.5,
+                             -3.7,  -10.25, 0.001, 100.125};
+    const int kGridN = static_cast<int>(sizeof(kGrid) / sizeof(kGrid[0]));
+
+    for (int i = 0; i < kGridN; ++i) {
+        const double x = kGrid[i];
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        if (XmSpecial_Gamma(x, &v, &eb) == XM_OK) {
+            CheckPoint(c, "Gamma 与 MPFR 逐点对账", x, v, xmref::GammaRef(x), eb, kGammaUlp, stats);
+            CheckBound(c, "Gamma 误差界有效", v, eb);
+            CheckTrueBound(c, "Gamma 的界覆盖真实误差", xmref::XM_REF_GAMMA, x, 0.0, v, eb);
+        }
+        if (XmSpecial_LGamma(x, &v, &eb) == XM_OK) {
+            CheckPoint(c, "LGamma 与 MPFR 逐点对账", x, v, xmref::LGammaRef(x), eb, kGammaUlp, stats);
+            CheckBound(c, "LGamma 误差界有效", v, eb);
+            CheckTrueBound(c, "LGamma 的界覆盖真实误差", xmref::XM_REF_LGAMMA, x, 0.0, v, eb);
+        }
+    }
+
+    /* 不完全 Γ：a > 0，x >= 0 */
+    const double kA[] = {0.5, 1.0, 2.0, 3.5, 10.0};
+    const double kX[] = {0.0, 0.1, 1.0, 2.5, 10.0, 40.0};
+    for (int i = 0; i < 5; ++i) {
+        for (int j = 0; j < 6; ++j) {
+            double v = 0.0;
+            XmErrBound eb{0.0, 0.0};
+            if (XmSpecial_GammaInc(kA[i], kX[j], &v, &eb) == XM_OK) {
+                char msg[224];
+                std::snprintf(msg, sizeof msg, "GammaInc 与 MPFR 逐点对账 (a=%.17g x=%.17g)", kA[i],
+                              kX[j]);
+                CheckPointMsg(c, msg, v, xmref::GammaIncRef(kA[i], kX[j]), eb, kGammaIncUlp, stats);
+                CheckBound(c, "GammaInc 误差界有效", v, eb);
+                CheckTrueBound(c, "GammaInc 的界覆盖真实误差", xmref::XM_REF_GAMMAINC, kA[i], kX[j], v, eb);
+            }
+        }
+    }
+    return 0;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 正交多项式族
+ * -------------------------------------------------------------------------- */
+
+int RunOrthogonal(xmt::Case& c, UlpStats& stats)
+{
+    /* 族档：**随阶数放大**（21 篇 §4.4：病态/累积输入不得用固定 N）。
+     * n 步 Clenshaw 的舍入累积为 O(n·u) ⇒ 档取 8·n（n = 0/1 时另有精确路径）。 */
+    const uint8_t kFamilies[] = {XM_ORTHO_LEGENDRE, XM_ORTHO_CHEBYSHEV, XM_ORTHO_JACOBI,
+                                 XM_ORTHO_HERMITE, XM_ORTHO_GEGENBAUER, XM_ORTHO_LAGUERRE};
+    const int32_t kOrders[] = {0, 1, 2, 3, 5, 10, 20, 40};
+    const double kXs[] = {-1.0, -0.75, -0.5, -0.1, 0.0, 0.1, 0.3, 0.5, 0.75, 1.0};
+
+    for (int f = 0; f < 6; ++f) {
+        for (int o = 0; o < 8; ++o) {
+            const int32_t n = kOrders[o];
+            for (int xi = 0; xi < 10; ++xi) {
+                const double x = kXs[xi];
+                double params[2] = {0.0, 0.0};
+                const double* pp = nullptr;
+                if (kFamilies[f] == XM_ORTHO_JACOBI) {
+                    params[0] = 0.5;
+                    params[1] = -0.25;
+                    pp = params;
+                } else if (kFamilies[f] == XM_ORTHO_GEGENBAUER) {
+                    params[0] = 1.25;
+                    pp = params;
+                }
+                double v = 0.0;
+                XmErrBound eb{0.0, 0.0};
+                const XmStatus st = XmSpecial_OrthoEval(kFamilies[f], n, pp, x, &v, &eb);
+                c.Status(st, XM_OK, "正交多项式正常点成功");
+                if (st != XM_OK) {
+                    continue;
+                }
+                const double ref = xmref::OrthoRef(kFamilies[f], n, pp, x);
+                /* 档位：8·n（n 步递推的舍入累积）；n = 0 是精确路径 ⇒ 0 ULP */
+                const double ulpTol = (n == 0) ? 0.0 : (4.0 + 8.0 * static_cast<double>(n));
+                char msg[224];
+                std::snprintf(msg, sizeof msg, "正交多项式与 MPFR 逐点对账 (fam=%u n=%d x=%.17g)",
+                              static_cast<unsigned>(kFamilies[f]), static_cast<int>(n), x);
+                CheckPointMsg(c, msg, v, ref, eb, ulpTol, stats);
+                CheckBound(c, "正交多项式误差界有效", v, eb);
+                CheckTrueBoundOrtho(c, "正交多项式的界覆盖真实误差", kFamilies[f], n, pp, x, v, eb);
+            }
+        }
+    }
+
+    /* 支撑区间外（|x| > 1）：前向递推路径，仍须对账 */
+    const double kOut[] = {1.5, 2.0, 5.0, -1.5, -2.0};
+    for (int f = 0; f < 6; ++f) {
+        for (int o = 3; o < 8; ++o) {
+            const int32_t n = kOrders[o];
+            for (int xi = 0; xi < 5; ++xi) {
+                const double x = kOut[xi];
+                double params[2] = {0.0, 0.0};
+                const double* pp = nullptr;
+                if (kFamilies[f] == XM_ORTHO_JACOBI) {
+                    params[0] = 0.5;
+                    params[1] = -0.25;
+                    pp = params;
+                } else if (kFamilies[f] == XM_ORTHO_GEGENBAUER) {
+                    params[0] = 1.25;
+                    pp = params;
+                }
+                double v = 0.0;
+                XmErrBound eb{0.0, 0.0};
+                if (XmSpecial_OrthoEval(kFamilies[f], n, pp, x, &v, &eb) == XM_OK) {
+                    const double ref = xmref::OrthoRef(kFamilies[f], n, pp, x);
+                    const double ulpTol = 64.0 * static_cast<double>(n);
+                    char msg[224];
+                    std::snprintf(msg, sizeof msg,
+                                  "正交多项式（|x|>1）与 MPFR 逐点对账 (fam=%u n=%d x=%.17g)",
+                                  static_cast<unsigned>(kFamilies[f]), static_cast<int>(n), x);
+                    CheckPointMsg(c, msg, v, ref, eb, ulpTol, stats);
+                    CheckBound(c, "正交多项式（|x|>1）误差界有效", v, eb);
+                    CheckTrueBoundOrtho(c, "正交多项式（|x|>1）的界覆盖真实误差", kFamilies[f], n, pp, x,
+                                        v, eb);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 误差函数族
+ * -------------------------------------------------------------------------- */
+
+int RunErrorFunction(xmt::Case& c, UlpStats& stats)
+{
+    /* 族档：良态特殊函数 2–8 ULP（21 篇 §4.4）⇒ 取 8 ULP */
+    const double kErfUlp = 8.0;
+
+    const double kGrid[] = {0.0,   0.1,   -0.1,  0.25,  -0.25, 0.5,   -0.5,  1.0,
+                             -1.0,  1.5,   -1.5,  2.0,   -2.0,  2.5,   -2.5,  3.0,
+                             -3.0,  4.0,   -4.0,  5.0,   -5.0,  6.0,   -6.0,  8.0,
+                             10.0,  -10.0, 15.0,  20.0,  -20.0, 26.0,  -26.0};
+    const int kGridN = static_cast<int>(sizeof(kGrid) / sizeof(kGrid[0]));
+
+    for (int i = 0; i < kGridN; ++i) {
+        const double x = kGrid[i];
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        const XmStatus ste = XmSpecial_Erf(x, &v, &eb);
+        c.Status(ste, XM_OK, "erf 正常点成功");
+        if (ste == XM_OK) {
+            CheckPoint(c, "erf 与 MPFR 逐点对账", x, v, xmref::ErfRef(x), eb, kErfUlp, stats);
+            CheckBound(c, "erf 误差界有效", v, eb);
+            CheckTrueBound(c, "erf 的界覆盖真实误差", xmref::XM_REF_ERF, x, 0.0, v, eb);
+        }
+        const XmStatus stc = XmSpecial_Erfc(x, &v, &eb);
+        c.Status(stc, XM_OK, "erfc 正常点成功");
+        if (stc == XM_OK) {
+            const double ref = xmref::ErfcRef(x);
+            if (std::fabs(ref) > 1.0e-300) {
+                CheckPoint(c, "erfc 与 MPFR 逐点对账", x, v, ref, eb, kErfUlp, stats);
+                CheckBound(c, "erfc 误差界有效", v, eb);
+            }
+            /* ⚠ x < 0 的整段必须单独守住"界覆盖真实误差"：erfc(x) = 2 − erfc(−x)
+             * 的结果要**再舍入一次到 double** ⇒ 这一步的舍入误差若漏计，自报界
+             * 会比真实误差小一个数量级（曾实测：x = −1 时真实误差 8.62e-17 而
+             * 自报界 1.39e-17；x = −6 时真实误差 2.15e-17 而自报界 1.58e-30）。 */
+            CheckTrueBound(c, "erfc 的界覆盖真实误差", xmref::XM_REF_ERFC, x, 0.0, v, eb);
+        }
+    }
+
+    /* 随机点集 */
+    uint64_t state = 0xC0FFEE0000ABCDEFULL;
+    for (int i = 0; i < 300; ++i) {
+        const double x = NextPoint(&state, -6.0, 6.0);
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Erf(x, &v, &eb), XM_OK, "erf 随机点成功");
+        CheckPoint(c, "erf 随机点与 MPFR 逐点对账", x, v, xmref::ErfRef(x), eb, kErfUlp, stats);
+        CheckTrueBound(c, "erf 随机点的界覆盖真实误差", xmref::XM_REF_ERF, x, 0.0, v, eb);
+        c.Status(XmSpecial_Erfc(x, &v, &eb), XM_OK, "erfc 随机点成功");
+        CheckPoint(c, "erfc 随机点与 MPFR 逐点对账", x, v, xmref::ErfcRef(x), eb, kErfUlp, stats);
+        CheckTrueBound(c, "erfc 随机点的界覆盖真实误差", xmref::XM_REF_ERFC, x, 0.0, v, eb);
+    }
+    return 0;
+}
+
+} /* namespace */
+
+int XmTest_SpecialRef_Elementary_Run(void)
+{
+    xmt::Case c;
+    UlpStats stats;
+    RunElementary(c, stats);
+    std::printf("  [实测] Elementary 最大 ULP 偏差 = %.0f @ %s\n", stats.maxUlp, stats.where);
+    return c.Report("SpecialRefElementary");
+}
+
+int XmTest_SpecialRef_Gamma_Run(void)
+{
+    xmt::Case c;
+    UlpStats stats;
+    RunGamma(c, stats);
+    std::printf("  [实测] Gamma 最大 ULP 偏差 = %.0f @ %s\n", stats.maxUlp, stats.where);
+    return c.Report("SpecialRefGamma");
+}
+
+int XmTest_SpecialRef_Orthogonal_Run(void)
+{
+    xmt::Case c;
+    UlpStats stats;
+    RunOrthogonal(c, stats);
+    std::printf("  [实测] Orthogonal 最大 ULP 偏差 = %.0f @ %s\n", stats.maxUlp, stats.where);
+    return c.Report("SpecialRefOrthogonal");
+}
+
+int XmTest_SpecialRef_ErrorFunction_Run(void)
+{
+    xmt::Case c;
+    UlpStats stats;
+    RunErrorFunction(c, stats);
+    std::printf("  [实测] ErrorFunction 最大 ULP 偏差 = %.0f @ %s\n", stats.maxUlp, stats.where);
+    return c.Report("SpecialRefErrorFunction");
+}
+
+int main(int argc, char** argv)
+{
+    static const xmt::Suite kSuites[] = {
+        {"SpecialRefElementary", XmTest_SpecialRef_Elementary_Run},
+        {"SpecialRefGamma", XmTest_SpecialRef_Gamma_Run},
+        {"SpecialRefOrthogonal", XmTest_SpecialRef_Orthogonal_Run},
+        {"SpecialRefErrorFunction", XmTest_SpecialRef_ErrorFunction_Run},
+    };
+    return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc, argv);
+}
