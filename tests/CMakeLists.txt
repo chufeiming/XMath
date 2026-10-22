@@ -53,6 +53,10 @@ add_executable(xmath_tests
     Unit/NumberTheory/TestNumberTheoryBernoulli.cpp
     Unit/NumberTheory/TestNumberTheoryPrimality.cpp
     Unit/NumberTheory/TestNumberTheoryFactor.cpp
+    Unit/Sparse/TestSparseContract.cpp
+    Unit/Sparse/TestSparseStorage.cpp
+    Unit/Sparse/TestSparseGraph.cpp
+    Unit/Sparse/TestSparseOrdering.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用
@@ -80,6 +84,7 @@ target_link_libraries(xmath_tests PRIVATE xmath_geom)
 target_link_libraries(xmath_tests PRIVATE xmath_numtheory)
 
 # L4-稀疏与图套件（契约 / 存储 / 图 / 排序）要链接稀疏与图层
+target_link_libraries(xmath_tests PRIVATE xmath_sparse)
 
 # L8-随机数与统计套件（契约 / PRNG / 流分离 / 分布）要链接随机数与统计层
 

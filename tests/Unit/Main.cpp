@@ -77,6 +77,10 @@ int XmTest_NumberTheoryContract_Run(void);
 int XmTest_NumberTheoryBernoulli_Run(void);
 int XmTest_NumberTheoryPrimality_Run(void);
 int XmTest_NumberTheoryFactor_Run(void);
+int XmTest_SparseContract_Run(void);
+int XmTest_SparseStorage_Run(void);
+int XmTest_SparseGraph_Run(void);
+int XmTest_SparseOrdering_Run(void);
 /* L8 的四个套件入口带 C 链接（组员在头文件里用 extern "C" 声明）⇒
    此处的前置声明必须同规格，否则链接期符号不匹配（表现为 undefined reference）。 */
 
@@ -124,6 +128,10 @@ int main(int argc, char** argv)
         {"NumberTheoryBernoulli", XmTest_NumberTheoryBernoulli_Run},
         {"NumberTheoryPrimality", XmTest_NumberTheoryPrimality_Run},
         {"NumberTheoryFactor", XmTest_NumberTheoryFactor_Run},
+        {"SparseContract", XmTest_SparseContract_Run},
+        {"SparseStorage", XmTest_SparseStorage_Run},
+        {"SparseGraph", XmTest_SparseGraph_Run},
+        {"SparseOrdering", XmTest_SparseOrdering_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);
