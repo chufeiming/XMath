@@ -1,7 +1,7 @@
 XMath ABI DEFINED SET
 version: 0.1.0
 generator: tools/gates/abi.py
-count: 175
+count: 212
 ---
 XmArena_Alloc
 XmArena_AskUsage
@@ -106,11 +106,18 @@ XmMem_Alloc
 XmMem_Free
 XmMem_Realloc
 XmMem_SetAllocator
+XmNumberTheory_BernoulliF64
+XmNumberTheory_BernoulliMaxIndex
+XmNumberTheory_BernoulliNum
+XmNumberTheory_Factor
+XmNumberTheory_IsPrime
 XmNumeric_ChebyshevClenshaw
 XmNumeric_ChebyshevNodesGauss
 XmNumeric_ChebyshevNodesLobatto
 XmNumeric_Derivative
 XmNumeric_DerivativeC
+XmNumeric_GaussLegendreRule
+XmNumeric_GaussLegendreRuleF
 XmNumeric_Integrate
 XmNumeric_OdeDense
 XmNumeric_OdeResultFree
@@ -140,6 +147,35 @@ XmRational_Release
 XmRational_Sign
 XmRational_Sub
 XmRational_ToStr
+XmSparse_Assemble
+XmSparse_AssembleAsk
+XmSparse_Bandwidth
+XmSparse_Convert
+XmSparse_ConvertAsk
+XmSparse_ConvertIndex
+XmSparse_CooAlloc
+XmSparse_CooAllocValues
+XmSparse_CooFree
+XmSparse_CsrToCoo
+XmSparse_GraphBuild
+XmSparse_GraphComponents
+XmSparse_GraphDegrees
+XmSparse_GraphFree
+XmSparse_GraphTopologicalOrder
+XmSparse_IndexArrayAlloc
+XmSparse_IndexArrayFree
+XmSparse_IndexTypeFor
+XmSparse_MatrixAlloc
+XmSparse_MatrixAllocValues
+XmSparse_MatrixFree
+XmSparse_MaximumMatching
+XmSparse_Order
+XmSparse_ShortestPathBellmanFord
+XmSparse_ShortestPathDijkstra
+XmSparse_Solve
+XmSparse_SolverCapability
+XmSparse_StatusText
+XmSparse_ValidateMatrix
 XmSpecial_BesselI
 XmSpecial_BesselJ
 XmSpecial_BesselK
@@ -168,6 +204,7 @@ XmSpecial_LambertW
 XmSpecial_RiemannSiegelZ
 XmSpecial_Si
 XmSpecial_Zeta
+XmStats_CsprngFill
 XmStatus_Number
 XmStatus_Segment
 XmStatus_Severity

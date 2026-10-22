@@ -1,0 +1,134 @@
+# XMathBench 黄金基线（由 tools/gates/benchgate.py --update 生成）
+# 数据来源: bench-r4.txt
+# 生成时间: 2026-10-22T10:21:35Z（UTC）
+# XMathBench build=Release/GNU cpu=Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz cores=36 freq=undeclared membw=undeclared
+# format: <id>.<suite> | <suite> | <value> | <unit>
+# B-02.gamma_bound_ulp | gamma_bound_ulp | 10.6932262 | ulp
+# B-02.lgamma_bound_ulp | lgamma_bound_ulp | 7.213183271 | ulp
+# B-08.gl_fixed32_evals | gl_fixed32_evals | 48 | count
+# B-08.adaptive_evals | adaptive_evals | 153 | count
+# B-08.clenshaw_curtis_evals | clenshaw_curtis_evals | 48 | count
+# B-10.brent_iterations | brent_iterations | 7 | count
+# B-10.brent_bracket_width | brent_bracket_width | 5.009326287e-13 | count
+# B-11.rk45_total_ns | rk45_total_ns | 71177.3125 | ns
+# B-11.rk45_steps | rk45_steps | 100 | count
+# B-11.rk45_rhs_per_step | rk45_rhs_per_step | 7.15 | count
+# B-13.lu_64_gflops | lu_64_gflops | 0.4137841498 | gflops
+# B-13.qr_64_gflops | qr_64_gflops | 0.3889228268 | gflops
+# B-13.chol_64_gflops | chol_64_gflops | 1.214133411 | gflops
+# B-13.lu_128_gflops | lu_128_gflops | 0.4548296557 | gflops
+# B-13.qr_128_gflops | qr_128_gflops | 0.261256593 | gflops
+# B-13.chol_128_gflops | chol_128_gflops | 1.480849736 | gflops
+# B-13.lu_256_gflops | lu_256_gflops | 0.4032772943 | gflops
+# B-13.qr_256_gflops | qr_256_gflops | 0.0797141496 | gflops
+# B-13.chol_256_gflops | chol_256_gflops | 1.177880149 | gflops
+# B-13.lu_512_gflops | lu_512_gflops | 0.3248081736 | gflops
+# B-13.qr_512_gflops | qr_512_gflops | 0.05133387996 | gflops
+# B-13.chol_512_gflops | chol_512_gflops | 0.6038836187 | gflops
+# B-17.orient2d_fallback_ratio | orient2d_fallback_ratio | 0.25 | ratio
+# B-17.orient2d_inconclusive_ratio | orient2d_inconclusive_ratio | 0 | ratio
+# B-17.incircle_fallback_ratio | incircle_fallback_ratio | 0.25 | ratio
+# B-17.incircle_inconclusive_ratio | incircle_inconclusive_ratio | 0 | ratio
+# B-18.hull_1000_vertices | hull_1000_vertices | 14 | count
+# B-18.hull_10000_vertices | hull_10000_vertices | 20 | count
+# B-18.hull_100000_vertices | hull_100000_vertices | 28 | count
+# B-18.delaunay_100_triangles | delaunay_100_triangles | 189 | count
+# B-18.delaunay_300_triangles | delaunay_300_triangles | 586 | count
+# B-18.delaunay_1000_triangles | delaunay_1000_triangles | 1978 | count
+# B-20.backend_max_bits | backend_max_bits | 64 | count
+# B-20.checked_add_i64 | checked_add_i64 | 3.121019363 | ns
+# B-20.checked_mul_i64 | checked_mul_i64 | 3.09560585 | ns
+# B-08 tanh_sinh：**本版未实现**（XM_QUAD_TANH_SINH 返回 XM_NOT_IMPLEMENTED）⇒ 未出读数（18 篇 §2 的第三腿待补）
+# B-09 fmm：**本版未实现**（XM_INTERP_FMM 返回 XM_NOT_IMPLEMENTED）⇒ 未出读数（18 篇 §2 的第三形态待补）
+# B-18 delaunay_10000 / delaunay_100000：**未测**——本层 Delaunay 的空腔检索是线性扫描全部三角形，实测 n=100 约 1.1 ms、n=300 约 42 ms、n=1000 约 0.87 s ⇒ n=1e4 需约 10⁴ s、n=1e5 需约 10⁵ s，单次运行不可接受 ⇒ 待 L10 侧引入空间索引（或缩减 18 篇 §2 的规模口径）后再补
+# B-20 256 位：**本构型不可表示**（内置后端幅值上限 64 位；构造返回 XM_UNSUPPORTED）⇒ 未出读数（待 GMP 后端编译进来后补测）
+# B-20 1024 位：**本构型不可表示**（内置后端幅值上限 64 位；构造返回 XM_UNSUPPORTED）⇒ 未出读数（待 GMP 后端编译进来后补测）
+# B-15 / B-16（L8 统计：PRNG 吞吐 / 分布采样）：**层未落地** ⇒ 无可测对象⇒ 基准待补（不编造读数）
+# B-19（L9 自动微分：前向 / 反向）：**层未落地** ⇒ 无可测对象 ⇒ 基准待补
+# B-21（横切-V：球算术 / 区间算术）：**层未落地** ⇒ 无可测对象 ⇒ 基准待补
+# B-22（L11 平台：数组视图的 stride / 广播 / 切片）：**层未落地** ⇒ 无可测对象⇒ 基准待补
+# 数据行单位统一为 ns（基线与采样统一单位后再比）
+B-01.acos_scalar | acos_scalar | 153.5438843 | ns
+B-01.asin_scalar | asin_scalar | 169.3933716 | ns
+B-01.atan2_scalar | atan2_scalar | 156.4840698 | ns
+B-01.atan_scalar | atan_scalar | 133.7615356 | ns
+B-01.cos_scalar | cos_scalar | 1385.950195 | ns
+B-01.cosh_scalar | cosh_scalar | 1653.193359 | ns
+B-01.exp_scalar | exp_scalar | 1001.337891 | ns
+B-01.log_scalar | log_scalar | 1270.980469 | ns
+B-01.pow_scalar | pow_scalar | 2394.896484 | ns
+B-01.sin_scalar | sin_scalar | 1235.333984 | ns
+B-01.sinh_scalar | sinh_scalar | 1672.338867 | ns
+B-01.tan_scalar | tan_scalar | 1358.725586 | ns
+B-01.tanh_scalar | tanh_scalar | 874.7004395 | ns
+B-02.gamma_scalar | gamma_scalar | 7240.3125 | ns
+B-02.gammainc_scalar | gammainc_scalar | 8831.003906 | ns
+B-02.lgamma_scalar | lgamma_scalar | 3295.09668 | ns
+B-03.besseli_nu0 | besseli_nu0 | 5688.699219 | ns
+B-03.besseli_nu_half | besseli_nu_half | 6086.386719 | ns
+B-03.besselj_nu0 | besselj_nu0 | 2868582 | ns
+B-03.besselj_nu_half | besselj_nu_half | 2963778 | ns
+B-03.besselk_nu0 | besselk_nu0 | 4079297 | ns
+B-03.besselk_nu_half | besselk_nu_half | 4312238 | ns
+B-03.bessely_nu0 | bessely_nu0 | 5637648 | ns
+B-03.bessely_nu_half | bessely_nu_half | 5659381 | ns
+B-04.hyp1f1_scalar | hyp1f1_scalar | 2160.322266 | ns
+B-04.hyp2f1_scalar | hyp2f1_scalar | 7795.425781 | ns
+B-04.hyp2f2_scalar | hyp2f2_scalar | 2503.729492 | ns
+B-05.chebyshev | chebyshev | 484.4489746 | ns
+B-05.gegenbauer | gegenbauer | 777.6652832 | ns
+B-05.hermite | hermite | 472.4008789 | ns
+B-05.jacobi | jacobi | 1059.133789 | ns
+B-05.laguerre | laguerre | 816.145752 | ns
+B-05.legendre | legendre | 766.8049316 | ns
+B-06.carlson_rd_scalar | carlson_rd_scalar | 2673.527344 | ns
+B-06.carlson_rf_scalar | carlson_rf_scalar | 1775.342773 | ns
+B-06.carlson_rj_scalar | carlson_rj_scalar | 4654.9375 | ns
+B-06.elliptic_e_scalar | elliptic_e_scalar | 103.0828247 | ns
+B-06.elliptic_k_scalar | elliptic_k_scalar | 107.7189331 | ns
+B-06.elliptic_pi_scalar | elliptic_pi_scalar | 5313.4375 | ns
+B-07.eta_scalar | eta_scalar | 74199 | ns
+B-07.riemann_siegel_z_scalar | riemann_siegel_z_scalar | 9482.300781 | ns
+B-07.zeta_neg_scalar | zeta_neg_scalar | 82201.875 | ns
+B-07.zeta_pos_scalar | zeta_pos_scalar | 74010.75 | ns
+B-08.adaptive | adaptive | 323877.5 | ns
+B-08.clenshaw_curtis | clenshaw_curtis | 53988.8125 | ns
+B-08.gl_fixed32 | gl_fixed32 | 102628.0625 | ns
+B-09.chebyshev_construct | chebyshev_construct | 241293.5625 | ns
+B-09.chebyshev_eval | chebyshev_eval | 2848.545898 | ns
+B-09.cubic_spline_construct | cubic_spline_construct | 2429.143555 | ns
+B-09.cubic_spline_eval | cubic_spline_eval | 63.09197998 | ns
+B-09.pchip_construct | pchip_construct | 1555.776367 | ns
+B-09.pchip_eval | pchip_eval | 63.46917725 | ns
+B-10.brent_root | brent_root | 214.0129395 | ns
+B-11.rk45_per_step | rk45_per_step | 711.773125 | ns
+B-12.chebyshev_fit | chebyshev_fit | 50769.20312 | ns
+B-12.complex_step | complex_step | 96.57678223 | ns
+B-12.richardson | richardson | 688.2880859 | ns
+B-13.chol_128 | chol_128 | 472060.5 | ns
+B-13.chol_256 | chol_256 | 4747856 | ns
+B-13.chol_512 | chol_512 | 74085869 | ns
+B-13.chol_64 | chol_64 | 71970.125 | ns
+B-13.lu_128 | lu_128 | 3073901 | ns
+B-13.lu_256 | lu_256 | 27734789 | ns
+B-13.lu_512 | lu_512 | 275481015 | ns
+B-13.lu_64 | lu_64 | 422352.25 | ns
+B-13.qr_128 | qr_128 | 10702898 | ns
+B-13.qr_256 | qr_256 | 280622969 | ns
+B-13.qr_512 | qr_512 | 3486137631 | ns
+B-13.qr_64 | qr_64 | 898701 | ns
+B-14.svd_128 | svd_128 | 231252652 | ns
+B-14.svd_256 | svd_256 | 2650802557 | ns
+B-14.svd_64 | svd_64 | 23696031 | ns
+B-17.incircle_near_cocircular | incircle_near_cocircular | 1025.432617 | ns
+B-17.incircle_well_conditioned | incircle_well_conditioned | 63.34008789 | ns
+B-17.orient2d_near_degenerate | orient2d_near_degenerate | 234.7924805 | ns
+B-17.orient2d_well_conditioned | orient2d_well_conditioned | 23.29963684 | ns
+B-18.delaunay_100 | delaunay_100 | 798695.75 | ns
+B-18.delaunay_1000 | delaunay_1000 | 64209047 | ns
+B-18.delaunay_300 | delaunay_300 | 6150750 | ns
+B-18.hull_1000 | hull_1000 | 175101.1875 | ns
+B-18.hull_10000 | hull_10000 | 2391310 | ns
+B-18.hull_100000 | hull_100000 | 33917565 | ns
+B-20.add_63bit | add_63bit | 36.01535034 | ns
+B-20.mul_32bit | mul_32bit | 90.44885254 | ns
