@@ -61,6 +61,7 @@ extern "C" {
  *                （13 篇 §4.5）。
  * @retval XM_UNSUPPORTED 该算子在本构型不支持求导。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
+ * @retval XM_OOM 求值缓冲分配失败（失败时不写任何出参）。
  * @note **梯度逐位一致性以「同输入 + 同分支路径 + 同构建」为条件**（13 篇 §4.2）。
  * @note **`err` 恒为 `{+inf, +inf}`、`cert` 恒为 `XM_CERT_UNVERIFIED`**：当前构型
  *       未接入横切-V 的球 / 区间算术 ⇒ 误差界不可认证（03 篇 §3.1 禁止用 0 冒充

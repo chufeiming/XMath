@@ -58,6 +58,7 @@ extern "C" {
  * @retval XM_DOMAIN 求值点落在算子的定义域之外。
  * @retval XM_UNSUPPORTED 该算子在本构型不支持求导。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
+ * @retval XM_OOM 求值缓冲分配失败（失败时不写任何出参）。
  * @note 输出为**一个标量**：`d/dv f(x)`（沿 direction 的方向导数）；`direction`
  *       的长度须等于输入节点数。
  * @note **`err` 恒为 `{+inf, +inf}`、`cert` 恒为 `XM_CERT_UNVERIFIED`**：当前构型

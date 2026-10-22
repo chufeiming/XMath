@@ -60,6 +60,7 @@ extern "C" {
  * @retval XM_DOMAIN 求值路径经过**不可微点**（13 篇 §4.5）。
  * @retval XM_UNSUPPORTED 该算子在本构型不支持求导。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
+ * @retval XM_OOM 求值缓冲分配失败（失败时不写任何出参）。
  * @note 与 `XmAdGraph_Gradient` 的返回值**逐位相同**（同输入 + 同分支路径 +
  *       同构建）；差别在**驻留**（原值不驻留 ⇒ 重算）与**耗时**（重算因子）。
  * @note **`err` 恒为 `{+inf, +inf}`、`cert` 恒为 `XM_CERT_UNVERIFIED`**：当前构型

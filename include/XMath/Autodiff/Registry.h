@@ -242,6 +242,7 @@ typedef struct XmAdRegistry XmAdRegistry;
  * @brief 创建一个算子注册表实例（内建规则已预装）。[STABLE]
  * @param[out] out 注册表实例指针；失败时不写。
  * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OOM 分配失败（失败时不写任何出参）。
  * @note 实例内**已预装全部内建算子**（f32 与 f64 两档）⇒ 新建实例的
  *       `missingOps` 立即为 0；调用方可在其上**追加**自定义算子。
  * @note 实例由调用方持有 ⇒ 本库**无全局可变状态**（24 篇 §4 禁止清单）。
@@ -268,6 +269,7 @@ XmStatus XmAutodiff_DestroyRegistry(XmAdRegistry* reg);
  *                `hasValue` / `hasForward` / `hasReverse` 全为 0；
  *                规则函数指针与对应标志不一致。
  * @retval XM_INVALID_STATE 同一「算子 × 档」已存在规则（**不允许覆盖**）。
+ * @retval XM_OOM 规则数组扩容失败（失败时不写任何出参）。
  * @note **不允许覆盖**是刻意的：后注册者静默改变既有语义会让"同一构建的求值结果
  *       逐位可复现"这条承诺失效（13 篇 §4.4）；重定义须先显式注销。
  * @see XmAutodiff_UnregisterRule

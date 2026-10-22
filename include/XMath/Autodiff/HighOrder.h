@@ -73,6 +73,7 @@ typedef enum XmAdHighOrderMode {
  * @retval XM_UNSUPPORTED 图中含**无高阶实现**的算子（L7 的族级算子只提供双精度
  *                入口，无法做对偶数的对偶数实例化）。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
+ * @retval XM_OOM 求值缓冲分配失败（失败时不写任何出参）。
  * @note 实现路线：n 次 **Hessian-向量积**（每次一次反向扫描）⇒ 时间 O(n·cost)，
  *       空间 O(n)（13 篇 §4.6 的"前向套前向"在完整 Hessian 场景下的等价实现）。
  * @note **`err` 恒为 `{+inf, +inf}`、`cert` 恒为 `XM_CERT_UNVERIFIED`**。
@@ -100,6 +101,7 @@ XmStatus XmAdGraph_Hessian(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdE
  * @retval XM_UNSUPPORTED mode = `XM_AD_HO_MODE_TAYLOR`（泰勒模式本构型未实现），
  *                或 order >= 4（当前只实现 k = 2）。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
+ * @retval XM_OOM 求值缓冲分配失败（失败时不写任何出参）。
  * @note `XM_AD_HO_MODE_FORWARD_OVER_FORWARD` 输出**一个标量**：`d²f/dv²`（沿
  *       direction 的方向二阶导数）；`XM_AD_HO_MODE_HESSIAN_VECTOR` 输出 n 个分量
  *       （H·v）。

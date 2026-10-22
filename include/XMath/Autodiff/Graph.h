@@ -128,6 +128,7 @@ typedef struct XmAdEvalResult {
  * @brief 创建算子图。[STABLE]
  * @param[out] out 图指针；失败时不写。
  * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OOM 分配失败（失败时不写任何出参）。
  * @note 新图默认使用**内建规则表**（全部内建算子）；可用
  *       `XmAdGraph_SetRegistry` 绑定自定义注册表实例。
  * @see XmAdGraph_Destroy, XmAdGraph_SetRegistry
@@ -163,6 +164,7 @@ XmStatus XmAdGraph_SetRegistry(XmAdGraph* g, const XmAdRegistry* reg);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM g / nodeId 为空；value 为 NaN（03 篇 §5.1：NaN 入参判坏参数）。
  * @retval XM_INVALID_STATE 图已终结。
+ * @retval XM_OOM 节点数组扩容失败（失败时图完全不变）。
  * @note 节点创建是**原子**的：失败时图完全不变（13 篇 §5.1）。
  * @see XmAdGraph_Apply
  */
@@ -175,6 +177,7 @@ XmStatus XmAdGraph_Constant(XmAdGraph* g, double value, int32_t* nodeId);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM g / nodeId 为空。
  * @retval XM_INVALID_STATE 图已终结。
+ * @retval XM_OOM 节点数组扩容失败（失败时图完全不变）。
  * @note 输入节点的取值顺序 = **创建顺序**；求值时按该顺序从 `inputs` 数组取值。
  * @see XmAdGraph_Constant
  */
@@ -190,6 +193,7 @@ XmStatus XmAdGraph_Input(XmAdGraph* g, int32_t* nodeId);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM g / nodeId / args 为空；op 非法；argc 越界；入边编号越界。
  * @retval XM_INVALID_STATE 图已终结。
+ * @retval XM_OOM 节点数组或入边池扩容失败（失败时图完全不变）。
  * @note 入边**只能指向已存在节点** ⇒ 创建顺序即拓扑序（见盒式头 R3）。
  * @note 变元元数算子（`XM_AD_OP_SUM`）的 `argc` 由调用方给出，元数区间为 [1, -1]。
  * @see XmAdGraph_Finalize
@@ -203,6 +207,7 @@ XmStatus XmAdGraph_Apply(XmAdGraph* g, XmAdOp op, const int32_t* args, int32_t a
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM g 为空；nodeId 越界。
  * @retval XM_INVALID_STATE 图已终结。
+ * @retval XM_OOM 输出数组扩容失败（失败时图完全不变）。
  * @note 同一节点可被标记多次（输出数组按标记顺序排列，重复项按重复次数写出）。
  * @see XmAdGraph_Evaluate
  */
@@ -247,6 +252,7 @@ XmStatus XmAdGraph_NodeInfo(const XmAdGraph* g, int32_t nodeId, XmAdNodeInfo* ou
  * @retval XM_DOMAIN 求值点落在算子的定义域之外（如 `log` 的非正参数）。
  * @retval XM_UNSUPPORTED 该算子在本构型不支持求导。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
+ * @retval XM_OOM 求值缓冲分配失败（失败时不写任何出参）。
  * @note **原值与朴素求值逐位相同**：求值严格按节点编号顺序执行原算子，AD 不改动
  *       原函数的运算次序（13 篇 §4.2 第 5 条）。
  * @note **`err` 的取值**：当前构型**未接入横切-V 的球 / 区间算术** ⇒ 导数与原值

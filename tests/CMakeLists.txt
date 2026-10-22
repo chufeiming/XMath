@@ -72,6 +72,7 @@ add_executable(xmath_tests
     Unit/Autodiff/TestAutodiffForward.cpp
     Unit/Autodiff/TestAutodiffReverse.cpp
     Unit/Autodiff/TestAutodiffOperator.cpp
+    Unit/Autodiff/TestAutodiffAllocFailure.cpp
     Unit/Platform/TestPlatformArray.cpp
     Unit/Platform/TestPlatformSerialize.cpp
     Unit/Platform/TestPlatformProbe.cpp
