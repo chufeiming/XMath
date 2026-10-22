@@ -122,7 +122,7 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
         "allow", "Autodiff", "Special",
         "AD 覆盖 L7 全族：导数规则属于算子，不属类型（24 篇 §3；21 篇）"),
     CrossLayerEntry(
-        "allow", "Special", "NumberTheory/NumTheory",
+        "allow", "Special", "NumberTheory",
         "L7 调用 L1 的数论原语（28 篇 D-13）：ζ/η/L 的函数实现全在 L7，"
         "L1 只出数论原语（Bernoulli 模算法 / Dirichlet 字符算术 / 整数级数工具）"
         "⇒ 原语供给，不是同一函数两处实现"),
@@ -157,6 +157,42 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
         "L8 的统计检验用 Γ/erf（24 篇 §3；负责人裁定新增 2026-10-20）："
         "KS 检验的 p 值需正则化不完全 Γ、正态 CDF 需 erf ⇒ L8 实际依赖 L7 "
         "⇒ 依赖方向向下（层号大 = 依赖小，8 > 7），合法"),
+    # ── 基座类型依赖（各层 → Core）：只取**类型与错误码宏**，不调用 Core 的任何函数。
+    #    登记理由（负责人裁定 2026-10-22）：各层公共头 include `XMath/Core/Status.h`
+    #    （`XmStatus` 与错误码宏）与 `Core/Precision.h`（精度常量）⇒ 这是**基座类型
+    #    依赖**而非能力依赖。实测：L8 的 `src/Stats/**` 对 `XmMem_*` / `XmArena_*` /
+    #    `XmStatus_Text` / `XmVersion_*` 命中 0 ⇒ 未调用 Core 的任何函数。
+    #    **若将来某层开始调用 Core 的函数** ⇒ 该调用须**单独登记**（并触发 D-13
+    #    的单一实现点审查），不得借这条泛化登记蒙混。
+    CrossLayerEntry(
+        "allow", "Linalg", "Core",
+        "L3 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+    CrossLayerEntry(
+        "allow", "Numeric", "Core",
+        "L6 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+    CrossLayerEntry(
+        "allow", "Special", "Core",
+        "L7 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+    CrossLayerEntry(
+        "allow", "Sparse", "Core",
+        "L4 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+    CrossLayerEntry(
+        "allow", "Stats", "Core",
+        "L8 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+    CrossLayerEntry(
+        "allow", "Geometry", "Core",
+        "L10 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+    CrossLayerEntry(
+        "allow", "Geometry", "Special",
+        "28 篇 D-25 裁定的 L10 → L7 向下依赖：Delaunay 的最小内角量改调 "
+        "XmSpecial_Atan2（层内**不另造**一份超越函数 ⇒ D-13）；"
+        "负责人裁定 2026-10-22 登记（此前只在 28 篇有、24 篇未登记 ⇒ 每次运行被点名）"),
 )
 
 # 24 篇 §3 在册例外表的位置（两处一致的核对基准）。
