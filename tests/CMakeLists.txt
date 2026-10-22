@@ -1,15 +1,16 @@
 # ╔══════════════════════════════════════════════════════════════════════════╗
 # ║  XMath — 工业级数学库内核引擎                                                ║
-# ║  文件:   tests/CMakeLists.txt                                               ║
-# ║  职责:   建 xmath_tests 可执行 + 注册 ctest                                   ║
-# ║  说明:   源文件**显式逐个登记**（不用 glob）——漏登记的后果是该用例永不   ║
-# ║          编译，且只在"确有调用方"时才暴露，表现为"覆盖悄悄消失"             ║
-# ║  变更:   2026-10-21  rev2  登记 L7 进阶七族套件 + 新增独立可执行文件      ║
-# ║          xmath_special_ref_adv_tests（进阶七族的 MPFR 逐点对账）           ║
-# ║          2026-10-22  rev3  登记 L1 / L4 / L8 的 12 个套件并链接三个新层  ║
-# ║          （三层的套件文件此前已在盘上但**未登记**⇒ 覆盖从未执行）
-#          2026-10-22  rev4  预登记 M4 波次九个套件（L5/L9/L11）并链接三层
-#          （文件名与入口符号由层负责人先冻结 ⇒ 组员只交付套件文件本体）      ║
+# ║  文件:   tests/CMakeLists.txt                                                ║
+# ║  职责:   建 xmath_tests 可执行 + 注册 ctest                                  ║
+# ║  说明:   源文件**显式逐个登记**（不用 glob）——漏登记的后果是该用例永不       ║
+# ║          编译，且只在"确有调用方"时才暴露，表现为"覆盖悄悄消失"              ║
+# ║  变更:   2026-10-21  rev2  登记 L7 进阶七族套件 + 新增独立可执行文件         ║
+# ║          xmath_special_ref_adv_tests（进阶七族的 MPFR 逐点对账）             ║
+# ║          2026-10-22  rev3  登记 L1 / L4 / L8 的 12 个套件并链接三个新层      ║
+# ║          （三层的套件文件此前已在盘上但**未登记**⇒ 覆盖从未执行）            ║
+# ║          2026-10-22  rev4  预登记 M4 波次九个套件（L5/L9/L11）并链接三层     ║
+# ║          2026-10-22  rev5  登记 L0-Core 的 CoreLayout 套件（W15 交卷）       ║
+# ║          （文件名与入口符号由层负责人先冻结 ⇒ 组员只交付套件文件本体）       ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 
 add_executable(xmath_tests
@@ -17,6 +18,7 @@ add_executable(xmath_tests
     Unit/Base/TestHeaders.cpp
     Unit/Base/TestNegPath.cpp
     Unit/Base/TestPrecision.cpp
+    Unit/Core/TestCoreLayout.cpp
     Unit/Arith/TestArithHeaders.cpp
     Unit/Arith/TestArithNegPath.cpp
     Unit/Arith/TestArithProperties.cpp

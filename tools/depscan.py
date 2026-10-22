@@ -173,7 +173,10 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
     CrossLayerEntry(
         "allow", "Linalg", "Core",
         "L3 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
-        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+        "不调用 Core 的任何**算法**函数），并调用其**分配原语** XmMem_Alloc / "
+        "XmMem_Free（实测 src/Linalg/Internal/XmI_Linalg.h 1 个 TU）⇒ 让分配失败"
+        "可报告为 XM_OOM（28 篇 D-45 ④ / D-47 ⑦：原文本「不调用 Core 的任何函数」"
+        "**与事实不符**，已订正）"),
     CrossLayerEntry(
         "allow", "Numeric", "Core",
         "L6 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"

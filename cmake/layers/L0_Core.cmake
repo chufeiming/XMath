@@ -6,6 +6,8 @@
 #  变更:   2026-10-20  rev1  初版（骨架期）
 #           2026-10-20  rev2  L0-T1：登记 L0 Core 六个实现源文件；下发浮点策略
 #                             与可选后端的编译期布尔宏（公共头据此分派）
+#           2026-10-23  rev3  登记 src/Core/Base/Layout.cpp（W15：行 ↔ 列主序
+#                             内存重排原语；L11 改为向下调用它）
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -18,6 +20,7 @@ set(XM_SRC_L0_CORE
     src/Core/Base/Diag.cpp
     src/Core/Base/Thread.cpp
     src/Core/Base/Class.cpp
+    src/Core/Base/Layout.cpp
     )
 
 target_sources(xmath_core PRIVATE ${XM_SRC_L0_CORE})

@@ -58,7 +58,7 @@
 
 # ── L0 底座 ───────────────────────────────────────────────────────────────────
 L0Arith | PLANNED | XmArith_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 任意精度与定点算术（04 篇）；精确算术入口按 03 篇 §8 范式 1 的例外不带误差界，故本族暂不对账
-L0Core | PLANNED | XmCore_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 状态码/内存/诊断/版本/线程/精度策略底座，非数值族
+L0Core | REFERENCED | XmCore_* | none | - | XmCore_CopyColumnMajorToRowMajor;XmCore_CopyRowMajorToColumnMajor | XmCore_CopyColumnMajorToRowMajorBytes#view | TBD | TBD | TBD | TBD | - | - | - | 状态码/内存/诊断/版本/线程/精度策略底座 + 行↔列主序重排原语（15 篇 §1.3 裁定归 L0-Core）。两个带 XmErrBound 出参的入口是位精确搬运（只复制元素、无算术、无舍入 ⇒ 误差恒为 0，err 恒为 {0,0}）⇒ numcheck 的标量点值探针模型不适用：入参是缓冲指针与矩阵尺寸，不是标量；且位精确搬运的参照就是它自己。判据形态落在层内参照测试 tests/Unit/Core/TestCoreLayout.cpp（逐元素位模式相等 + 带隙毒值 + 往返逐位还原 + 与 L11 的 XmPlatform_ViewFromColumnMajor 交叉对账）。字节宽度泛型入口不带误差界出参，按 view 类别豁免（28 篇 D-47 ①）
 # ── L1 / L2 ───────────────────────────────────────────────────────────────────
 L1NumberTheory | REFERENCED | XmNumberTheory_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 数论·多项式·有限域（05 篇）；精确型入口不带误差界。**状态 REFERENCED 的理由**：本族唯一的数值入口 XmNumberTheory_BernoulliF64 的入参是**下标**（int32_t n），而 numcheck 的标量点值探针只喂 (x) / (x,y) 两个 double 入参 ⇒ 探针模型**装不进去**（把下标塞进 double 只能取到个位下标，覆盖面是假的）；该入口的强参照在层内 —— tests/Unit/NumberTheory/TestNumberTheoryBernoulli.cpp 用**纯整数二进制长除法**构造正确舍入值（**不经过浮点除法** ⇒ 与被测的硬件浮点除法在算法层面独立 ⇒ ULP 距离必须恰为 0）⇒ 登记 REFERENCED（备注里的路径由门禁 stat 校验，不是逃逸口）
 L2Symbolic | PLANNED | XmSymbolic_* | none | - | auto | - | TBD | TBD | TBD | TBD | - | - | - | 符号代数对接（06 篇）

@@ -19,13 +19,15 @@
  *
  *      **R4 重排原语的归属（诚实登记）**：按 15 篇 §1.3 的裁定，行 ↔ 列主序
  *      的**转换原语**应归 `Core/Layout.h`（L0-Core），以免 L3 的 LAPACK 后端
- *      反向依赖 L11（24 篇 §4 禁向上依赖）。实测（2026-10-22）：
- *      `include/XMath/Core/Layout.h` **尚不存在** ⇒ 本层先在层内实现平台侧的
- *      这**一处**重排，供调用方 / 绑定路径使用。L0 落地 `Core/Layout.h` 后，
- *          **只需把 `CopyColumnMajorToRowMajor()` 的函数体改为向下调用 Core 的
- *      原语**（单点替换）⇒ 不会留下第二份实现。
+ *      反向依赖 L11（24 篇 §4 禁向上依赖）。实测（2026-10-23）：
+ *      `include/XMath/Core/Layout.h` **已落地** ⇒ 本层的重排**改为向下调用**
+ *      `XmCore_CopyColumnMajorToRowMajorBytes()`（L0-Core 的宽度泛型原语），
+ *      **本文件不再持有第二份重排实现**（单一实现点：00 篇 §3.2 / D-13）。
+ *      ⚠ 本层支持多种 dtype（F32 / F64 / I32 / I64 / BOOL）⇒ 调用**宽度泛型**
+ *      的字节档而非 f64 档；f64 档是 Core 的**精度档**入口（见 Core/Layout.h）。
  *------------------------------------------------------------------------------
- *  依赖:   platform/interop（公共面）、platform/internal（层内基元）
+ *  依赖:   platform/interop（公共面）、platform/internal（层内基元）、
+ *          core/layout（行 ↔ 列主序重排原语，唯一的重排实现点）
  *  导出:   XmPlatform_ViewFromRowMajor、XmPlatform_ViewFromColumnMajor
  *  不变量: 交入的视图 owner / retain / release 恒为 NULL；lda < cols 一律判
  *          XM_BAD_PARAM；失败路径一律不写出参
@@ -33,12 +35,14 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L11-T1：L11 数值平台——外部缓冲区交入）
+ *      2026-10-23  rev2  重排原语改为**向下调用** `Core/Layout.h` 的宽度泛型
+ *                        原语 ⇒ 删除本层内的那份重排实现（全仓只留一份）
  *============================================================================*/
 #include "XMath/Platform/Interop.h"
 
-#include "Internal/PlatformInternal.h"
+#include "XMath/Core/Layout.h"
 
-#include <cstring>
+#include "Internal/PlatformInternal.h"
 
 namespace {
 
@@ -72,21 +76,6 @@ XmStatus CheckForeign(const XmForeignView* foreign, int64_t* count)
         *count = n;
     }
     return XM_OK;
-}
-
-/// 列主序 → 行主序的**唯一**重排实现点（见文件头 R4）
-/// @note 外部缓冲区是**宿主序**（调用方自己的内存）⇒ 这里只做字节搬运，
-///       不做任何字节序转换（字节序归一只属于序列化格式）。
-void CopyColumnMajorToRowMajor(const uint8_t* src, int64_t rows, int64_t cols, int64_t lda,
-                                int32_t width, uint8_t* dst)
-{
-    for (int64_t r = 0; r < rows; ++r) {
-        for (int64_t c = 0; c < cols; ++c) {
-            const int64_t srcOff = (c * lda + r) * static_cast<int64_t>(width);
-            const int64_t dstOff = (r * cols + c) * static_cast<int64_t>(width);
-            std::memcpy(dst + dstOff, src + srcOff, static_cast<size_t>(width));
-        }
-    }
 }
 
 } /* namespace */
@@ -150,10 +139,15 @@ extern "C" XmStatus XmPlatform_ViewFromColumnMajor(const XmForeignView* foreign,
     }
 
     if (need > 0) {
-        CopyColumnMajorToRowMajor(static_cast<const uint8_t*>(foreign->data), foreign->rows,
-                                   foreign->cols, foreign->lda,
-                                   xm::platform::DTypeWidth(foreign->dtype),
-                                   static_cast<uint8_t*>(dst));
+        /* 重排**向下委托**给 L0-Core 的布局原语（唯一实现点，见文件头 R4）。
+           本层支持多种 dtype ⇒ 调用**宽度泛型**的字节档；f64 档是 Core 的
+           精度档入口（Core/Layout.h），此处不需要它。 */
+        const XmStatus copySt = XmCore_CopyColumnMajorToRowMajorBytes(foreign->data, foreign->rows,
+                                                                      foreign->cols, foreign->lda,
+                                                                      width, dst);
+        if (!XM_SUCCEEDED(copySt)) {
+            return copySt;                            // 失败不写出参（22 篇 §3.1）
+        }
     }
 
     XmArrayView view{};
