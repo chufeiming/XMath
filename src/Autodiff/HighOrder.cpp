@@ -45,8 +45,6 @@
 #include "Autodiff/Internal/Eval.h"
 #include "XMath/Autodiff/HighOrder.h"
 
-#include <vector>
-
 namespace {
 
 /// 取被求导的输出节点（< 0 ⇒ 最后一个被标记的输出）
@@ -82,6 +80,11 @@ XmStatus XmAdGraph_Hessian(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdE
         return XM_BAD_PARAM;
     }
     const int32_t n = g->inputCount;
+    /* Hessian 需要 n × n 个分量 ⇒ 尺寸乘积必须在 64 位下校验（22 篇 §4：禁 `int`
+     * 参与尺寸计算、尺寸乘积溢出必须检测）。溢出 ⇒ 判坏参数，**不**去申请内存。 */
+    if ((n > 0) && (n > (INT32_MAX / n))) {
+        return XM_BAD_PARAM;
+    }
     const int32_t need = n * n;
     st = xm::ad::AdCheckEvalResult(res, need);
     if (!XM_SUCCEEDED(st)) {
@@ -99,24 +102,40 @@ XmStatus XmAdGraph_Hessian(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdE
         return st;
     }
 
-    /* n 次 Hessian-向量积 ⇒ n × n 的行主序矩阵 */
-    std::vector<double> hvp;
-    std::vector<double> direction(static_cast<size_t>(n), 0.0);
+    /* n 次 Hessian-向量积 ⇒ n × n 的行主序矩阵。
+     * 长度 = 输入数 ⇒ 由调用方决定、无可证上界 ⇒ 经 Core 的分配原语申请并判
+     * NULL；分配失败 ⇒ XM_OOM（25 篇 §3；28 篇 D-45 ③）。 */
+    xm::ad::AdBuf<double> hvp;
+    xm::ad::AdBuf<double> direction;
+    st = direction.Assign(n);
+    if (!XM_SUCCEEDED(st)) {
+        xm::ad::AdGraphLeaveEval(gc);
+        return st;
+    }
+    /* 结果先落本地缓冲 ⇒ 中途失败**不写** `res->out`（22 篇 §3.1：失败不写出参） */
+    xm::ad::AdBuf<double> hess;
+    st = hess.Assign(need);
+    if (!XM_SUCCEEDED(st)) {
+        xm::ad::AdGraphLeaveEval(gc);
+        return st;
+    }
     xm::ad::AdEvalStats stats{};
     for (int32_t j = 0; j < n; ++j) {
         for (int32_t k = 0; k < n; ++k) {
-            direction[static_cast<size_t>(k)] = 0.0;
+            direction[k] = 0.0;
         }
-        direction[static_cast<size_t>(j)] = 1.0;
-        st = xm::ad::AdEvalHessianVector(g, req->inputs, outNode, direction.data(), hvp, &stats);
+        direction[j] = 1.0;
+        st = xm::ad::AdEvalHessianVector(g, req->inputs, outNode, direction.Data(), hvp, &stats);
         if (!XM_SUCCEEDED(st)) {
             xm::ad::AdGraphLeaveEval(gc);
             return st;
         }
         for (int32_t i = 0; i < n; ++i) {
-            res->out[static_cast<size_t>(i) * static_cast<size_t>(n) + static_cast<size_t>(j)] =
-                hvp[static_cast<size_t>(i)];
+            hess[i * n + j] = hvp[i];
         }
+    }
+    for (int32_t k = 0; k < need; ++k) {
+        res->out[k] = hess[k];
     }
     res->nOut = need;
 
@@ -189,7 +208,7 @@ XmStatus XmAdGraph_HigherOrder(const XmAdGraph* g, const XmAdEvalRequest* req, X
         return st;
     }
 
-    std::vector<double> hvp;
+    xm::ad::AdBuf<double> hvp;
     xm::ad::AdEvalStats stats{};
     st = xm::ad::AdEvalHessianVector(g, req->inputs, outNode, req->direction, hvp, &stats);
     if (!XM_SUCCEEDED(st)) {
@@ -200,12 +219,12 @@ XmStatus XmAdGraph_HigherOrder(const XmAdGraph* g, const XmAdEvalRequest* req, X
         /* d²f/dv² = v^T·(H·v) */
         double acc = 0.0;
         for (int32_t i = 0; i < n; ++i) {
-            acc += req->direction[i] * hvp[static_cast<size_t>(i)];
+            acc += req->direction[i] * hvp[i];
         }
         res->out[0] = acc;
     } else {
         for (int32_t i = 0; i < n; ++i) {
-            res->out[i] = hvp[static_cast<size_t>(i)];
+            res->out[i] = hvp[i];
         }
     }
     res->nOut = need;

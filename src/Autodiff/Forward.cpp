@@ -74,15 +74,15 @@ XmStatus XmAdGraph_Directional(const XmAdGraph* g, const XmAdEvalRequest* req, X
         return st;
     }
 
-    std::vector<double> values;
-    std::vector<double> tangents;
+    xm::ad::AdBuf<double> values;
+    xm::ad::AdBuf<double> tangents;
     xm::ad::AdEvalStats stats{};
     st = xm::ad::AdEvalDirectional(g, req->inputs, req->direction, values, tangents, &stats);
     if (!XM_SUCCEEDED(st)) {
         xm::ad::AdGraphLeaveEval(gc);
         return st;
     }
-    res->out[0] = tangents[static_cast<size_t>(outNode)];
+    res->out[0] = tangents[outNode];
     res->nOut = 1;
 
     xm::ad::AdWriteUnverified(err, info);

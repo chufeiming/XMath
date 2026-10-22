@@ -69,8 +69,8 @@ XmStatus XmAdGraph_Gradient(const XmAdGraph* g, const XmAdEvalRequest* req, XmAd
         return st;
     }
 
-    std::vector<double> values;  /* tape：原值驻留 */
-    std::vector<double> adjoints;
+    xm::ad::AdBuf<double> values;  /* tape：原值驻留 */
+    xm::ad::AdBuf<double> adjoints;
     xm::ad::AdEvalStats stats{};
     st = xm::ad::AdEvalGradient(g, req->inputs, outNode, xm::ad::AdValueMode::Store, values, adjoints,
                                 &stats);
@@ -79,7 +79,7 @@ XmStatus XmAdGraph_Gradient(const XmAdGraph* g, const XmAdEvalRequest* req, XmAd
         return st;
     }
     for (int32_t j = 0; j < g->inputCount; ++j) {
-        res->out[j] = adjoints[static_cast<size_t>(g->inputs[j])];
+        res->out[j] = adjoints[g->inputs[j]];
     }
     res->nOut = need;
 

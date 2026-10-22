@@ -195,9 +195,13 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
         "XM_OOM（28 篇 D-45 ④：原文本「不调用 Core 的任何函数」**与事实不符**，已订正）"),
     CrossLayerEntry(
         "allow", "Autodiff", "Core",
-        "L9 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**），"
-        "并为让不透明对象的分配失败可报告为 XM_OOM 而调用 Core 的**分配原语**"
-        "（XmMem_Alloc / XmMem_Free / XmMem_Realloc；28 篇 D-45 ④ / D-46 ②）"),
+        "L9 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
+        "不调用 Core 的任何**算法**函数），并为让不透明对象与求值临时缓冲的分配失败"
+        "可报告为 XM_OOM 而调用 Core 的**分配原语** XmMem_Alloc / XmMem_Free / "
+        "XmMem_Realloc（实测 src/Autodiff/** 共 3 个 TU = **直接调用点**，代码口径；"
+        "另有 7 个 TU 经层内 AdBuf 助手**传递**经 Core 分配 ⇒ 登记口径取直接调用点，"
+        "与 Sparse 7 / Numeric 2 / Linalg 1 / Optim 1 同口径；28 篇 D-45 ④ / D-46 ② / "
+        "D-51：原文本「2 个 TU」**与事实不符**，已订正）"),
     CrossLayerEntry(
         "allow", "Optim", "Core",
         "L5 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"

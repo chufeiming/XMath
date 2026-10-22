@@ -73,7 +73,13 @@ XmStatus RuleValueF64(XmAdOp op, int32_t argc, const double* primal, double* val
 XmStatus RuleValueF32(XmAdOp op, int32_t argc, const double* primal, double* valueOut, void* userData)
 {
     (void)userData;
-    ScratchBuf<float> buf(argc);
+    /* 暂存：变元元数算子（`XM_AD_OP_SUM`）超栈时才向 Core 申请 ⇒ 分配失败
+     * 必须可报告为 `XM_OOM`（25 篇 §3；28 篇 D-45 ③）。 */
+    XmStatus stScratch = XM_OK;
+    ScratchBuf<float> buf(argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch;
+    }
     for (int32_t i = 0; i < argc; ++i) {
         buf.data[i] = static_cast<float>(primal[i]);
     }
@@ -97,7 +103,11 @@ XmStatus RuleForwardF64(XmAdOp op, int32_t argc, const double* primal, const dou
     if (!XM_SUCCEEDED(dom)) {
         return dom;
     }
-    ScratchBuf<xm::ad::Jet<double>> args(argc);
+    XmStatus stScratch = XM_OK;
+    ScratchBuf<xm::ad::Jet<double>> args(argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch;
+    }
     for (int32_t i = 0; i < argc; ++i) {
         args.data[i] = xm::ad::Jet<double>{primal[i], tangentIn[i]};
     }
@@ -111,7 +121,11 @@ XmStatus RuleForwardF64(XmAdOp op, int32_t argc, const double* primal, const dou
         return st;
     }
     /* 族级算子：对偶数代数无实例化 ⇒ 退回解析偏导点积 */
-    ScratchBuf<double> p(argc);
+    XmStatus stScratch2 = XM_OK;
+    ScratchBuf<double> p(argc, stScratch2);
+    if (!XM_SUCCEEDED(stScratch2)) {
+        return stScratch2;
+    }
     const XmStatus st2 = xm::ad::OpPartials<double>(op, argc, primal, p.data);
     if (!XM_SUCCEEDED(st2)) {
         return st2;
@@ -129,7 +143,11 @@ XmStatus RuleReverseF64(XmAdOp op, int32_t argc, const double* primal, const dou
                         double* adjInAccum, void* userData)
 {
     (void)userData;
-    ScratchBuf<double> p(argc);
+    XmStatus stScratch = XM_OK;
+    ScratchBuf<double> p(argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch;
+    }
     const XmStatus st = xm::ad::OpPartials<double>(op, argc, primal, p.data);
     if (!XM_SUCCEEDED(st)) {
         return st;
@@ -149,11 +167,18 @@ XmStatus RuleForwardF32(XmAdOp op, int32_t argc, const double* primal, const dou
     if (!XM_SUCCEEDED(dom)) {
         return dom;
     }
-    ScratchBuf<float> buf(argc);
+    XmStatus stScratch = XM_OK;
+    ScratchBuf<float> buf(argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch;
+    }
     for (int32_t i = 0; i < argc; ++i) {
         buf.data[i] = static_cast<float>(primal[i]);
     }
-    ScratchBuf<xm::ad::Jet<float>> args(argc);
+    ScratchBuf<xm::ad::Jet<float>> args(argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch;
+    }
     for (int32_t i = 0; i < argc; ++i) {
         args.data[i] = xm::ad::Jet<float>{buf.data[i], static_cast<float>(tangentIn[i])};
     }
@@ -167,7 +192,11 @@ XmStatus RuleForwardF32(XmAdOp op, int32_t argc, const double* primal, const dou
         return st;
     }
     /* 族级算子：f32 档的偏导走 f64 入口再降精度（族入口只有双精度） */
-    ScratchBuf<float> p(argc);
+    XmStatus stScratch2 = XM_OK;
+    ScratchBuf<float> p(argc, stScratch2);
+    if (!XM_SUCCEEDED(stScratch2)) {
+        return stScratch2;
+    }
     const XmStatus st2 = xm::ad::OpPartials<float>(op, argc, buf.data, p.data);
     if (!XM_SUCCEEDED(st2)) {
         return st2;
@@ -185,11 +214,18 @@ XmStatus RuleReverseF32(XmAdOp op, int32_t argc, const double* primal, const dou
                         double* adjInAccum, void* userData)
 {
     (void)userData;
-    ScratchBuf<float> buf(argc);
+    XmStatus stScratch = XM_OK;
+    ScratchBuf<float> buf(argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch;
+    }
     for (int32_t i = 0; i < argc; ++i) {
         buf.data[i] = static_cast<float>(primal[i]);
     }
-    ScratchBuf<float> p(argc);
+    ScratchBuf<float> p(argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch;
+    }
     const XmStatus st = xm::ad::OpPartials<float>(op, argc, buf.data, p.data);
     if (!XM_SUCCEEDED(st)) {
         return st;

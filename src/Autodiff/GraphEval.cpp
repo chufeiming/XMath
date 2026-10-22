@@ -73,14 +73,9 @@ XmStatus RecomputeValue(const XmAdGraph* g, const double* inputs, int32_t nodeId
         *out = inputs[node.inputIndex];
         return XM_OK;
     }
-    ScratchBuf<double> argBuf(node.argc);
-    for (int32_t i = 0; i < node.argc; ++i) {
-        const int32_t argId = g->argPool[node.argOffset + i];
-        const XmStatus st = RecomputeValue(g, inputs, argId, &argBuf.data[i]);
-        if (!XM_SUCCEEDED(st)) {
-            return st;
-        }
-    }
+    /* 先查规则、再开暂存：变元元数算子（`XM_AD_OP_SUM`）的元数无上界 ⇒ 未查表就
+     * 申请内存 ⇒ 一个未注册的变元算子会把"本该立刻报未注册"变成"先申请几 GB"。
+     * 规则查表失败仍是 XM_AD_UNREGISTERED（13 篇 §4.4：显式失败，禁止静默）。 */
     const XmAdRuleEntry* rule = nullptr;
     const XmStatus st = LookupRule(g, node.op, &rule);
     if (!XM_SUCCEEDED(st)) {
@@ -88,6 +83,18 @@ XmStatus RecomputeValue(const XmAdGraph* g, const double* inputs, int32_t nodeId
     }
     if (rule->hasValue == 0u) {
         return XM_UNSUPPORTED;
+    }
+    XmStatus stScratch = XM_OK;
+    ScratchBuf<double> argBuf(node.argc, stScratch);
+    if (!XM_SUCCEEDED(stScratch)) {
+        return stScratch; /* XM_OOM：分配失败必须被处理（25 篇 §3） */
+    }
+    for (int32_t i = 0; i < node.argc; ++i) {
+        const int32_t argId = g->argPool[node.argOffset + i];
+        const XmStatus stArg = RecomputeValue(g, inputs, argId, &argBuf.data[i]);
+        if (!XM_SUCCEEDED(stArg)) {
+            return stArg;
+        }
     }
     return rule->value(node.op, node.argc, argBuf.data, out, nullptr);
 }
@@ -97,26 +104,26 @@ XmStatus RecomputeValue(const XmAdGraph* g, const double* inputs, int32_t nodeId
 namespace xm {
 namespace ad {
 
-XmStatus AdEvalPrimal(const XmAdGraph* g, const double* inputs, std::vector<double>& values,
+XmStatus AdEvalPrimal(const XmAdGraph* g, const double* inputs, AdBuf<double>& values,
                       AdEvalStats* stats)
 {
     const int32_t n = g->nodeCount;
-    values.assign(static_cast<size_t>(n), 0.0);
+    /* 长度 = 节点数 ⇒ **由调用方决定**、无可证上界 ⇒ 只能经 Core 的分配原语
+     * 申请并显式判 NULL（28 篇 D-45 ③）；分配失败 ⇒ XM_OOM（25 篇 §3）。 */
+    const XmStatus stAlloc = values.Assign(n);
+    if (!XM_SUCCEEDED(stAlloc)) {
+        return stAlloc;
+    }
     int64_t branchTaken = 0;
     for (int32_t i = 0; i < n; ++i) {
-        const size_t idx = static_cast<size_t>(i);
         const XmAdGraphNode& node = g->nodes[i];
         if (node.isConstant != 0u) {
-            values[idx] = node.constant;
+            values[i] = node.constant;
             continue;
         }
         if (node.isInput != 0u) {
-            values[idx] = inputs[node.inputIndex];
+            values[i] = inputs[node.inputIndex];
             continue;
-        }
-        ScratchBuf<double> argBuf(node.argc);
-        for (int32_t k = 0; k < node.argc; ++k) {
-            argBuf.data[k] = values[static_cast<size_t>(g->argPool[node.argOffset + k])];
         }
         const XmAdRuleEntry* rule = nullptr;
         const XmStatus st = LookupRule(g, node.op, &rule);
@@ -129,12 +136,20 @@ XmStatus AdEvalPrimal(const XmAdGraph* g, const double* inputs, std::vector<doub
         if (rule->hasValue == 0u) {
             return XM_UNSUPPORTED;
         }
+        XmStatus stScratch = XM_OK;
+        ScratchBuf<double> argBuf(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
+        }
+        for (int32_t k = 0; k < node.argc; ++k) {
+            argBuf.data[k] = values[g->argPool[node.argOffset + k]];
+        }
         double v = 0.0;
         const XmStatus st2 = rule->value(node.op, node.argc, argBuf.data, &v, nullptr);
         if (!XM_SUCCEEDED(st2)) {
             return st2;
         }
-        values[idx] = v;
+        values[i] = v;
     }
     if (stats != nullptr) {
         stats->nodeCount = n;
@@ -144,7 +159,7 @@ XmStatus AdEvalPrimal(const XmAdGraph* g, const double* inputs, std::vector<doub
 }
 
 XmStatus AdEvalDirectional(const XmAdGraph* g, const double* inputs, const double* direction,
-                           std::vector<double>& values, std::vector<double>& tangents,
+                           AdBuf<double>& values, AdBuf<double>& tangents,
                            AdEvalStats* stats)
 {
     const int32_t n = g->nodeCount;
@@ -159,24 +174,19 @@ XmStatus AdEvalDirectional(const XmAdGraph* g, const double* inputs, const doubl
     if (!XM_SUCCEEDED(st0)) {
         return st0;
     }
-    tangents.assign(static_cast<size_t>(n), 0.0);
+    const XmStatus stAlloc = tangents.Assign(n);
+    if (!XM_SUCCEEDED(stAlloc)) {
+        return stAlloc;
+    }
     for (int32_t i = 0; i < n; ++i) {
-        const size_t idx = static_cast<size_t>(i);
         const XmAdGraphNode& node = g->nodes[i];
         if (node.isConstant != 0u) {
-            tangents[idx] = 0.0;
+            tangents[i] = 0.0;
             continue;
         }
         if (node.isInput != 0u) {
-            tangents[idx] = direction[node.inputIndex];
+            tangents[i] = direction[node.inputIndex];
             continue;
-        }
-        ScratchBuf<double> argBuf(node.argc);
-        ScratchBuf<double> tanBuf(node.argc);
-        for (int32_t k = 0; k < node.argc; ++k) {
-            const size_t aidx = static_cast<size_t>(g->argPool[node.argOffset + k]);
-            argBuf.data[k] = values[aidx];
-            tanBuf.data[k] = tangents[aidx];
         }
         const XmAdRuleEntry* rule = nullptr;
         const XmStatus st = LookupRule(g, node.op, &rule);
@@ -186,18 +196,32 @@ XmStatus AdEvalDirectional(const XmAdGraph* g, const double* inputs, const doubl
         if (rule->hasForward == 0u) {
             return XM_UNSUPPORTED;
         }
+        XmStatus stScratch = XM_OK;
+        ScratchBuf<double> argBuf(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
+        }
+        ScratchBuf<double> tanBuf(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
+        }
+        for (int32_t k = 0; k < node.argc; ++k) {
+            const int32_t aidx = g->argPool[node.argOffset + k];
+            argBuf.data[k] = values[aidx];
+            tanBuf.data[k] = tangents[aidx];
+        }
         double t = 0.0;
         const XmStatus st2 = rule->forward(node.op, node.argc, argBuf.data, tanBuf.data, &t, nullptr);
         if (!XM_SUCCEEDED(st2)) {
             return st2;
         }
-        tangents[idx] = t;
+        tangents[i] = t;
     }
     return XM_OK;
 }
 
 XmStatus AdEvalGradient(const XmAdGraph* g, const double* inputs, int32_t outputNode, AdValueMode mode,
-                         std::vector<double>& values, std::vector<double>& adjoints, AdEvalStats* stats)
+                         AdBuf<double>& values, AdBuf<double>& adjoints, AdEvalStats* stats)
 {
     const int32_t n = g->nodeCount;
     if (mode == AdValueMode::Store) {
@@ -206,28 +230,22 @@ XmStatus AdEvalGradient(const XmAdGraph* g, const double* inputs, int32_t output
             return st;
         }
     } else {
-        values.assign(static_cast<size_t>(n), 0.0);
+        const XmStatus st = values.Assign(n);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
     }
-    adjoints.assign(static_cast<size_t>(n), 0.0);
-    adjoints[static_cast<size_t>(outputNode)] = 1.0;
+    const XmStatus stAdj = adjoints.Assign(n);
+    if (!XM_SUCCEEDED(stAdj)) {
+        return stAdj;
+    }
+    adjoints[outputNode] = 1.0;
 
     int64_t branchTaken = 0;
     for (int32_t i = n - 1; i >= 0; --i) {
         const XmAdGraphNode& node = g->nodes[i];
         if ((node.isConstant != 0u) || (node.isInput != 0u)) {
             continue;
-        }
-        ScratchBuf<double> argBuf(node.argc);
-        for (int32_t k = 0; k < node.argc; ++k) {
-            const int32_t argId = g->argPool[node.argOffset + k];
-            if (mode == AdValueMode::Store) {
-                argBuf.data[k] = values[static_cast<size_t>(argId)];
-            } else {
-                const XmStatus st = RecomputeValue(g, inputs, argId, &argBuf.data[k]);
-                if (!XM_SUCCEEDED(st)) {
-                    return st;
-                }
-            }
         }
         const XmAdRuleEntry* rule = nullptr;
         const XmStatus st = LookupRule(g, node.op, &rule);
@@ -240,19 +258,37 @@ XmStatus AdEvalGradient(const XmAdGraph* g, const double* inputs, int32_t output
         if (rule->hasReverse == 0u) {
             return XM_UNSUPPORTED;
         }
-        ScratchBuf<double> accum(node.argc);
+        XmStatus stScratch = XM_OK;
+        ScratchBuf<double> argBuf(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
+        }
+        for (int32_t k = 0; k < node.argc; ++k) {
+            const int32_t argId = g->argPool[node.argOffset + k];
+            if (mode == AdValueMode::Store) {
+                argBuf.data[k] = values[argId];
+            } else {
+                const XmStatus stArg = RecomputeValue(g, inputs, argId, &argBuf.data[k]);
+                if (!XM_SUCCEEDED(stArg)) {
+                    return stArg;
+                }
+            }
+        }
+        ScratchBuf<double> accum(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
+        }
         for (int32_t k = 0; k < node.argc; ++k) {
             accum.data[k] = 0.0;
         }
         const XmStatus st2 =
-            rule->reverse(node.op, node.argc, argBuf.data, &adjoints[static_cast<size_t>(i)],
-                          accum.data, nullptr);
+            rule->reverse(node.op, node.argc, argBuf.data, &adjoints[i], accum.data, nullptr);
         if (!XM_SUCCEEDED(st2)) {
             return st2;
         }
         /* 累加顺序固定（节点编号逆序 × 入边序）⇒ 同输入下梯度逐位可复现 */
         for (int32_t k = 0; k < node.argc; ++k) {
-            const size_t aidx = static_cast<size_t>(g->argPool[node.argOffset + k]);
+            const int32_t aidx = g->argPool[node.argOffset + k];
             adjoints[aidx] += accum.data[k];
         }
     }
@@ -264,26 +300,34 @@ XmStatus AdEvalGradient(const XmAdGraph* g, const double* inputs, int32_t output
 }
 
 XmStatus AdEvalHessianVector(const XmAdGraph* g, const double* inputs, int32_t outputNode,
-                             const double* direction, std::vector<double>& hvp, AdEvalStats* stats)
+                             const double* direction, AdBuf<double>& hvp, AdEvalStats* stats)
 {
     using JetT = Jet<double>;
     const int32_t n = g->nodeCount;
 
     /* ── 阶段一：对偶数前向（值 + 一阶切向量） ── */
-    std::vector<JetT> jets(static_cast<size_t>(n));
+    AdBuf<JetT> jets;
+    XmStatus stAlloc = jets.Assign(n);
+    if (!XM_SUCCEEDED(stAlloc)) {
+        return stAlloc;
+    }
     for (int32_t i = 0; i < n; ++i) {
         const XmAdGraphNode& node = g->nodes[i];
         if (node.isConstant != 0u) {
-            jets[static_cast<size_t>(i)] = JetT{node.constant, 0.0};
+            jets[i] = JetT{node.constant, 0.0};
             continue;
         }
         if (node.isInput != 0u) {
-            jets[static_cast<size_t>(i)] = JetT{inputs[node.inputIndex], direction[node.inputIndex]};
+            jets[i] = JetT{inputs[node.inputIndex], direction[node.inputIndex]};
             continue;
         }
-        ScratchBuf<JetT> argBuf(node.argc);
+        XmStatus stScratch = XM_OK;
+        ScratchBuf<JetT> argBuf(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
+        }
         for (int32_t k = 0; k < node.argc; ++k) {
-            argBuf.data[k] = jets[static_cast<size_t>(g->argPool[node.argOffset + k])];
+            argBuf.data[k] = jets[g->argPool[node.argOffset + k]];
         }
         JetT out{};
         const XmStatus st = OpValue<JetT>(node.op, node.argc, argBuf.data, &out);
@@ -291,23 +335,34 @@ XmStatus AdEvalHessianVector(const XmAdGraph* g, const double* inputs, int32_t o
             /* 族级算子无对偶数实例化 ⇒ 高阶路径判不支持（不假装支持） */
             return st;
         }
-        jets[static_cast<size_t>(i)] = out;
+        jets[i] = out;
     }
 
     /* ── 阶段二：对偶数伴随反向 ⇒ H·v ── */
-    std::vector<JetT> adj(static_cast<size_t>(n), JetT{0.0, 0.0});
-    adj[static_cast<size_t>(outputNode)] = JetT{1.0, 0.0};
+    AdBuf<JetT> adj;
+    stAlloc = adj.Assign(n);
+    if (!XM_SUCCEEDED(stAlloc)) {
+        return stAlloc;
+    }
+    adj[outputNode] = JetT{1.0, 0.0};
     int64_t branchTaken = 0;
     for (int32_t i = n - 1; i >= 0; --i) {
         const XmAdGraphNode& node = g->nodes[i];
         if ((node.isConstant != 0u) || (node.isInput != 0u)) {
             continue;
         }
-        ScratchBuf<JetT> argBuf(node.argc);
-        for (int32_t k = 0; k < node.argc; ++k) {
-            argBuf.data[k] = jets[static_cast<size_t>(g->argPool[node.argOffset + k])];
+        XmStatus stScratch = XM_OK;
+        ScratchBuf<JetT> argBuf(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
         }
-        ScratchBuf<JetT> partials(node.argc);
+        for (int32_t k = 0; k < node.argc; ++k) {
+            argBuf.data[k] = jets[g->argPool[node.argOffset + k]];
+        }
+        ScratchBuf<JetT> partials(node.argc, stScratch);
+        if (!XM_SUCCEEDED(stScratch)) {
+            return stScratch;
+        }
         const XmStatus st = OpPartials<JetT>(node.op, node.argc, argBuf.data, partials.data);
         if (!XM_SUCCEEDED(st)) {
             return st;
@@ -318,14 +373,17 @@ XmStatus AdEvalHessianVector(const XmAdGraph* g, const double* inputs, int32_t o
             ++branchTaken;
         }
         for (int32_t k = 0; k < node.argc; ++k) {
-            const size_t aidx = static_cast<size_t>(g->argPool[node.argOffset + k]);
-            adj[aidx] = adj[aidx] + partials.data[k] * adj[static_cast<size_t>(i)];
+            const int32_t aidx = g->argPool[node.argOffset + k];
+            adj[aidx] = adj[aidx] + partials.data[k] * adj[i];
         }
     }
 
-    hvp.assign(static_cast<size_t>(g->inputCount), 0.0);
+    const XmStatus stHvp = hvp.Assign(g->inputCount);
+    if (!XM_SUCCEEDED(stHvp)) {
+        return stHvp;
+    }
     for (int32_t j = 0; j < g->inputCount; ++j) {
-        hvp[static_cast<size_t>(j)] = adj[static_cast<size_t>(g->inputs[j])].d;
+        hvp[j] = adj[g->inputs[j]].d;
     }
     if (stats != nullptr) {
         stats->nodeCount = n;
@@ -425,7 +483,7 @@ XmStatus XmAdGraph_Evaluate(const XmAdGraph* g, const XmAdEvalRequest* req, XmAd
         return st;
     }
 
-    std::vector<double> values;
+    xm::ad::AdBuf<double> values;
     xm::ad::AdEvalStats stats{};
     st = xm::ad::AdEvalPrimal(g, req->inputs, values, &stats);
     if (!XM_SUCCEEDED(st)) {
@@ -433,7 +491,7 @@ XmStatus XmAdGraph_Evaluate(const XmAdGraph* g, const XmAdEvalRequest* req, XmAd
         return st;
     }
     for (int32_t i = 0; i < g->outputCount; ++i) {
-        res->out[i] = values[static_cast<size_t>(g->outputs[i])];
+        res->out[i] = values[g->outputs[i]];
     }
     res->nOut = g->outputCount;
 

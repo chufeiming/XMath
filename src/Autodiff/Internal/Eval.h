@@ -16,8 +16,11 @@
  *      原值与朴素求值**逐位相同**；反向扫描按编号逆序 ⇒ 伴随累加次序固定
  *      ⇒ 同输入下梯度**逐位可复现**（13 篇 §4.2）。
  *
- *      **R3 临时缓冲用栈上的 `std::vector`**：自动存储对象，不涉及堆分配 ⇒
- *      不受"不透明对象必须 POD"的约束（见 GraphInternal.h 盒式头 R2）。
+ *      **R3 求值缓冲走 Core 的分配原语**：求值需要长度 = 节点数 / 输入数的缓冲
+ *      ⇒ 长度**由调用方决定**、无可证上界 ⇒ 不可走"有界分配"路线 ⇒ 只能经
+ *      `XmMem_Alloc` 申请并**显式判 NULL**（28 篇 D-45 ③；25 篇 §3：分配失败
+ *      必须被处理，不是进程终止）。本层**零标准库动态容器**（见 GraphInternal.h
+ *      盒式头 R2）。
  *------------------------------------------------------------------------------
  *  依赖:   autodiff/internal/graphinternal、autodiff/graph
  *  导出:   xm::ad（内部 C++ 面；不承诺 ABI）
@@ -27,6 +30,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（L9 落地：求值内核共享声明）
+ *      2026-10-23  rev2  求值缓冲由标准库动态容器改为经 Core 分配原语申请、
+ *                       显式判 NULL 的 `AdBuf`（分配失败 ⇒ XM_OOM）
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_INTERNAL_EVAL_H
 #define XMATH_AUTODIFF_INTERNAL_EVAL_H
@@ -34,7 +39,6 @@
 #include "Autodiff/Internal/GraphInternal.h"
 
 #include <cstdint>
-#include <vector>
 
 namespace xm {
 namespace ad {
@@ -62,8 +66,10 @@ enum class AdValueMode {
  * @param[in]  inputs 输入节点的值（长度 = 输入节点数）。
  * @param[out] values 各节点的原值（长度 = 节点数）；失败时不保证已写。
  * @param[out] stats  统计量；可为 NULL。
+ * @note `values` 的长度 = 节点数 ⇒ 由调用方决定、无可证上界 ⇒ 内部经 Core
+ *       的分配原语申请并显式判 NULL；分配失败 ⇒ `XM_OOM`。
  */
-XmStatus AdEvalPrimal(const XmAdGraph* g, const double* inputs, std::vector<double>& values,
+XmStatus AdEvalPrimal(const XmAdGraph* g, const double* inputs, AdBuf<double>& values,
                       AdEvalStats* stats);
 
 /**
@@ -76,7 +82,7 @@ XmStatus AdEvalPrimal(const XmAdGraph* g, const double* inputs, std::vector<doub
  * @param[out] stats     统计量；可为 NULL。
  */
 XmStatus AdEvalDirectional(const XmAdGraph* g, const double* inputs, const double* direction,
-                           std::vector<double>& values, std::vector<double>& tangents, AdEvalStats* stats);
+                           AdBuf<double>& values, AdBuf<double>& tangents, AdEvalStats* stats);
 
 /**
  * @brief 反向（伴随）求值：原值阶段 + 伴随回传。[INTERNAL]
@@ -89,7 +95,7 @@ XmStatus AdEvalDirectional(const XmAdGraph* g, const double* inputs, const doubl
  * @param[out] stats      统计量；可为 NULL。
  */
 XmStatus AdEvalGradient(const XmAdGraph* g, const double* inputs, int32_t outputNode, AdValueMode mode,
-                         std::vector<double>& values, std::vector<double>& adjoints, AdEvalStats* stats);
+                         AdBuf<double>& values, AdBuf<double>& adjoints, AdEvalStats* stats);
 
 /**
  * @brief 高阶路径：对偶数前向 + 对偶数伴随反向 ⇒ Hessian-向量积。[INTERNAL]
@@ -103,7 +109,7 @@ XmStatus AdEvalGradient(const XmAdGraph* g, const double* inputs, int32_t output
  *       里的规则是已定型的双精度函数指针（13 篇 / HighOrder.h 盒式头 R3）。
  */
 XmStatus AdEvalHessianVector(const XmAdGraph* g, const double* inputs, int32_t outputNode,
-                             const double* direction, std::vector<double>& hvp, AdEvalStats* stats);
+                             const double* direction, AdBuf<double>& hvp, AdEvalStats* stats);
 
 /**
  * @brief 校验求值请求（结构大小 / 输入元数 / 图是否已终结化）。[INTERNAL]
