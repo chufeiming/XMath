@@ -316,10 +316,10 @@ XmStatus XmGpu_BatchApply(const XmGpuPolicy* policy, const double* in, int64_t c
 
 | 情形 | 返回 | 出参 | 备注 |
 |---|---|---|---|
-| 无 GPU 设备 | `XM_OK` | 写结果 + `flags |= FALLBACK_CPU` | **不是失败**（透明回退，§4.4）|
+| 无 GPU 设备 | `XM_OK` | 写结果 + `flags \|= FALLBACK_CPU` | **不是失败**（透明回退，§4.4）|
 | `requireDevice = 1` 且无设备 | `XM_UNSUPPORTED` | 全不写 | 调用方明确要求"必须在 GPU 上" |
 | 精度自检失败且 `requireFullPrecision = 1` | `XM_UNSUPPORTED` | 全不写 | 不允许降精度出结果（§4.2）|
-| 精度自检失败且未要求 | `XM_OK` | 写结果 + `flags |= REDUCED_PRECISION` + 诊断 | 诚实标注降精度 |
+| 精度自检失败且未要求 | `XM_OK` | 写结果 + `flags \|= REDUCED_PRECISION` + 诊断 | 诚实标注降精度 |
 | 策略参数非法（`batchSize` 非法 / `count < 0`）| `XM_BAD_PARAM` | 全不写 | |
 | 设备内存分配失败 | `XM_OOM` | 全不写 | FATAL（与数值失效严格分开）|
 | 设备丢失 / 上下文失效（驱动级错误）| `XM_GPU_DEVICE_LOST`（本层段内码）| 全不写 | 段内码在公共头定义，编号永不复用（01 篇 §6）|

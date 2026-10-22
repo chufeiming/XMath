@@ -3,22 +3,28 @@ r"""
 XMath — 工业级数学库内核引擎
 文件:   tools/plancheck.py
 模块:   门禁 G4（结构检查）
-职责:   L007 盒式头 / L014 守卫名三轮 / 目录扇出 / 文档索引一致性 / 公共头↔实现镜像
+职责:   L007 盒式头 / L014 守卫名三轮 / 目录扇出 / 文档索引一致性 / 设计稿表格结构 / 公共头↔实现镜像
 版权:   Copyright (c) 2026 XMath Project, Apache-2.0
 说明:
    本门禁管**结构**，不管代码风格（那是 lint.py 的事）。
-   五件判据：
+   六件判据：
      ① L007 盒式头七字段 + 识别串（与 lint.py 同一实现，不复制第二份）；
      ② L014 守卫名三轮判定（形态 → 唯一性 → 路径派生）；
      ③ 目录扇出阈值（src 软 8/硬 12、include 软 12/硬 20、tests+tools 软 8/硬 12、
         **tools/gates 软 16/硬 24**）；
      ④ **文档索引一致性**（XMath 专属，XK 没有）：txt/XMath/00 总纲 §7 的索引表
         与 txt/XMath/ 实际 .md 文件逐一对齐；
-     ⑤ **公共头 ↔ 实现镜像（函数级）**（XMath 专属）：公共头的每个公开函数声明
+     ⑤ **设计稿表格结构一致性**（XMath 专属，2026-10-23 新增）：同一张表的每一行
+        的**未转义竖线数**必须与表头一致（内容里的竖线须写成 `\|`）⇒ 否则该行会被
+        markdown **撕裂成更多列**、渲染错列；
+     ⑥ **公共头 ↔ 实现镜像（函数级）**（XMath 专属）：公共头的每个公开函数声明
         必须在 src/ 有定义，或在头里被显式标注"未实现"。
-   ①②③ 是"结构债"的三种经典形态；④⑤ 是**文档与代码互相钉死**的两道——
+   ①②③ 是"结构债"的三种经典形态；④⑤⑥ 是**文档与代码互相钉死**的三道——
    XK 的 plancheck 只做结构检查，文档索引表与实际文件可以长期对不上而不被发现。
-   **⑤ 的声明抽取器不在本文件里**（rev2 起）：它取自 tools/gates/ghostapi.py，
+   **⑤ 的必要性**：markdown 表格用竖线分列 ⇒ 单元格里的绝对值记号 `|f'|`、C 的 `||`、
+   位或 `flags |=` 会被当成列分隔符 ⇒ **行数不变、内容不少**，读者看到的却是列与列
+   对不上 ⇒ 而**任何门禁都看不见它**（门禁不看 markdown 渲染）⇒ ⇒ 必须机器化。
+   **⑥ 的声明抽取器不在本文件里**（rev2 起）：它取自 tools/gates/ghostapi.py，
    **单一真值源**——两件门禁各写一套解析器，必然出现"这个门禁说 110、那个门禁
    说 130"的静默分叉，而分叉的方向恰好是"少查的那件门禁全绿"。
    **抗 TOCTOU（rev3）**：门禁与并行组员同时跑在同一棵树上，组员删文件会让
@@ -652,6 +658,73 @@ def check_doc_index(root: str, cache: Optional[xmfs.XmSourceCache] = None
     return errors, warns, notes
 
 
+# ── ⑥ 设计稿表格结构一致性（XMath 专属） ──────────────────────────────────
+# 未转义竖线 = 不被反斜杠转义的 `|`（GFM 里 `\|` 渲染成字面竖线 ⇒ 不分列）。
+RE_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+# 表格行：整行以 `|` 开头、以 `|` 结尾（允许首尾空白）。
+RE_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+
+
+def check_doc_tables(root: str, cache: Optional[xmfs.XmSourceCache] = None
+                     ) -> Tuple[List[Issue], List[Issue], List[str]]:
+    """设计稿**表格结构一致性**：同一张表的每一行的**未转义竖线数**必须相同。
+
+    为什么要这条判据（2026-10-23 负责人实测，全仓 **15 行**命中）：markdown 表格
+    用**竖线**分列 ⇒ 单元格内容里的**未转义竖线**（绝对值记号 `|f'|` / `|c_{n−1}|`、
+    C 的 `||`、位或 `flags |=`）会被**当成列分隔符** ⇒ 该行被撕裂成更多列 ⇒
+    **渲染错列**。⇒ 这类缺陷**行数不变、内容不少**（文件照样"有内容"），读者看到的
+    却是**列与列对不上**的表；⇒ 而**任何门禁都看不见它**（门禁不看 markdown 渲染）
+    ⇒ ⇒ 必须有机器判据，否则它会随每次改文档**复发**。
+
+    口径：
+      ① **未转义**竖线（`\\|` 不计）⇒ 与 GFM 的渲染规则一致；
+      ② **表块** = **连续**的表格行（中间不隔空行）⇒ 两张相邻表不会被并成一张；
+      ③ 表头的未转义竖线数即该表列数 ⇒ 每行必须与表头一致（多或少都判红）。
+    """
+    if cache is None:
+        cache = new_cache()
+    errors: List[Issue] = []
+    warns: List[Issue] = []
+    notes: List[str] = []
+    doc_dir = os.path.join(root, "txt", "XMath")
+    if not os.path.isdir(doc_dir):
+        return errors, warns, notes
+
+    listed = [("txt/XMath/%s" % name, os.path.join(doc_dir, name))
+              for name in sorted(os.listdir(doc_dir)) if name.endswith(".md")]
+    n_tables = 0
+    for rel_doc, full in cache.existing_set(listed):
+        raw = cache.get(rel_doc, full)
+        if raw is None:
+            continue
+        lines = raw.split("\n")
+        i = 0
+        while i < len(lines):
+            if not RE_TABLE_ROW.match(lines[i]):
+                i += 1
+                continue
+            j = i
+            block: List[Tuple[int, str]] = []
+            while j < len(lines) and RE_TABLE_ROW.match(lines[j]):
+                block.append((j + 1, lines[j]))
+                j += 1
+            if len(block) >= 2:
+                n_tables += 1
+                head_n = len(RE_UNESCAPED_PIPE.findall(block[0][1]))
+                for (ln_no, ln) in block[1:]:
+                    got = len(RE_UNESCAPED_PIPE.findall(ln))
+                    if got != head_n:
+                        errors.append(Issue(
+                            rel_doc, ln_no, "DOCTBL", "ERROR",
+                            "表格行的未转义竖线数 %d ≠ 表头 %d（单元格内容里的竖线"
+                            "须转义为 `\\|`，否则该行会被 markdown 撕裂成更多列、"
+                            "渲染错列）" % (got, head_n)))
+            i = j
+    notes.append("设计稿表格结构：扫描 %d 篇、%d 张表，逐表比对表头与各行的"
+                 "未转义竖线数" % (len(listed), n_tables))
+    return errors, warns, notes
+
+
 # ── ⑤ 公共头 ↔ 实现镜像（函数级，XMath 专属） ─────────────────────────────
 
 RE_DEF = r"\b%s\s*\([^;{]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{"
@@ -1181,6 +1254,39 @@ def selftest() -> int:
         expect(any("无对应文件" in e.detail for e in errors),
                "DOCIDX-P2：索引登记但文件缺失应判红")
 
+    # ── 设计稿表格结构（未转义竖线 ⇒ 渲染错列） ──────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_tbl_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n| 判据 | 值 |\n|---|---|\n"
+               "| 残差 | `|f'|` |\n")
+        errors, _w, _n = check_doc_tables(tmp)
+        expect(any(e.rule == "DOCTBL" for e in errors),
+               "DOCTBL-P1：单元格里未转义的竖线应判红（会撕裂成更多列）")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_tbl2_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n| 判据 | 值 |\n|---|---|\n"
+               "| 残差 | `\\|f'\\|` |\n")
+        errors, _w, _n = check_doc_tables(tmp)
+        expect(not any(e.rule == "DOCTBL" for e in errors),
+               "DOCTBL-N1：转义成 `\\|` 的竖线不应判红")
+
+    with tempfile.TemporaryDirectory(prefix="xmath_plan_tbl3_") as tmp:
+        d = os.path.join(tmp, "txt", "XMath")
+        os.makedirs(d)
+        _write(os.path.join(d, "00_总纲与架构设计.md"),
+               "# 00\n\n| 判据 | 值 |\n|---|---|\n"
+               "| 残差 | 0 |\n\n"
+               "| 另一张表 | 值 |\n|---|---|\n"
+               "| 独立表 | 1 |\n")
+        errors, _w, _n = check_doc_tables(tmp)
+        expect(not any(e.rule == "DOCTBL" for e in errors),
+               "DOCTBL-N2：两张被空行隔开的表不应被并成一张")
+
     # ── 公共头 ↔ 实现镜像（函数级） ───────────────────────────────────────
     with tempfile.TemporaryDirectory(prefix="xmath_plan_mirror_") as tmp:
         inc = os.path.join(tmp, "include", "XMath", "Core")
@@ -1485,6 +1591,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     errors += doc_err
     warns += doc_warn
     notes += doc_notes
+    tbl_err, tbl_warn, tbl_notes = check_doc_tables(root, cache)
+    errors += tbl_err
+    warns += tbl_warn
+    notes += tbl_notes
     mir_err, mir_warn, mir_notes = check_mirror(root, cache)
     errors += mir_err
     warns += mir_warn
