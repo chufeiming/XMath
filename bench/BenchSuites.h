@@ -8,7 +8,8 @@
  *------------------------------------------------------------------------------
  *  说明:
  *      **按层分文件登记**：18 篇 §2 的黄金基准集按层分组（B-01…B-07 属 L7、
- *      B-08…B-12 属 L6、B-13/B-14 属 L3、B-17/B-18 属 L10、B-20 属 L0-Arith）
+ *      B-08…B-12 属 L6、B-13/B-14 属 L3、B-15/B-16 属 L8、B-17/B-18 属 L10、
+ *      B-20 属 L0-Arith、B-21 属横切-V、B-22 属 L11）
  *      ⇒ 每个域一个文件，源文件在 `bench/CMakeLists.txt` **逐个显式登记**
  *      （禁 glob：新基准不被察觉 ⇒ 该基准的回归永远不会被发现）。
  *
@@ -17,12 +18,14 @@
  *------------------------------------------------------------------------------
  *  依赖:   bench/BenchHarness.h（Report 类型）
  *  导出:   xmbench::runSpecialBench / runNumericBench / runLinalgBench /
- *          runGeometryBench / runArithBench
+ *          runGeometryBench / runArithBench / runStatsBench / runVerifyBench /
+ *          runPlatformBench
  *  不变量: ① 入口不写 stdout（只经 Report 输出）；② 入口不产生文件作用域可变状态；
  *          ③ 失败或未实现的族只登记说明行，不产出读数
  *  线程:   单线程（基准按 18 篇 §1.1 单线程测）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  补 B-15/B-16（L8）、B-21（横切-V）、B-22（L11）四个入口声明
  *      2026-10-21  rev1  初版（B-xx 黄金基准集的各域入口声明）
  *============================================================================*/
 #ifndef XMATH_BENCH_SUITES_H
@@ -46,6 +49,15 @@ void runGeometryBench(Report& rep);
 
 /// L0-Arith 任意精度：B-20
 void runArithBench(Report& rep);
+
+/// L8 随机数与统计：B-15、B-16
+void runStatsBench(Report& rep);
+
+/// 横切-V 可验证计算：B-21
+void runVerifyBench(Report& rep);
+
+/// L11 数值平台与互操作：B-22
+void runPlatformBench(Report& rep);
 
 }  // namespace xmbench
 
