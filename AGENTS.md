@@ -53,13 +53,16 @@
 ## 5. 构建与门禁
 
 ```bash
-cmake --preset dev && cmake --build build -j      # 零警告（-Werror）
-ctest --test-dir build --output-on-failure         # 全绿
+# 目录口径的唯一真值源 = CMakePresets.json 的 binaryDir（dev ⇒ build/dev）
+cmake --preset dev && cmake --build build/dev -j    # 零警告（-Werror）
+ctest --test-dir build/dev --output-on-failure      # 全绿
 python tools/verify.py --root .                    # 全部门禁
 python tools/verify.py --list                      # 门禁清单（CMake 依赖其格式）
 ```
 
+- ⚠ **别把构建目录写成 `build/`**：`dev` 预设的 `binaryDir` 是 `build/dev`。写成 `build/` 会得到「configure 报 OK、随后 build 报 *not a CMake build directory*」的假象（2026-10-22 实测）。`tools/build_wsl.sh` 已改为**从 `CMakePresets.json` 读目录口径**，并在 configure 后强制校验 `CMakeCache.txt` 确实落在目标目录。
 - ⚠ **本机 Windows PATH 上没有 cmake / g++**；完整工具链在 **WSL**（GCC 15 / CMake 4.x / Ninja）。PowerShell→WSL 传参有引号陷阱 ⇒ **把逻辑写成仓库内脚本**（`tools/build_wsl.sh`）再 `wsl -d <发行版> -- bash /mnt/e/MiniMax/XMath/tools/build_wsl.sh`。
+- ⚠ **并行时构建目录必须隔离**：给脚本显式传 `BUILD_DIR`（如 `BUILD_DIR=/mnt/e/MiniMax/XMath/build/r3-w5`）⇒ 脚本会走「直接 configure 到该目录」而不是 `cmake --preset`（预设目录是固定的，走预设会让 configure 与 build 分家）。
 - **退出码 `2` = SKIPPED，绝不等于通过**（01 篇 §9 第 11 条）。
 - 改门禁阈值是**受审计的变更**（写明理由与旧值），不是"调到不红为止"。
 
