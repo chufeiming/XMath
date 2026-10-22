@@ -83,6 +83,10 @@ int XmTest_SparseGraph_Run(void);
 int XmTest_SparseOrdering_Run(void);
 /* L8 的四个套件入口带 C 链接（组员在头文件里用 extern "C" 声明）⇒
    此处的前置声明必须同规格，否则链接期符号不匹配（表现为 undefined reference）。 */
+extern "C" int XmTest_StatsContract_Run(void);
+extern "C" int XmTest_StatsPrng_Run(void);
+extern "C" int XmTest_StatsStream_Run(void);
+extern "C" int XmTest_StatsDistribution_Run(void);
 
 int main(int argc, char** argv)
 {
@@ -132,6 +136,10 @@ int main(int argc, char** argv)
         {"SparseStorage", XmTest_SparseStorage_Run},
         {"SparseGraph", XmTest_SparseGraph_Run},
         {"SparseOrdering", XmTest_SparseOrdering_Run},
+        {"StatsContract", XmTest_StatsContract_Run},
+        {"StatsPrng", XmTest_StatsPrng_Run},
+        {"StatsStream", XmTest_StatsStream_Run},
+        {"StatsDistribution", XmTest_StatsDistribution_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);

@@ -57,6 +57,10 @@ add_executable(xmath_tests
     Unit/Sparse/TestSparseStorage.cpp
     Unit/Sparse/TestSparseGraph.cpp
     Unit/Sparse/TestSparseOrdering.cpp
+    Unit/Stats/TestStatsContract.cpp
+    Unit/Stats/TestStatsPrng.cpp
+    Unit/Stats/TestStatsStream.cpp
+    Unit/Stats/TestStatsDistribution.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用
@@ -87,6 +91,7 @@ target_link_libraries(xmath_tests PRIVATE xmath_numtheory)
 target_link_libraries(xmath_tests PRIVATE xmath_sparse)
 
 # L8-随机数与统计套件（契约 / PRNG / 流分离 / 分布）要链接随机数与统计层
+target_link_libraries(xmath_tests PRIVATE xmath_stats)
 
 # ── L7 特殊函数的 O1 逐点对账（MPFR 参照，21 篇 §4.1 的 O1 强 oracle）─────────
 # MPFR **不是**本库的运行时依赖（ADR-3：零强制外部依赖）⇒ 参照测试是**独立**
