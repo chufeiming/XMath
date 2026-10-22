@@ -116,6 +116,12 @@ class CrossLayerEntry(NamedTuple):
 
 CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
     CrossLayerEntry(
+        "allow", "Platform", "Core",
+        "平台层调用底座设施是**角色使然**（28 篇 D-42 ②）：24 篇 §2 的 Platform 行"
+        "本就写明依赖面 = Core/（平台层不实现数学）⇒ 内存分配等底座设施正是 Core 的"
+        "职责、而平台层正是调用它的那个层 ⇒ 与数学层的「只取类型与宏、不调用 Core "
+        "函数」**不同类**（两类例外在册文本里可区分）"),
+    CrossLayerEntry(
         "allow", "Stats", "Special/Gamma",
         "分布采样用 Γ：伽马/卡方/二项的精确采样需要 Γ 与 Lanczos 级数（24 篇 §3）"),
     CrossLayerEntry(
