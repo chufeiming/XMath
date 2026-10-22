@@ -1107,6 +1107,11 @@ RE_ALIGNAS_FIELD = re.compile(r"^alignas\s*\(\s*([0-9]+)\s*\)\s*")
 RE_ARRAY_FIELD = re.compile(
     r"^(?P<pre>.*?)\b(?P<name>[A-Za-z_]\w*)\s*(?P<dims>(?:\[[^\]]*\])+)\s*$")
 RE_PLAIN_FIELD = re.compile(r"^(?P<type>.*?)\b(?P<name>[A-Za-z_]\w*)\s*$")
+# **成员初始化器**：`= <expr>` 形式（首字符非 `=` ⇒ 排除 `==`）与**纯花括号**形式
+# （`XmStatsBitGenerator bitgen { }` ⇒ C++11 的 brace-initializer）。
+# 两者都**不改变结构体布局** ⇒ 解析布局前剥掉（否则整条成员被记成"未建模"缺口）。
+RE_FIELD_EQ_INIT = re.compile(r"^(?P<head>.*?)\s*=\s*(?P<init>[^=].*)$")
+RE_FIELD_BRACE_INIT = re.compile(r"^(?P<head>.*?)\s*\{.*\}\s*$")
 RE_FNPTR_FIELD = re.compile(
     r"^(?P<pre>.*?)\(\s*\*\s*(?P<name>[A-Za-z_]\w*)\s*\)\s*\((?P<args>.*)\)$")
 RE_FNPTR_TYPEDEF = re.compile(
@@ -1186,7 +1191,17 @@ def parse_field(decl: Sequence[Tok], where: str
     m = RE_FNPTR_FIELD.match(text)
     if m:
         return Field(text, "fnptr", m.group("name"), 1, align), None
-    m = RE_ARRAY_FIELD.match(text)
+    # **成员初始化器**（`= {}` / `= 0` / `= nullptr` / 纯花括号 `bitgen { }`）
+    # **不改变布局** ⇒ 剥掉再解析；剥不动的（head 仍解析不了）⇒ 落回原始 text 报错
+    # ⇒ 诊断信息里保留原声明。
+    head = text
+    m_eq = RE_FIELD_EQ_INIT.match(head)
+    if m_eq:
+        head = m_eq.group("head").strip()
+    m_br = RE_FIELD_BRACE_INIT.match(head)
+    if m_br:
+        head = m_br.group("head").strip()
+    m = RE_ARRAY_FIELD.match(head)
     if m:
         dims = re.findall(r"\[([^\]]*)\]", m.group("dims"))
         count = 1
@@ -1200,7 +1215,7 @@ def parse_field(decl: Sequence[Tok], where: str
                 return None, "%s: 数组维度非常量，未建模：%s" % (where, text)
         return Field(text, m.group("pre").strip(), m.group("name"), count,
                      align), None
-    m = RE_PLAIN_FIELD.match(text)
+    m = RE_PLAIN_FIELD.match(head)
     if m:
         type_text = m.group("type").strip()
         if not type_text:

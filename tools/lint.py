@@ -44,6 +44,19 @@ XMath — 工业级数学库内核引擎
    是"判据失败"还是"工具崩了"——那是最坏的一类不可诊断失败。故读文件时**只吞
    FileNotFoundError**（跳过该文件并在报告里给一条汇总提示），权限/编码等其它
    IO 错误照旧抛出（吞掉它们等于把"读不到"伪装成"读过了"）。
+
+   **L013 的"局部"判定改用块种类（rev4）**：版本化结构（带 structSize）的
+   **局部裸声明**未初始化是 ERROR，但"局部"原先按**花括号深度 >= 1** 判定——
+   而 struct/class 的**成员声明**同样落在花括号里 ⇒ 按值内嵌一个版本化结构
+   必被误判（假阳性）。代价已经付过一次：08 篇 §L4 的 `XmGraph::adjacency`
+   为此把按值内嵌改成指针——那是**为工具的假阳性扭曲库代码**，方向错了。
+   rev4 起改按**块种类**判定：`file`（文件作用域）/ `ns`（namespace、
+   extern "C"）/ `type`（struct/class/union/enum 的体）/ `block`（函数体、
+   控制流块）；**最内层块是 `block` 才算局部声明**，最内层块是 `type` 是
+   **成员声明**，不属于本规则。判据强度不降：函数体内的裸声明（函数体直声明、
+   嵌套块、namespace 内函数、lambda、模板函数、类内成员函数）一律照旧判红，
+   并为此扩充了自检正反例——负控在 rev3 口径下**必失败**（见 selftest 的
+   L013-N*），故自检不是空的。
 依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）+ 同仓
         tools/gates/ghostapi.py（公开声明抽取器的**单一真值源**）
 导出:   CLI：lint.py --root <源码根> [--strict] [--bless <台账>] [--selftest]
@@ -51,7 +64,9 @@ XMath — 工业级数学库内核引擎
         3) 豁免降级只把 ERROR 变 WARN，绝不删除违规；
         4) 公开声明抽取器取不到时**判红**（判据失效的默认方向是保守的一侧，
         不是"没查就是过"）；
-        5) 文件在列举后消失 ⇒ 跳过并计数，**不得崩**（其它 IO 错误照旧抛出）。
+        5) 文件在列举后消失 ⇒ 跳过并计数，**不得崩**（其它 IO 错误照旧抛出）；
+        6) L013 的"局部"只认**最内层块种类=block**：成员声明（type 块）不判红、
+        函数体（block 块）照旧判红；块栈不配平时不崩也不放宽（按当时栈顶判定）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（门禁体系第一批骨架）。
@@ -60,6 +75,10 @@ XMath — 工业级数学库内核引擎
    2026-10-21  rev3  通用声明面上提到 ghostapi.scan_declarations（消灭第三套解析
                 器）+ Doxygen 邻接锚到语句首行（修跨行返回类型的假红）+ 抗 TOCTOU
                 （文件在列举后消失 ⇒ 跳过并计数，不崩）。
+   2026-10-22  rev4  L013 的"局部"判定从花括号深度改为**块种类**分类（成员声明
+                不再被误判为局部裸声明；按值内嵌与指针两种成员写法都不判红）
+                + 扩充 L013 自检（正控 8 形态 / 负控 9 形态 / 分类器单元用例
+                11 例；负控在 rev3 口径下必失败 ⇒ 自检咬得住旧缺陷）。
 ==============================================================================*/
 """
 
@@ -289,18 +308,211 @@ def collect_files(root: str) -> Tuple[List[Tuple[str, str]], List[Tuple[str, str
     return cpp, py
 
 
-def line_depths(code: str) -> List[int]:
-    """每行**行首**的花括号深度（挖空字符串后计算）。"""
-    depths: List[int] = []
-    depth = 0
-    for line in code.split("\n"):
-        depths.append(depth)
-        for ch in line:
+# ── 块种类分类（L013 判定"是不是在函数体里"的唯一入口）─────────────────────
+#
+# **为什么不用花括号深度**：深度 >= 1 只说明"在某对花括号里"，而 struct/class
+# 的**成员声明**同样落在花括号里 ⇒ 深度口径把成员声明当成"局部裸声明"，是假
+# 阳性（真实代价见盒式头说明 rev4：08 篇 L4 的 `XmGraph::adjacency` 为此把按值
+# 内嵌改成指针）。
+#
+# **口径**：维护一个**块种类栈**，四种块：
+#   file  —— 文件作用域（栈底）
+#   ns    —— namespace / extern "C" 的体
+#   type  —— struct/class/union/enum 的体（**成员声明**在此）
+#   block —— 函数体、控制流块（if/for/while/try/lambda/…）
+# 一行是不是"局部声明"，看**该行行首处最内层块的种类**：只有 `block` 才是。
+#
+# **行首语义与 rev3 保持一致**（深度口径也是取行首深度）：同一行里"开括号"
+# 与"声明"并存时，以行首状态为准。改这一条会把命中集从"成员"之外再扩一批，
+# 属于另一次判据变更，不在本次修订范围内。
+#
+# **变异测试替换点**：classify_block_head + block_scopes 是 L013"局部"判定的
+# **唯一入口**；把它换回 rev3 的花括号深度口径 ⇒ L013-N*（成员不判红）必须
+# 失败。判据只有一个入口 ⇒ 变异点唯一 ⇒ 变异结果可复现。
+
+BLOCK_FILE = "file"      # 文件作用域
+BLOCK_NS = "ns"          # namespace / extern "C"
+BLOCK_TYPE = "type"      # struct/class/union/enum 的体（成员声明）
+BLOCK_BLOCK = "block"    # 函数体、控制流块
+
+# 类型关键字（struct/class/union/enum）。取**最后一个**出现者之后的部分做判定：
+# `template <class T> struct X` 的最后一个类型关键字是 struct（⇒ type），
+# 而 `template <class T> void f()` 的最后一个是 class（其后是 " T> void f()"，
+# 不成形 ⇒ 不是 type ⇒ block）。
+RE_TYPE_KEYWORD = re.compile(r"\b(?:struct|class|union|enum)\b")
+
+# 类型定义的"尾部"：可选名字 + 可选 final + 可选基类子句。
+# 基类子句的 ":" 之后**不得**紧跟 ":"（`(?!:)`）——否则 "class X::method()"
+# 这类**成员函数定义**的尾部长成 ": :method()"，会被误判成类型定义（而它的
+# 体是函数体，必须是 block）。
+RE_TYPE_TAIL = re.compile(
+    r"^(?:\s+[A-Za-z_]\w*)?(?:\s+final)?(?:\s*:(?!:)\s*[^{;]*)?$")
+
+# namespace 的头部（`namespace xm`、`namespace xm::detail`、`namespace {`）。
+RE_NAMESPACE_HEAD = re.compile(r"^namespace\b")
+
+# extern 链接块的头部：`extern "C" {`。**只认"extern 后面没有别的东西"**：
+# `extern "C" void f() {` 是**带 C 链接的函数定义**，它的体是函数体（block），
+# 不是链接块（ns）——两者只差"extern 后面还有没有声明"。
+RE_EXTERN_BLOCK = re.compile(r'^extern\s*(?:"[^"]*")?\s*$')
+
+# `return {` / `return XmFoo{` —— 花括号是初始化列表，不是块。
+RE_RETURN_HEAD = re.compile(r"^(?:co_)?return(?:\s+[A-Za-z_]\w*)?$")
+
+# lambda 引入器结尾的头部：`[](int x)`、`[&x, y]`、`[](int x) mutable -> T`。
+# 头部以它结尾 ⇒ 这个 `{` 是 **lambda 体**（函数体）。
+# `(?<![\w\]])`：前面的 `[` 不得紧跟在标识符/方括号后（那是数组下标，不是捕获
+# 列表）。lambda 体可能在**括号内**（`std::sort(v, [](int a, int b) {…})`），
+# 所以这条判定必须排在"括号内一律是列表初始化"之前。
+RE_LAMBDA_TAIL = re.compile(
+    r"(?<![\w\]])\[[^\[\]]*\]\s*(\([^()]*\))?\s*(mutable\b)?\s*(->[^;{]*)?$")
+
+# 头部以标识符结尾（声明式列表初始化的候选：`XmFoo f{…}`、`std::vector<int> v{…}`）。
+RE_IDENT_TAIL = re.compile(r"[A-Za-z_]\w*$")
+
+# 独占头部的关键字：它们的 `{` 是**语句块**，不是列表初始化。
+BLOCK_HEAD_KEYWORDS = frozenset(
+    ("else", "do", "try", "catch", "requires", "noexcept"))
+
+
+def blank_directives(code: str) -> str:
+    """把预处理器指令整条挖空（`#` 开头的那条**逻辑行**，含 `\\` 续行）。
+
+    为什么：① 指令不是语句，混进"语句头部"会让 `namespace xm {` 的头部变成
+    "#include … namespace xm" ⇒ 以 `^` 为锚的头部判据失效；② 宏定义体里的
+    花括号**不是作用域**（宏在预处理阶段展开），把它计入块栈会污染嵌套关系。
+
+    行号必须与原文一一对应 ⇒ 只把非换行字符换成空格。
+    """
+    out = list(code)
+    i = 0
+    n = len(code)
+    line_start = True
+    while i < n:
+        ch = code[i]
+        if ch == "\n":
+            line_start = True
+            i += 1
+            continue
+        if line_start and ch == "#":
+            j = i
+            while j < n:
+                if code[j] == "\n":
+                    k = j - 1
+                    while k >= i and code[k] in " \t\r":
+                        k -= 1
+                    if k >= i and code[k] == "\\":
+                        j += 1                    # 反斜杠续行 ⇒ 指令未结束
+                        continue
+                    break
+                j += 1
+            for k in range(i, j):
+                if code[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        if ch not in " \t\r":
+            line_start = False
+        i += 1
+    return "".join(out)
+
+
+def classify_block_head(head: str, paren_depth: int = 0) -> Optional[str]:
+    """头部文本 ⇒ 块种类；返回 None 表示"初始化列表"（不成块、不入栈）。
+
+    head = "从上一个语句边界（`;` `{` `}`）到本个 `{` 之间的文本"（**含括号**：
+    括号是"这是函数不是列表初始化"的关键证据，去掉它会把函数定义误判成
+    声明式列表初始化）。
+
+    判定顺序（顺序本身是判据的一部分，改顺序要重跑全树差分）：
+      ① lambda 体 ⇒ block（`[](int x) {`）
+      ② 类型定义 ⇒ type（**成员声明**所在：`struct XmFoo {`）
+      ③ 头部以 `=` 或 `,` 结尾 ⇒ 初始化列表（不入栈）
+      ④ `return <标识符>` ⇒ 初始化列表（不入栈）
+      ⑤ `namespace` / `extern "C"` 链接块 ⇒ ns
+      ⑥ 括号内的 `{` ⇒ 初始化列表（C++ 里括号内只有列表初始化）
+      ⑦ 关键字独占的头（else / do / try / catch）⇒ block
+      ⑧ 头部以标识符结尾且全无括号 ⇒ 声明式列表初始化（`XmFoo f{…}`）
+      ⑨ 其余 ⇒ block（函数体 / 控制流块）
+    """
+    h = head.strip()
+    if not h:
+        return BLOCK_BLOCK
+    if RE_LAMBDA_TAIL.search(h):
+        return BLOCK_BLOCK                           # ① lambda 体
+    last_kw = None
+    for m in RE_TYPE_KEYWORD.finditer(h):
+        last_kw = m
+    if last_kw is not None and RE_TYPE_TAIL.match(h[last_kw.end():]):
+        return BLOCK_TYPE                           # ② 类型定义
+    if h.endswith("=") or h.endswith(","):
+        return None                                # ③ `= {` / `, {`
+    if RE_RETURN_HEAD.match(h):
+        return None                                # ④ `return {` / `return XmFoo{`
+    if RE_NAMESPACE_HEAD.match(h) or RE_EXTERN_BLOCK.match(h):
+        return BLOCK_NS                            # ⑤ namespace / extern "C"
+    if paren_depth > 0:
+        return None                                # ⑥ 括号内 ⇒ 列表初始化
+    if h in BLOCK_HEAD_KEYWORDS:
+        return BLOCK_BLOCK                          # ⑦ else / do / try / catch
+    if "(" not in h and RE_IDENT_TAIL.search(h):
+        return None                                # ⑧ `XmFoo f{…}`
+    return BLOCK_BLOCK                             # ⑨ 函数体 / 控制流块
+
+
+def block_scopes(code: str) -> List[Tuple[str, bool]]:
+    """每行的 (行首处最内层块的种类, 行首处是否处在初始化列表内部)。
+
+    行号对齐：第 i 项对应 `code.split("\\n")[i-1]` 的**行首**状态，条目数与
+    代码行数相等。
+
+    **初始化列表的 `{`/`}` 成对消化且不入栈**：否则列表内容会被当成"块内的
+    声明"，且深度被污染（`XmFoo f = { ... }` 的 `}` 会把外层的块弹掉）。
+
+    **入栈/出栈严格配对**：每个入栈的 `{` 必有一个出栈的 `}`；文件作用域多出
+    的 `}`（如条件编译残留）不出栈（栈底是 file，弹不动 ⇒ 无害）。
+    """
+    src = blank_directives(code)
+    scopes: List[Tuple[str, bool]] = [(BLOCK_FILE, False)]
+    stack: List[str] = [BLOCK_FILE]
+    head: List[str] = []
+    paren = 0                                   # 括号深度：括号内的 `;` 不是语句边界
+    skip = 0                                    # >0：正在吞掉一个初始化列表
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == "\n":
+            scopes.append((stack[-1], skip > 0))
+            i += 1
+            continue
+        if skip > 0:
             if ch == "{":
-                depth += 1
+                skip += 1
             elif ch == "}":
-                depth = depth - 1 if depth > 0 else 0
-    return depths
+                skip -= 1
+            i += 1
+            continue
+        head.append(ch)
+        if ch == "{":
+            kind = classify_block_head("".join(head[:-1]), paren)
+            if kind is None:                     # 初始化列表：不成块、不入栈
+                skip = 1
+            else:
+                stack.append(kind)
+            head = []
+        elif ch == "}":
+            if len(stack) > 1:
+                stack.pop()
+            head = []
+        elif ch == ";" and paren == 0:
+            head = []                            # 语句边界
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = paren - 1 if paren > 0 else 0
+        i += 1
+    return scopes
 
 
 # ── L002 公共头自由函数命名 ────────────────────────────────────────────────
@@ -753,16 +965,26 @@ def check_l013(rel: str, text: str, types: Set[str]) -> List[Violation]:
     **放行一种规范写法**：声明后紧跟 `memset(&f, 0, sizeof f)` 再逐字段赋值，
     是版本化结构的**正确用法**（零初始化 + 显式填版本号），判它红是假红。
     故看声明后 4 行内有没有对该变量的 memset 归零。
+
+    **"局部"按块种类判定（rev4）**：不是"花括号深度 >= 1"，而是"该行行首处
+    最内层块是 `block`"（函数体 / 控制流块）。struct/class/union/enum 的**成员
+    声明**处在 `type` 块里，不是局部声明，不归本规则管（rev3 口径把它们判红，
+    是假阳性，见盒式头说明）。namespace 作用域的声明同样不是局部声明。
     """
     code, _ = scan_source(text)
-    depths = line_depths(code)
+    scopes = block_scopes(code)
     lines = code.split("\n")
     out: List[Violation] = []
     for name in sorted(types):
         pat = re.compile(r"\b%s\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(=|\{|;)" % re.escape(name))
         for i, line in enumerate(lines, 1):
-            if depths[i - 1] < 1:
-                continue                       # 文件作用域/参数位置不算局部声明
+            if i - 1 >= len(scopes):
+                break
+            kind, in_init = scopes[i - 1]
+            if kind != BLOCK_BLOCK:
+                continue                       # 不是函数体/控制流块 ⇒ 不是局部声明
+            if in_init:
+                continue                       # 初始化列表内部不是声明
             m = pat.search(line)
             if not m:
                 continue
@@ -1226,6 +1448,103 @@ def selftest() -> int:
         if got != 1:
             failures += 1
             print("selftest FAILED L013-P1：版本化结构裸声明应命中 1 条，实得 %d 条" % got)
+
+    # ── L013 rev4：块种类分类（"成员声明"不得被当成"局部裸声明"）────────────
+    # 口径：L013 判"局部"不再用花括号深度（>= 1），改用**块种类**——行首处
+    # 最内层块是 block（函数体 / 控制流块）才算局部声明；最内层块是 type
+    # （struct/class/union/enum 的体）是**成员声明**，不属于本规则。
+    #
+    # **这些负控在 rev3 口径下必失败**（成员声明的深度 >= 1 ⇒ 被判红）⇒ 本组
+    # 自检真的咬住了 rev4 修掉的那个缺陷，不是空跑；正控则保证"改判据"没有
+    # 顺带放过真正的局部裸声明。
+    l013_types = {"XmVer"}
+    l013_cases: List[Tuple[str, str, str, int]] = [
+        ("L013-P2", "函数体内的裸声明",
+         "void f() {\n    XmVer v;\n}\n", 1),
+        ("L013-P3", "嵌套控制流块内的裸声明",
+         "void f(int x) {\n    if (x > 0) {\n        XmVer v;\n    }\n}\n", 1),
+        ("L013-P4", "namespace 内函数体中的裸声明",
+         "namespace xm {\nvoid f() {\n    XmVer v;\n}\n}\n", 1),
+        ("L013-P5", "lambda 体内的裸声明",
+         "void f() {\n    auto g = [](int x) {\n        XmVer v;\n    };\n}\n", 1),
+        ("L013-P6", "模板函数体内的裸声明",
+         "template <class T>\nvoid f(T x) {\n    XmVer v;\n}\n", 1),
+        ("L013-P7", "类内成员函数体中的裸声明",
+         "class XmFoo {\npublic:\n    void f() {\n        XmVer v;\n    }\n};\n", 1),
+        ("L013-P8", "extern \"C\" 函数的函数体（链接块 ≠ 函数体）",
+         "extern \"C\" void f() {\n    XmVer v;\n}\n", 1),
+        ("L013-P9", "带成员初始化列表的构造函数体",
+         "XmFoo::XmFoo() : a_(0) {\n    XmVer v;\n}\n", 1),
+        ("L013-N1", "struct 成员按值内嵌：不是局部声明",
+         "struct XmFoo {\n    uint32_t structSize;\n    XmVer v;\n};\n", 0),
+        ("L013-N2", "class 成员按值内嵌：不是局部声明",
+         "class XmFoo {\npublic:\n    XmVer v;\n};\n", 0),
+        ("L013-N3", "union 成员按值内嵌：不是局部声明",
+         "union XmFoo {\n    uint32_t structSize;\n    XmVer v;\n};\n", 0),
+        ("L013-N4", "struct 成员是指针：不是局部声明",
+         "struct XmFoo {\n    uint32_t structSize;\n    XmVer* v;\n};\n", 0),
+        ("L013-N5", "嵌套 struct 内的成员：不是局部声明",
+         "struct XmOuter {\n    struct XmInner {\n        XmVer v;\n    };\n};\n", 0),
+        ("L013-N6", "函数体内 struct 的成员：不是局部声明",
+         "void f() {\n    struct XmLocal {\n        XmVer v;\n    };\n}\n", 0),
+        ("L013-N7", "enum 体不是局部声明",
+         "enum XmKind {\n    XmKindA = 0,\n    XmKindB = 1\n};\n", 0),
+        ("L013-N8", "memset 归零的规范写法不判红",
+         "void f() {\n    XmVer v;\n    memset(&v, 0, sizeof v);\n}\n", 0),
+        ("L013-N9", "带初始化器的声明不判红",
+         "void f() {\n    XmVer v = {};\n    XmVer w{};\n}\n", 0),
+    ]
+    for cid, desc, content, expect in l013_cases:
+        total += 1
+        got = len(check_l013("src/Case.cpp", content, l013_types))
+        if got != expect:
+            failures += 1
+            print("selftest FAILED %s %s：期望命中 %d 条，实得 %d 条"
+                  % (cid, desc, expect, got))
+
+    # 分类器单元用例：直接断言"行首处最内层块的种类"。
+    # 为什么要有这一层：L013 的**误判/漏判**都发生在"这个 `{` 是什么块"上，
+    # 判据层（命中条数）看不见块种类本身——例如 enum 体里放一个版本化类型名，
+    # L013 的模式根本匹配不上（枚举项不是声明），模式层测不出块种类判错了。
+    l013_scope_cases: List[Tuple[str, str, str, int, str, bool]] = [
+        ("L013-S1", "struct 体 ⇒ type",
+         "struct XmFoo {\n    XmVer v;\n};\n", 2, BLOCK_TYPE, False),
+        ("L013-S2", "class 体 ⇒ type",
+         "class XmFoo {\n    XmVer v;\n};\n", 2, BLOCK_TYPE, False),
+        ("L013-S3", "union 体 ⇒ type",
+         "union XmFoo {\n    XmVer v;\n};\n", 2, BLOCK_TYPE, False),
+        ("L013-S4", "enum 体 ⇒ type",
+         "enum XmKind {\n    XmKindA = 0\n};\n", 2, BLOCK_TYPE, False),
+        ("L013-S5", "namespace 体 ⇒ ns",
+         "namespace xm {\nXmVer v;\n}\n", 2, BLOCK_NS, False),
+        ("L013-S6", "extern \"C\" 链接块 ⇒ ns",
+         "extern \"C\" {\nXmVer v;\n}\n", 2, BLOCK_NS, False),
+        ("L013-S7", "函数体 ⇒ block",
+         "void f() {\n    XmVer v;\n}\n", 2, BLOCK_BLOCK, False),
+        ("L013-S8", "lambda 体 ⇒ block",
+         "void f() {\n    auto g = []() {\n        XmVer v;\n    };\n}\n", 3,
+         BLOCK_BLOCK, False),
+        ("L013-S9", "成员函数体 ⇒ block",
+         "class XmFoo {\npublic:\n    void f() {\n        XmVer v;\n    }\n};\n", 4,
+         BLOCK_BLOCK, False),
+        ("L013-S10", "初始化列表内部 ⇒ 标记在初始化列表里",
+         "void f() {\n    XmVer v = {\n        1\n    };\n}\n", 3, BLOCK_BLOCK, True),
+        ("L013-S11", "文件作用域 ⇒ file",
+         "XmVer v;\nvoid f() {\n    XmVer w;\n}\n", 1, BLOCK_FILE, False),
+    ]
+    for cid, desc, content, lineno, kind, in_init in l013_scope_cases:
+        total += 1
+        scopes = block_scopes(scan_source(content)[0])
+        if lineno - 1 >= len(scopes):
+            failures += 1
+            print("selftest FAILED %s %s：行号越界（共 %d 行）"
+                  % (cid, desc, len(scopes)))
+            continue
+        got_kind, got_init = scopes[lineno - 1]
+        if got_kind != kind or got_init != in_init:
+            failures += 1
+            print("selftest FAILED %s %s：期望 (%s, %s)，实得 (%s, %s)"
+                  % (cid, desc, kind, in_init, got_kind, got_init))
 
     # 豁免台账自检（用真实的 apply_bless）
     total += 1
