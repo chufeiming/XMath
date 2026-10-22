@@ -201,7 +201,10 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
     CrossLayerEntry(
         "allow", "Optim", "Core",
         "L5 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
-        "不调用 Core 的任何函数；负责人裁定 2026-10-23 登记）"),
+        "不调用 Core 的任何**算法**函数），并为让层内临时缓冲的分配失败可报告为 XM_OOM "
+        "而调用其**分配原语** XmArena_Create / XmArena_Alloc / XmArena_Destroy"
+        "（实测 src/Optim/** 共 1 个 TU）⇒（28 篇 D-45 ④：原文本「不调用 Core 的任何函数」"
+        "**与事实不符**，已订正）"),
     CrossLayerEntry(
         "allow", "Stats", "Core",
         "L8 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"

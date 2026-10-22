@@ -18,14 +18,20 @@
  *      **R3 误差界恒为双重未知**：本层给不出梯度的误差上界（解析梯度的正确性由
  *      调用方负责；复步长的截断项需要 ‖f'''‖ 的上界，本层无从获得）⇒ 依 03 篇
  *      §3.3 填 `+inf / +inf`，**不得**用残差或估计值冒充。
+ *
+ *      **R4 一致性自检的三条梯度向量取自 Arena**：长度都等于问题维数 n（调用方
+ *      给定，**无固定上界** ⇒ 不能靠"限死维度"让分配失败不可达）⇒ 走 28 篇
+ *      D-45 ③：经 Core 的分配原语取内存、显式判失败、返回 `XM_OOM` 且不写 check。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status、optim/internal（层内共享基元）
+ *  依赖:   core/mem、core/precision、core/status、optim/internal（层内共享基元）
  *  导出:   XmOptim_GradSourceSupported、XmOptim_Gradient、XmOptim_CheckGradient
  *  不变量: ① XM_GRAD_AUTO 恒返回 XM_UNSUPPORTED；② 失败路径不写 g / err / check；
  *          ③ 成功时 err 恒为 +inf / +inf
  *  线程:   immutable（纯函数；回调自身的线程安全由调用方负责）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  一致性自检的三条梯度向量改走 Core 的作用域 Arena
+ *                        （分配失败 ⇒ XM_OOM，绝不终止进程）
  *      2026-10-22  rev1  初版（L5-T1：L5 优化层第一批 —— 目标与梯度契约实现）
  *============================================================================*/
 #include "XMath/Optim/Objective.h"
@@ -34,7 +40,6 @@
 
 #include <cmath>
 #include <limits>
-#include <vector>
 
 extern "C" XmStatus XmOptim_GradSourceSupported(XmGradSource src, const XmOptimObjective* obj)
 {
@@ -141,18 +146,28 @@ extern "C" XmStatus XmOptim_CheckGradient(const XmOptimObjective* obj, const dou
         return XM_BAD_PARAM;
     }
 
-    std::vector<double> gRef(static_cast<size_t>(n), 0.0);
-    std::vector<double> gAna(static_cast<size_t>(n), 0.0);
+    /* 三条梯度向量取自 Arena：分配失败 ⇒ XM_OOM（**不写 check**，22 篇 §3.1） */
+    xm::optim::TempArena arena;
+    double* gRef = nullptr;
+    double* gAna = nullptr;
+    XmStatus st = arena.AllocDoubles(n, &gRef);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    st = arena.AllocDoubles(n, &gAna);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
     int64_t evals = 0;
 
     /* ① 参考梯度：复步长（截断 O(h²)，无相消） */
-    XmStatus st = xm::optim::ComplexStepGradient(obj, x, n, gRef.data(), &evals);
+    st = xm::optim::ComplexStepGradient(obj, x, n, gRef, &evals);
     if (st != XM_OK) {
         return st;
     }
 
     /* ② 解析梯度（调用方提供） */
-    st = obj->gradient(x, n, gAna.data(), obj->userData);
+    st = obj->gradient(x, n, gAna, obj->userData);
     if (st != XM_OK) {
         return st;
     }
@@ -161,9 +176,13 @@ extern "C" XmStatus XmOptim_CheckGradient(const XmOptimObjective* obj, const dou
     /* ③ 非解析性探测：复步长与中心差分不一致 ⇒ 目标函数在该点不可解析
      *    （abs / max / min / 比较 / 分支的典型症状）⇒ 显式拒绝，不给错误导数。 */
     if (obj->evaluate != nullptr) {
-        std::vector<double> gFd(static_cast<size_t>(n), 0.0);
+        double* gFd = nullptr;
+        st = arena.AllocDoubles(n, &gFd);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
         double valueScale = 0.0;
-        st = xm::optim::CentralDiffGradient(obj, x, n, gFd.data(), &evals, &valueScale);
+        st = xm::optim::CentralDiffGradient(obj, x, n, gFd, &evals, &valueScale);
         if (st != XM_OK) {
             return st;
         }
@@ -182,8 +201,8 @@ extern "C" XmStatus XmOptim_CheckGradient(const XmOptimObjective* obj, const dou
         }
     }
 
-    const double refNorm = xm::optim::InfNorm(gRef.data(), n);
-    const double anaNorm = xm::optim::InfNorm(gAna.data(), n);
+    const double refNorm = xm::optim::InfNorm(gRef, n);
+    const double anaNorm = xm::optim::InfNorm(gAna, n);
     double maxDiff = 0.0;
     for (int64_t j = 0; j < n; ++j) {
         const double d =

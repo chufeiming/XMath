@@ -15,14 +15,21 @@
  *
  *      **R3 一阶抽查只在无约束时做**：有约束时沿某个方向下降是**正常**的 ⇒ 该项由
  *      KKT 残差承担，否则会把"合法的下降方向"误判成"不是驻点"。
+ *
+ *      **R4 独立重算用的梯度 / 约束值向量取自 Arena**：长度分别等于问题维数 n 与
+ *      约束条数 m（调用方给定，**无固定上界** ⇒ 不能靠"限死维度"让分配失败不可达）
+ *      ⇒ 走 28 篇 D-45 ③：经 Core 的分配原语取内存、显式判失败、返回 `XM_OOM`
+ *      且**不写 report**。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status、optim/verify、optim/internal
+ *  依赖:   core/mem、core/precision、core/status、optim/verify、optim/internal
  *  导出:   XmOptim_VerifyResult
  *  不变量: ① 后端自报值从不作为判据；② 报告里的量全部是残差型诊断量；
  *          ③ 失败路径不写 report（22 篇 §3.1）
  *  线程:   immutable（纯函数；回调自身的线程安全由调用方负责）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  独立重算的梯度 / 约束值向量改走 Core 的作用域 Arena
+ *                        （分配失败 ⇒ XM_OOM，绝不终止进程）
  *      2026-10-22  rev1  初版（L5-T1：L5 优化层第二批 —— 结果校验的实现）
  *============================================================================*/
 #include "XMath/Optim/Verify.h"
@@ -31,7 +38,6 @@
 
 #include <cmath>
 #include <limits>
-#include <vector>
 
 extern "C" XmStatus XmOptim_VerifyResult(const XmOptimVerifyRequest* req, XmOptimVerifyReport* report)
 {
@@ -72,22 +78,32 @@ extern "C" XmStatus XmOptim_VerifyResult(const XmOptimVerifyRequest* req, XmOpti
         return XM_NUMERIC;
     }
 
-    /* 独立重算梯度（KKT 残差与一阶抽查都要它） */
-    std::vector<double> g(static_cast<size_t>(p->n), 0.0);
+    /* 独立重算用的梯度 / 约束值向量取自 Arena：分配失败 ⇒ XM_OOM
+     *    （**不写 report**，22 篇 §3.1） */
+    xm::optim::TempArena arena;
+    double* g = nullptr;
+    st2 = arena.AllocDoubles(p->n, &g);
+    if (!XM_SUCCEEDED(st2)) {
+        return st2;
+    }
     XmErrBound gErr;
-    st2 = XmOptim_Gradient(&p->objective, req->x, p->n, g.data(), &gErr);
+    st2 = XmOptim_Gradient(&p->objective, req->x, p->n, g, &gErr);
     if (st2 != XM_OK) {
         return st2;
     }
 
     /* ② 独立重算约束违反量 */
-    std::vector<double> cv(static_cast<size_t>(p->m > 0 ? p->m : 1), 0.0);
+    double* cv = nullptr;
+    st2 = arena.AllocDoubles(p->m > 0 ? p->m : 1, &cv);
+    if (!XM_SUCCEEDED(st2)) {
+        return st2;
+    }
     int64_t evals = 0;
-    st2 = xm::optim::ConstraintValuesOf(p, req->x, cv.data(), &evals);
+    st2 = xm::optim::ConstraintValuesOf(p, req->x, cv, &evals);
     if (st2 != XM_OK) {
         return st2;
     }
-    const double feasibility = xm::optim::ViolationOf(p, req->x, cv.data());
+    const double feasibility = xm::optim::ViolationOf(p, req->x, cv);
 
     /* ③ 独立重算 KKT 残差 */
     double kkt = 0.0;

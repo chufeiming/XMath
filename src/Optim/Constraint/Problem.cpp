@@ -17,8 +17,12 @@
  *
  *      **R3 约束回调的错误原样传播**：定义域外（`XM_DOMAIN`）不得被改写成"违反量
  *      很大"——两者的处置动作完全不同（改参数 vs 改问题）。
+ *
+ *      **R4 违反量计算用的约束值向量取自 Arena**：长度等于约束条数 m（调用方给定，
+ *      **无固定上界** ⇒ 不能靠"限死维度"让分配失败不可达）⇒ 走 28 篇 D-45 ③：经
+ *      Core 的分配原语取内存、显式判失败、返回 `XM_OOM` 且不写 violation。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status、sparse/formats、optim/constraint、
+ *  依赖:   core/mem、core/precision、core/status、sparse/formats、optim/constraint、
  *          optim/internal
  *  导出:   XmOptim_ValidateProblem、XmOptim_ConstraintValues、XmOptim_ConstraintViolation
  *  不变量: ① 失败路径不写 c / violation / err（22 篇 §3.1）；② v(x) 恒 >= 0，
@@ -26,6 +30,8 @@
  *  线程:   immutable（纯函数；回调自身的线程安全由调用方负责）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  违反量计算的约束值向量改走 Core 的作用域 Arena
+ *                        （分配失败 ⇒ XM_OOM，绝不终止进程）
  *      2026-10-22  rev1  初版（L5-T1：L5 优化层第一批 —— 约束统一表达的实现）
  *============================================================================*/
 #include "XMath/Optim/Constraint.h"
@@ -35,7 +41,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <vector>
 
 namespace {
 
@@ -183,12 +188,18 @@ extern "C" XmStatus XmOptim_ConstraintViolation(const XmOptimProblem* p, const d
 
     double v = 0.0;
     if ((p->constraintKind == XM_CONSTR_LINEAR) || (p->constraintKind == XM_CONSTR_GENERAL)) {
-        std::vector<double> c(static_cast<size_t>(p->m > 0 ? p->m : 1), 0.0);
-        const XmStatus cs = ComputeConstraintValues(p, x, c.data(), nullptr);
+        /* 约束值向量取自 Arena：分配失败 ⇒ XM_OOM（**不写 violation**，22 篇 §3.1） */
+        xm::optim::TempArena arena;
+        double* c = nullptr;
+        const XmStatus a = arena.AllocDoubles(p->m > 0 ? p->m : 1, &c);
+        if (!XM_SUCCEEDED(a)) {
+            return a;
+        }
+        const XmStatus cs = ComputeConstraintValues(p, x, c, nullptr);
         if (cs != XM_OK) {
             return cs;
         }
-        v = xm::optim::ViolationOf(p, x, c.data());
+        v = xm::optim::ViolationOf(p, x, c);
     } else {
         v = xm::optim::ViolationOf(p, x, nullptr);
     }

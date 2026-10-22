@@ -20,20 +20,25 @@
  *
  *      **R3 稀疏矩阵只消费 L4 已有的存储**：本层不实现新格式，也不缓存矩阵 ⇒
  *      CSC 的行取值是 O(nnz) 扫描（已知局限，如实登记）。
+ *
+ *      **R4 复步长 / 中心差分的两个探测向量取自 Arena**：两者的长度都等于问题维数
+ *      n（调用方给定，**无固定上界** ⇒ 不能靠"限死维度"让分配失败不可达）⇒ 只能走
+ *      28 篇 D-45 ③：经 Core 的分配原语取内存、显式判失败、返回 `XM_OOM`。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status、sparse/formats、optim/internal
+ *  依赖:   core/mem、core/precision、core/status、sparse/formats、optim/internal
  *  导出:   xm::optim 命名空间下的层内共享助手（非公共面）
- *  不变量: ① 复步长的虚部步长恒为 kComplexStepH；② 稀疏矩阵行取值只累加到 out
- *          的前 n 个元素
+ *  不变量: ① 复步长的虚部步长恒为 kComplexStepH；② 稀疏矩阵行取值只累加到 out 的
+ *          前 n 个元素；③ 分配失败恒返回 XM_OOM（绝不终止进程），且不写 g
  *  线程:   immutable（纯函数；无全局可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  复步长 / 中心差分的探测缓冲改走 Core 的作用域 Arena
+ *                        （分配失败 ⇒ XM_OOM，绝不终止进程）
  *      2026-10-22  rev1  初版（L5-T1：L5 优化层第一批 —— 层内共享基元实现）
  *============================================================================*/
 #include "Optim/Internal/XmI_Optim.h"
 
 #include <cmath>
-#include <vector>
 
 namespace xm {
 namespace optim {
@@ -161,8 +166,18 @@ XmStatus ComplexStepGradient(const XmOptimObjective* obj, const double* x, int64
     if ((obj == nullptr) || (obj->evaluateC == nullptr) || (x == nullptr) || (g == nullptr)) {
         return XM_BAD_PARAM;
     }
-    std::vector<double> xr(static_cast<size_t>(n), 0.0);
-    std::vector<double> xi(static_cast<size_t>(n), 0.0);
+    /* 探测缓冲取自 Arena：分配失败 ⇒ XM_OOM（**不写 g**，22 篇 §3.1） */
+    TempArena arena;
+    double* xr = nullptr;
+    double* xi = nullptr;
+    XmStatus st = arena.AllocDoubles(n, &xr);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    st = arena.AllocDoubles(n, &xi);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
     for (int64_t i = 0; i < n; ++i) {
         xr[static_cast<size_t>(i)] = x[i];
     }
@@ -174,8 +189,7 @@ XmStatus ComplexStepGradient(const XmOptimObjective* obj, const double* x, int64
         xi[static_cast<size_t>(j)] = kComplexStepH;
         double fr = 0.0;
         double fi = 0.0;
-        const XmStatus st =
-            obj->evaluateC(xr.data(), xi.data(), n, &fr, &fi, obj->userData);
+        st = obj->evaluateC(xr, xi, n, &fr, &fi, obj->userData);
         if (st != XM_OK) {
             return st;
         }
@@ -193,8 +207,18 @@ XmStatus CentralDiffGradient(const XmOptimObjective* obj, const double* x, int64
     if ((obj == nullptr) || (obj->evaluate == nullptr) || (x == nullptr) || (g == nullptr)) {
         return XM_BAD_PARAM;
     }
-    std::vector<double> xp(static_cast<size_t>(n), 0.0);
-    std::vector<double> xm(static_cast<size_t>(n), 0.0);
+    /* 探测缓冲取自 Arena：分配失败 ⇒ XM_OOM（**不写 g**，22 篇 §3.1） */
+    TempArena arena;
+    double* xp = nullptr;
+    double* xm = nullptr;
+    XmStatus st = arena.AllocDoubles(n, &xp);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    st = arena.AllocDoubles(n, &xm);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
     double vscale = 0.0;
     for (int64_t j = 0; j < n; ++j) {
         for (int64_t i = 0; i < n; ++i) {
@@ -205,14 +229,14 @@ XmStatus CentralDiffGradient(const XmOptimObjective* obj, const double* x, int64
         xm[static_cast<size_t>(j)] = x[j] - kCentralDiffH;
         double fp = 0.0;
         double fm = 0.0;
-        XmStatus st = obj->evaluate(xp.data(), n, &fp, obj->userData);
+        st = obj->evaluate(xp, n, &fp, obj->userData);
         if (st != XM_OK) {
             return st;
         }
         if (evals != nullptr) {
             ++(*evals);
         }
-        st = obj->evaluate(xm.data(), n, &fm, obj->userData);
+        st = obj->evaluate(xm, n, &fm, obj->userData);
         if (st != XM_OK) {
             return st;
         }

@@ -17,8 +17,12 @@
  *      **R3 三重判停由本层强制**：一阶方法不做整数步判定 ⇒ 只设 eps_abs / eps_rel
  *      / 超时之一可能**静默返回非最优解** ⇒ `requireTripleStop` 打开时本层强制
  *      三项齐备（绝对 / 相对容差由 `fTol` / `kktTol` 派生，超时由判据派生）。
+ *
+ *      **R4 解的暂存缓冲取自 Arena**：长度等于问题维数 n（调用方给定，**无固定
+ *      上界** ⇒ 不能靠"限死维度"让分配失败不可达）⇒ 走 28 篇 D-45 ③：经 Core 的
+ *      分配原语取内存、显式判失败、返回 `XM_OOM` 且 `x` 与 `r` **均不写出参**。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision、core/status、optim/solver、optim/verify、optim/internal
+ *  依赖:   core/mem、core/precision、core/status、optim/solver、optim/verify、optim/internal
  *  导出:   XmOptim_SolverCapability、XmOptim_Solve
  *  不变量: ① 失败时 `x` 与 `r` **不被本层写入**；② 成功时 `r->err` 恒为
  *          +inf / +inf、`r->cert != XM_CERT_EXACT`；③ 自动微分模式恒返回
@@ -26,6 +30,8 @@
  *  线程:   immutable（纯调度；不持有全局可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  解的暂存缓冲改走 Core 的作用域 Arena（分配失败 ⇒ XM_OOM，
+ *                        绝不终止进程；且 x 与 r 均不写出参）
  *      2026-10-22  rev1  初版（L5-T1：L5 优化层第二批 —— 求解器对接的实现）
  *============================================================================*/
 #include "XMath/Optim/Solver.h"
@@ -36,7 +42,6 @@
 
 #include <cmath>
 #include <limits>
-#include <vector>
 
 namespace {
 
@@ -226,8 +231,15 @@ extern "C" XmStatus XmOptim_Solve(const XmOptimSolveRequest* req, XmOptimResult*
         }
     }
 
-    /* ⑥ 求解：解先落暂存缓冲（校验通过才提交） */
-    std::vector<double> scratch(static_cast<size_t>(p->n), 0.0);
+    /* ⑥ 求解：解先落暂存缓冲（校验通过才提交）
+     *    暂存缓冲取自 Arena：分配失败 ⇒ XM_OOM（**x 与 r 均不写出参**，22 篇 §3.1） */
+    xm::optim::TempArena arena;
+    double* scratch = nullptr;
+    st = arena.AllocDoubles(p->n, &scratch);
+    if (!XM_SUCCEEDED(st)) {
+        SetReason(req->reasonOut, XM_STOP_NONE);
+        return st;
+    }
     if (req->x0 != nullptr) {
         for (int64_t i = 0; i < p->n; ++i) {
             scratch[static_cast<size_t>(i)] = req->x0[i];
@@ -241,10 +253,10 @@ extern "C" XmStatus XmOptim_Solve(const XmOptimSolveRequest* req, XmOptimResult*
 
     XmOptimResult backendRes = {};
     backendRes.structSize = sizeof(XmOptimResult);
-    backendRes.x = scratch.data();
+    backendRes.x = scratch;
     backendRes.fillNonzeros = -1;
 
-    st = req->vtable->solve(p, c, &outOpts, scratch.data(), &backendRes);
+    st = req->vtable->solve(p, c, &outOpts, scratch, &backendRes);
     if (st == XM_CONVERGENCE) {
         /* 未收敛：x **不提交**；停止原因取后端自报（缺省按迭代上限处理） */
         const XmOptimStopReason why =
@@ -268,7 +280,7 @@ extern "C" XmStatus XmOptim_Solve(const XmOptimSolveRequest* req, XmOptimResult*
     vreq.structSize = sizeof(XmOptimVerifyRequest);
     vreq.problem = p;
     vreq.criteria = c;
-    vreq.x = scratch.data();
+    vreq.x = scratch;
     vreq.reportedObjective = backendRes.residual.objective;
 
     XmOptimVerifyReport vrep = {};
@@ -295,7 +307,7 @@ extern "C" XmStatus XmOptim_Solve(const XmOptimSolveRequest* req, XmOptimResult*
     XmOptimResidual res = {};
     res.structSize = sizeof(XmOptimResidual);
     XmErrBound resErr;
-    st = XmOptim_ComputeResidual(p, scratch.data(), &hist, &res, &resErr);
+    st = XmOptim_ComputeResidual(p, scratch, &hist, &res, &resErr);
     if (st != XM_OK) {
         SetReason(req->reasonOut, XM_STOP_NONE);
         return st;
