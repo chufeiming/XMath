@@ -21,6 +21,11 @@
  *      **有向舍入的方向可被外部观测**（16 篇 §6 锚点 5）：默认路径的结果在两种
  *      进程舍入模式下**逐位相同**，且 `RoundDown(y) <= y <= RoundUp(y)` 恒成立
  *      ——这两条是本层"舍入方向没写反"的机械判据。
+ *
+ *      ⚠ **「有向」不等于「紧」**：默认路径是 `nextafter` 的**保守一格**
+ *      （`RoundDown(1.0) = 0.99999999999999989`，**不是** `1.0`）⇒ 公共头的
+ *      `@brief` 已按"保守界"表述（负责人实测后订正，见 26 篇 A-099）⇒
+ *      调用方**不得**把这两个入口当「规范化到 f64 网格」用。
  *------------------------------------------------------------------------------
  *  依赖:   verify/contract（XmCertResult / XmSign）、core/precision、core/status
  *  导出:   XmInterval、XmIntervalRelation、XmVerify_IntervalAdd、
@@ -254,15 +259,29 @@ XmStatus XmVerify_IntervalHull(const XmInterval* a, const XmInterval* b, XmInter
                                 XmCertResult* res);
 
 /**
- * @brief 向下舍入：返回**不大于** `x` 的最大 f64（向 −∞ 舍入）。[STABLE]
- * @param[in]  x   待舍入的实数（NaN 判坏参数；±Inf 原样返回）。
- * @param[out] out  向下舍入的结果；成功时写入，失败时不写。
- * @param[out] err  误差上界；成功时写入，恒为 `{0, 0}`（舍入结果是精确定义的）。
+ * @brief 向下取界：返回 `x` 的**保守下界** —— `nextafter(x, −inf)`，即**严格小于**
+ *        `x` 的最近 f64。[STABLE]
+ * @param[in]  x   待取界的实数（NaN 判坏参数；±Inf 原样返回）。
+ * @param[out] out  向下取界的结果；成功时写入，失败时不写。
+ * @param[out] err  误差上界；成功时写入，恒为 `{0, 0}`。⚠ **这里的 `err` 描述的是
+ *                  「返回值本身的表示精确性」**（返回的是精确可表示的 f64，故无表示
+ *                  误差），**不是** `|out − x|`——本入口返回的是**界**而不是 `x` 的
+ *                  近似值 ⇒ `err` 全 0 **不**意味着「`out` 与 `x` 相等」。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_OK         舍入完成。
+ * @retval XM_OK         取界完成。
  * @retval XM_BAD_PARAM  出参为空或 `x` 为 NaN。
  * @note **默认路径的实现**：`nextafter(x, −inf)`（16 篇 §4.5 第 2 条）⇒ **不依赖
  *       进程的舍入模式**，可并发调用、逐位可复现（16 篇 §4.10）。
+ * @note ⚠ **本入口返回的是「保守界」，不是「紧界」**：对**可表示的** `x`，本路径返回的
+ *       是 `x` 的**前一格**（实测 `x = 1.0` ⇒ `out = 0.99999999999999989`，差 1 ULP）
+ *       ⇒ **不要**把本入口当「规范化到 f64 网格」用。
+ * @note **为什么保守一格是必需的、且不是缺陷**：被取界的对象常常是某个 double
+ *       表达式结果 `d`，而它与**真值**最多差半个 ULP ⇒ 真值的下界无法只由 `d` 求出
+ *       ⇒ `nextafter` 一格正是覆盖该半个 ULP 的**最小**保守步长 ⇒ 区间包含性
+ *       （"真值必落在区间内"）正是靠这一步成立的 ⇒ 改紧会让区间**变窄到可能不含真值**。
+ * @note 零与无穷的边界已单独处理：`x = 0` ⇒ `out = 0`、`x = −0` ⇒ `out = −0`
+ *       （**不**向外长出次正规数）；`x = +inf` ⇒ `out = DBL_MAX`（`+inf` 不在 f64 网格上
+ *       ⇒ 向下最近的可表示有限值是 `DBL_MAX`）；`x = −inf` ⇒ `out = −inf`。
  * @note 与 `fesetround` 受控紧界路径的差别：本路径宽 <= 1 ULP 但**线程安全**；
  *       紧界路径更窄却改变进程级全局状态（16 篇 §4.5 第 2 条）。
  * @see XmVerify_RoundUp()
@@ -270,14 +289,23 @@ XmStatus XmVerify_IntervalHull(const XmInterval* a, const XmInterval* b, XmInter
 XmStatus XmVerify_RoundDown(double x, double* out, XmErrBound* err);
 
 /**
- * @brief 向上舍入：返回**不小于** `x` 的最小 f64（向 +∞ 舍入）。[STABLE]
- * @param[in]  x   待舍入的实数（NaN 判坏参数；±Inf 原样返回）。
- * @param[out] out  向上舍入的结果；成功时写入，失败时不写。
- * @param[out] err  误差上界；成功时写入，恒为 `{0, 0}`（舍入结果是精确定义的）。
+ * @brief 向上取界：返回 `x` 的**保守上界** —— `nextafter(x, +inf)`，即**严格大于**
+ *        `x` 的最近 f64。[STABLE]
+ * @param[in]  x   待取界的实数（NaN 判坏参数；±Inf 原样返回）。
+ * @param[out] out  向上取界的结果；成功时写入，失败时不写。
+ * @param[out] err  误差上界；成功时写入，恒为 `{0, 0}`。⚠ **这里的 `err` 描述的是
+ *                  「返回值本身的表示精确性」**（返回的是精确可表示的 f64，故无表示
+ *                  误差），**不是** `|out − x|`——本入口返回的是**界**而不是 `x` 的
+ *                  近似值 ⇒ `err` 全 0 **不**意味着「`out` 与 `x` 相等」。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_OK         舍入完成。
+ * @retval XM_OK         取界完成。
  * @retval XM_BAD_PARAM  出参为空或 `x` 为 NaN。
  * @note **默认路径的实现**：`nextafter(x, +inf)` ⇒ **不依赖进程的舍入模式**。
+ * @note ⚠ **本入口返回的是「保守界」，不是「紧界」**：对**可表示的** `x`，本路径返回的
+ *       是 `x` 的**后一格**（实测 `x = 1.0` ⇒ `out = 1.0000000000000002`，差 1 ULP）
+ *       ⇒ **不要**把本入口当「规范化到 f64 网格」用。理由同 `XmVerify_RoundDown()`。
+ * @note 零与无穷的边界已单独处理：`x = 0` ⇒ `out = 0`、`x = −0` ⇒ `out = −0`
+ *       （**不**向外长出次正规数）；`x = −inf` ⇒ `out = −DBL_MAX`；`x = +inf` ⇒ `out = +inf`。
  * @see XmVerify_RoundDown()
  */
 XmStatus XmVerify_RoundUp(double x, double* out, XmErrBound* err);

@@ -27,7 +27,8 @@
 # ==============================================================================
 #  用法:   wsl -d <发行版> -- bash /mnt/e/MiniMax/XMath/tools/build_wsl.sh [all|configure|build|test]
 #          环境变量:
-#            REPO_DIR       仓库根（默认 /mnt/e/MiniMax/XMath）
+#            REPO_DIR       仓库根（默认 = **脚本自身所在的仓库根**，由脚本位置推导；
+#                           显式设置可覆盖，但**不要**再依赖硬编码的主树路径）
 #            PRESET         构型名（默认 dev；dev/asan/ubsan/tsan/debug/release/nobackend/fuzz/gtest）
 #            BUILD_DIR      构建目录（默认 = 预设的 binaryDir；并行时显式指定）
 #            XM_BUILD_BENCH 是否构建 bench（默认 OFF）
@@ -37,7 +38,27 @@
 set -u
 set -o pipefail
 
-REPO_DIR="${REPO_DIR:-/mnt/e/MiniMax/XMath}"
+# ★ **树的口径 = 脚本自身所在的仓库根**（由脚本位置推导，2026-10-23 修）。
+#   旧写法把默认值硬编码成主树路径 `/mnt/e/MiniMax/XMath` ⇒ **任何**调用本脚本的
+#   脚本，只要忘了覆盖 REPO_DIR，就会在**主树**上构建 ⇒ 它以为自己在验干净树，
+#   实际验的是主树（含并行组员的在途产物）⇒ 读数"看起来正常"但对象错了。
+#   ⇒ 台账 A-089（verify_commit.sh 栽过这个坑）与 A-099（基线闸门脚本再栽一次）
+#     **是同一个病根的两次发作**：根因不是"某一支脚本忘了 export"，
+#     而是"默认值本身就是个硬编码的主树路径" ⇒ 治本办法是**让默认值不可能指错**。
+#   ⇒ 从脚本位置推导：`$REPO/tools/build_wsl.sh` ⇒ REPO_DIR = `$REPO`。
+#   ⇒ 显式设置 REPO_DIR 仍然优先（并行隔离与特殊场景需要）。
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+if [ -z "${SCRIPT_DIR}" ]; then
+    echo "*** 无法定位脚本自身目录（dirname '${BASH_SOURCE[0]}' 失败）" >&2
+    echo "    请显式设置 REPO_DIR 后重试" >&2
+    exit 3
+fi
+REPO_DIR="${REPO_DIR:-$(dirname "${SCRIPT_DIR}")}"
+if [ ! -f "${REPO_DIR}/CMakePresets.json" ]; then
+    echo "*** REPO_DIR=${REPO_DIR} 下没有 CMakePresets.json ⇒ 树的口径不对" >&2
+    echo "    请显式设置 REPO_DIR" >&2
+    exit 3
+fi
 PRESET="${PRESET:-dev}"
 ACTION="${1:-all}"
 XM_BUILD_BENCH="${XM_BUILD_BENCH:-OFF}"
