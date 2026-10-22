@@ -97,6 +97,9 @@ extern "C" int XmTest_StatsDistribution_Run(void);
 extern "C" int XmTest_OptimContract_Run(void);
 extern "C" int XmTest_OptimLineSearch_Run(void);
 extern "C" int XmTest_OptimSolver_Run(void);
+extern "C" int XmTest_AutodiffForward_Run(void);
+extern "C" int XmTest_AutodiffReverse_Run(void);
+extern "C" int XmTest_AutodiffOperator_Run(void);
 extern "C" int XmTest_PlatformArray_Run(void);
 extern "C" int XmTest_PlatformSerialize_Run(void);
 extern "C" int XmTest_PlatformProbe_Run(void);
@@ -164,6 +167,9 @@ int main(int argc, char** argv)
         {"OptimContract", XmTest_OptimContract_Run},
         {"OptimLineSearch", XmTest_OptimLineSearch_Run},
         {"OptimSolver", XmTest_OptimSolver_Run},
+        {"AutodiffForward", XmTest_AutodiffForward_Run},
+        {"AutodiffReverse", XmTest_AutodiffReverse_Run},
+        {"AutodiffOperator", XmTest_AutodiffOperator_Run},
         {"PlatformArray", XmTest_PlatformArray_Run},
         {"PlatformSerialize", XmTest_PlatformSerialize_Run},
         {"PlatformProbe", XmTest_PlatformProbe_Run},

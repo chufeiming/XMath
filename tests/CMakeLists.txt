@@ -66,6 +66,9 @@ add_executable(xmath_tests
     Unit/Optim/TestOptimContract.cpp
     Unit/Optim/TestOptimLineSearch.cpp
     Unit/Optim/TestOptimSolver.cpp
+    Unit/Autodiff/TestAutodiffForward.cpp
+    Unit/Autodiff/TestAutodiffReverse.cpp
+    Unit/Autodiff/TestAutodiffOperator.cpp
     Unit/Platform/TestPlatformArray.cpp
     Unit/Platform/TestPlatformSerialize.cpp
     Unit/Platform/TestPlatformProbe.cpp
@@ -113,6 +116,7 @@ target_link_libraries(xmath_tests PRIVATE xmath_stats)
 #   文件本体，不碰本登记表——否则多人改同一张表 ⇒ 并行写冲突；漏登记 ⇒
 #   「覆盖悄悄消失」（台账 A-057 的教训：12 个套件曾长期在盘上却从未执行）。
 target_link_libraries(xmath_tests PRIVATE xmath_optim)
+target_link_libraries(xmath_tests PRIVATE xmath_autodiff)
 target_link_libraries(xmath_tests PRIVATE xmath_platform)
 
 # 横切-V（可验证计算）套件要链接横切层；L0-Arith / L8 的补全套件链接已有层。
