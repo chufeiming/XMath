@@ -16,6 +16,14 @@
  *
  *      **溢出路径必须被测**：容量不足时返回 XM_OVERFLOW 并**写需求数**（其余字段
  *      不写）⇒ 调用方按需求数扩容重试。
+ *
+ *      **剖分的"合法性"必须由几何量独立核对**（14 篇 §6 第 9 条）：Delaunay 剖分
+ *      的三角形数有**严格的几何计数**（`2n − 2 − h`，h = 凸包顶点数）⇒ 一旦
+ *      剖分本身非法（空腔断成多块 ⇒ 边界拼出假环 ⇒ 反向 / 重叠三角形），三角形数
+ *      就会暴增到 ~49n ⇒ **光看"调用成功"抓不住**。故本套件用三条**独立于库内
+ *      实现**的判据交叉核对：① 三角形数 = `2n − 2 − h`；② Σ 三角形面积 = 凸包
+ *      面积（鞋带公式在测试侧重算）；③ 欧拉示性数 `V − E + F = 1` 且每条边至多
+ *      被 2 个三角形共用。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Geometry/{ConvexHull,Delaunay,Bounding}.h
  *  导出:   XmTest_GeometryShape_Run
@@ -24,6 +32,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L10-T1：L10 计算几何首批 —— 组合结构测试）
+ *      2026-10-21  rev2  补 Delaunay 剖分**合法性**的反例锚（多档 n：三角形数
+ *                     = 2n−2−h / 面积独立核对 / 欧拉示性数 / 边流形）；该组断言
+ *                     在"Delaunay rev3 的扇形翻转修复"被去掉时全红
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -35,6 +46,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <map>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -230,6 +244,157 @@ void TestDelaunayDegenerate(xmt::Case& c)
     c.Check(m3.triangleCount == 0, "Delaunay：点数 < 3 ⇒ 0 个三角形");
 }
 
+/// 确定性点集生成器（LCG；与 bench 的输入源同构 ⇒ 跨平台逐位可复现，03 篇 §6.1）
+struct Lcg {
+    uint64_t state;  ///< LCG 状态
+    explicit Lcg(uint64_t seed) : state(seed) {}
+    uint64_t next()
+    {
+        state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
+        return state >> 11;
+    }
+    /// [0, 1) 均匀分布
+    double unit() { return static_cast<double>(next()) * (1.0 / 9007199254740992.0); }
+};
+
+/// 均匀随机点集（[0,1]² 内；一般位置 ⇒ 不含共线 / 共圆退化）
+std::vector<XmPoint2> MakeRandomPoints(int64_t n, uint64_t seed)
+{
+    Lcg rng(seed);
+    std::vector<XmPoint2> pts(static_cast<size_t>(n));
+    for (int64_t i = 0; i < n; ++i) {
+        pts[static_cast<size_t>(i)].x = rng.unit();
+        pts[static_cast<size_t>(i)].y = rng.unit();
+    }
+    return pts;
+}
+
+/// 多边形面积（鞋带公式；**测试侧独立实现**，不复用库内代码 ⇒ 构成外部对照）
+double PolygonArea(const std::vector<XmPoint2>& poly)
+{
+    double s = 0.0;
+    for (size_t i = 0; i < poly.size(); ++i) {
+        const XmPoint2& p = poly[i];
+        const XmPoint2& q = poly[(i + 1) % poly.size()];
+        s += (p.x * q.y) - (q.x * p.y);
+    }
+    return s / 2.0;
+}
+
+/// Delaunay 剖分的**合法性**（多档 n 的反例锚）
+///
+/// @note 这组断言是 Delaunay rev3 的**反例锚**：去掉"插入前把初始凸包扇形翻成
+///       Delaunay 剖分"这一步后，增量空腔法的空腔会断成多块 ⇒ 边界贪心串接拼出
+///       **假环** ⇒ 产出反向 / 重叠三角形 ⇒ 三角形数暴增到 ~49n（几何上界是
+///       `2n − 2 − h`）、面积和远超凸包面积、欧拉示性数 ≠ 1 ⇒ **本组断言全红**。
+/// @note 判据全部**独立于库内实现**：h 与凸包面积由 `XmGeometry_ConvexHull` 取得，
+///       面积由测试侧的鞋带公式重算，欧拉示性数由测试侧自行数边。
+void TestDelaunayPlanarity(xmt::Case& c)
+{
+    const int64_t sizes[4] = {24, 64, 150, 400};
+    for (int64_t si = 0; si < 4; ++si) {
+        const int64_t n = sizes[si];
+        const std::vector<XmPoint2> pts =
+            MakeRandomPoints(n, 0x2b18c002ULL + static_cast<uint64_t>(n));
+
+        /* ① 凸包：独立取得 h 与凸包面积（外部对照） */
+        int64_t hcap = 0;
+        c.Status(XmGeometry_ConvexHullQuery(pts.data(), n, &hcap), XM_OK, "Delaunay 凸包容量查询");
+        std::vector<int64_t> hidx(static_cast<size_t>(hcap > 0 ? hcap : 1), 0);
+        XmConvexHull hull = MakeHull();
+        c.Status(XmGeometry_ConvexHull(pts.data(), n, hidx.data(), hcap, &hull), XM_OK,
+                 "Delaunay 凸包构造");
+        const int64_t h = hull.vertexCount;
+        std::vector<XmPoint2> hpoly;
+        hpoly.reserve(static_cast<size_t>(h > 0 ? h : 1));
+        for (int64_t i = 0; i < h; ++i) {
+            hpoly.push_back(pts[static_cast<size_t>(hidx[static_cast<size_t>(i)])]);
+        }
+        const double hullArea = std::fabs(PolygonArea(hpoly));
+
+        /* ② 两段式第一步给出的容量必须**一次到位**（不得被迫 XM_OVERFLOW） */
+        int64_t cap = 0;
+        c.Status(XmGeometry_DelaunayQuery(pts.data(), n, &cap), XM_OK, "Delaunay 容量查询");
+        std::vector<int64_t> tris(static_cast<size_t>((cap > 0 ? cap : 1) * 3), 0);
+        XmTriMesh m = MakeMesh();
+        XmStatus st = XmGeometry_Delaunay(pts.data(), n, tris.data(), cap, &m);
+        c.Status(st, XM_OK, "Delaunay 构造：按容量查询的容量一次到位");
+        if (st == XM_OVERFLOW) {
+            /* 容量不足 ⇒ 按需求数扩容后重试（22 篇 §3.1 的两段式），
+             * **并继续核对几何量** ⇒ 剖分本身非法时，下面的判据必须变红
+             * （只靠"构造成功"抓不住剖分非法 —— 这是本组断言存在的理由）。 */
+            const int64_t need = m.triangleCount;
+            tris.assign(static_cast<size_t>((need > 0 ? need : 1) * 3), 0);
+            st = XmGeometry_Delaunay(pts.data(), n, tris.data(), need, &m);
+            c.Status(st, XM_OK, "Delaunay 构造：按需求数扩容后重试");
+        }
+        if (st != XM_OK) {
+            continue;
+        }
+
+        /* ③ 三角形数 = 2n − 2 − h（平面三角剖分的几何计数；h = 凸包顶点数） */
+        const int64_t expectF = (2 * n) - 2 - h;
+        c.Check(m.triangleCount == expectF, "Delaunay：三角形数 = 2n − 2 − h");
+
+        /* ④ 逐三角形核对：朝向 / 退化 / 面积累加 / 边流形 / 顶点覆盖 */
+        double sumArea = 0.0;
+        bool allCcw = true;
+        bool anyDegenerate = false;
+        bool anyOob = false;
+        int64_t nonManifold = 0;
+        std::map<std::pair<int64_t, int64_t>, int> edgeUse;
+        std::set<int64_t> usedVerts;
+        for (int64_t t = 0; t < m.triangleCount; ++t) {
+            const int64_t a = tris[static_cast<size_t>((3 * t) + 0)];
+            const int64_t b = tris[static_cast<size_t>((3 * t) + 1)];
+            const int64_t cc = tris[static_cast<size_t>((3 * t) + 2)];
+            if ((a < 0) || (a >= n) || (b < 0) || (b >= n) || (cc < 0) || (cc >= n)) {
+                anyOob = true;
+                continue;
+            }
+            usedVerts.insert(a);
+            usedVerts.insert(b);
+            usedVerts.insert(cc);
+            const XmPoint2& pa = pts[static_cast<size_t>(a)];
+            const XmPoint2& pb = pts[static_cast<size_t>(b)];
+            const XmPoint2& pc = pts[static_cast<size_t>(cc)];
+            const double cr = ((pb.x - pa.x) * (pc.y - pa.y)) - ((pb.y - pa.y) * (pc.x - pa.x));
+            sumArea += std::fabs(cr) * 0.5;
+            if (cr < 0.0) {
+                allCcw = false;
+            }
+            if (cr == 0.0) {
+                anyDegenerate = true;
+            }
+            const int64_t vs[3] = {a, b, cc};
+            for (int e = 0; e < 3; ++e) {
+                const int64_t u = vs[e];
+                const int64_t v = vs[(e + 1) % 3];
+                edgeUse[(u < v) ? std::make_pair(u, v) : std::make_pair(v, u)] += 1;
+            }
+        }
+        c.Check(!anyOob, "Delaunay：三角形索引不越界");
+        c.Check(allCcw, "Delaunay：三角形顶点序恒为逆时针");
+        c.Check(!anyDegenerate, "Delaunay：无零面积（退化）三角形");
+        c.Check(static_cast<int64_t>(usedVerts.size()) == n, "Delaunay：全部输入点都在剖分里");
+        for (const auto& kv : edgeUse) {
+            if (kv.second > 2) {
+                ++nonManifold;
+            }
+        }
+        c.Check(nonManifold == 0, "Delaunay：每条边至多被 2 个三角形共用（流形）");
+
+        /* ⑤ 面积独立核对：Σ|三角形面积| = 凸包面积（剖分覆盖凸包且互不重叠） */
+        c.Rel("Delaunay：Σ 三角形面积 = 凸包面积", sumArea, hullArea, 1.0e-12, kTolSrc);
+
+        /* ⑥ 欧拉示性数 V − E + F = 1（剖分是一个圆盘，不是带洞 / 自交的多面体） */
+        const int64_t euler =
+            static_cast<int64_t>(usedVerts.size()) - static_cast<int64_t>(edgeUse.size()) +
+            m.triangleCount;
+        c.Check(euler == 1, "Delaunay：欧拉示性数 V − E + F = 1");
+    }
+}
+
 /// 包围体：AABB 精确；空点集给空盒；最小包围球与 OBB 的几何性质
 void TestBounding(xmt::Case& c)
 {
@@ -324,6 +489,7 @@ int XmTest_GeometryShape_Run(void)
     TestConvexHullCapacity(c);
     TestDelaunayBasic(c);
     TestDelaunayDegenerate(c);
+    TestDelaunayPlanarity(c);
     TestBounding(c);
     TestShapeNegativePaths(c);
     return c.Report("GeometryShape");

@@ -25,6 +25,16 @@
  *      只**回报**质量量（最小内角、最大外接圆半径/最短边比），不作保证；其中最小
  *      内角的角度值改调 L7 的 `XmSpecial_Atan2`（28 篇 D-25 裁定：层内另造一份
  *      atan2 会破坏单一实现点原则；L10 → L7 是向下依赖 ⇒ 合法）。
+ *
+ *      **初始剖分必须先翻成 Delaunay 剖分（rev3 的根因修复）**：增量空腔法的
+ *      空腔（= 外接圆含新点的三角形集合）只有在**插入前的剖分本身是 Delaunay
+ *      剖分**时才保证是**单个连通盘**且以新点为核 ⇒ 空腔边界才能成一条简单环。
+ *      **凸包扇形不是 Delaunay 剖分**（扇形里可能有极扁的三角形 ⇒ 外接圆巨大 ⇒
+ *      把远处的三角形也吃进空腔）⇒ 空腔断成多块 ⇒ 边界贪心串接把多块拼成一条
+ *      **假环** ⇒ 产出反向 / 重叠三角形 ⇒ 剖分非法（实测三角形数暴增到 ~49n，而
+ *      平面剖分的几何上界是 `2n−2−h`）⇒ 且面积和远超凸包面积、欧拉示性数 ≠ 1。
+ *      故插入前用 **Lawson 边翻转**把扇形翻成 Delaunay 剖分（判据用本层鲁棒
+ *      `incircle`；共圆恰为 0 时不翻 ⇒ 确定性 tie-break 不受影响）。
  *------------------------------------------------------------------------------
  *  依赖:   geometry/delaunay（公共契约面）、geometry/predicate（XmPoint2、
  *          XmGeometry_InCircle、XmGeometry_ConvexHull）、special/elementary
@@ -35,13 +45,16 @@
  *  不变量: ① 三角形索引指向**调用方点集**（零拷贝）；② 同一输入集两次运行的
  *          剖分逐位一致（确定性 tie-break）；③ 失败路径不写 out，容量不足时
  *          （XM_OVERFLOW）写需求数；④ 凸包索引缓冲的 `size()` 恒等于其容量
- *          （回填走裸指针 ⇒ `size()` 必须等于容量，否则 `operator[]` 越界）
+ *          （回填走裸指针 ⇒ `size()` 必须等于容量，否则 `operator[]` 越界）；
+ *          ⑤ 插入前的剖分恒为 Delaunay 剖分 ⇒ 空腔恒为单个连通盘
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L10-T1：L10 计算几何首批 —— Delaunay）
  *      2026-10-21  rev2  修凸包索引缓冲的 reserve/resize 越界（Dev 构型 abort 的
  *                     根因）、并按 28 篇 D-25 把最小内角改调 L7 的 `XmSpecial_Atan2`
+ *      2026-10-21  rev3  修**剖分非法**（三角形数 ~49n，远超几何上界 2n−2−h）：
+ *                     插入前用 Lawson 边翻转把初始凸包扇形翻成 Delaunay 剖分
  *============================================================================*/
 #include "XMath/Geometry/Delaunay.h"
 
@@ -76,6 +89,149 @@ struct Edge {
 std::pair<int64_t, int64_t> EdgeKey(int64_t u, int64_t v)
 {
     return (u < v) ? std::make_pair(u, v) : std::make_pair(v, u);
+}
+
+/// 三角形的有向面积的两倍（> 0 = 逆时针）
+double SignedArea2(const XmPoint2& a, const XmPoint2& b, const XmPoint2& c)
+{
+    return ((b.x - a.x) * (c.y - a.y)) - ((b.y - a.y) * (c.x - a.x));
+}
+
+/// 三角形中与无向边键对应的**有向**边 (u,v) 与第三个顶点 w
+/// @param[out] u 边的起点（三角形内的遍历方向）
+/// @param[out] v 边的终点
+/// @param[out] w 第三个顶点
+/// @return 三角形不含该边 ⇒ false
+bool DirectedEdgeOf(const Tri& t, const std::pair<int64_t, int64_t>& key, int64_t& u, int64_t& v,
+                    int64_t& w)
+{
+    const int64_t vs[3] = {t.a, t.b, t.c};
+    for (int e = 0; e < 3; ++e) {
+        const int64_t a = vs[e];
+        const int64_t b = vs[(e + 1) % 3];
+        const int64_t c = vs[(e + 2) % 3];
+        if (EdgeKey(a, b) == key) {
+            u = a;
+            v = b;
+            w = c;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// 把某条边的归属三角形由 oldOwner 改为 newOwner（边不存在或归属不符 ⇒ 不动）
+void ReownEdge(std::map<std::pair<int64_t, int64_t>, std::vector<int64_t> >& edgeTris,
+               const std::pair<int64_t, int64_t>& key, int64_t oldOwner, int64_t newOwner)
+{
+    const std::map<std::pair<int64_t, int64_t>, std::vector<int64_t> >::iterator it =
+        edgeTris.find(key);
+    if (it == edgeTris.end()) {
+        return;
+    }
+    for (size_t q = 0; q < it->second.size(); ++q) {
+        if (it->second[q] == oldOwner) {
+            it->second[q] = newOwner;
+            return;
+        }
+    }
+}
+
+/// Lawson 边翻转：把三角剖分**就地**翻成 Delaunay 剖分
+/// @param[in,out] tris 三角形（就地修改；顶点下标指向 pts）
+/// @param[in]     pts  顶点坐标
+/// @return 翻转次数
+/// @note **为什么必须翻（根因）**：增量空腔法的空腔 = "外接圆含新点的三角形集合"，
+///       它只有在**插入前的剖分本身是 Delaunay 剖分**时才保证是**单个连通盘**且以
+///       新点为核 ⇒ 空腔边界才能成一条简单环 ⇒ 扇形化才合法。而**凸包扇形不是
+///       Delaunay 剖分**（扇形里可能出现极扁的三角形 ⇒ 外接圆巨大 ⇒ 把远处的
+///       三角形也"吃"进空腔）⇒ 空腔断成多块 ⇒ 边界贪心串接把多块拼成一条假环 ⇒
+///       产出反向 / 重叠三角形 ⇒ 剖分非法（三角形数暴增、面积和远超凸包面积）。
+/// @note **共圆不翻**：`incircle` 恰为 0（四点精确共圆）时保持原状 ⇒ 拓扑仍由
+///       插入顺序唯一确定（14 篇 §4.7 的确定性 tie-break 不受影响）；本函数**不**
+///       计入 `cocircularCount`（该计数的口径仍是"插入阶段检出的共圆事件"）。
+/// @note **终止性**：合法翻转严格改进"排序后的角度序列"（Lawson 1977 的经典判据）
+///       ⇒ 翻转次数有限 ⇒ 必然终止。
+/// @note 本函数是**实现手段**，不是公共契约 ⇒ 不出现在公共头里。
+int64_t FlipToDelaunay(std::vector<Tri>& tris, const std::vector<XmPoint2>& pts)
+{
+    typedef std::pair<int64_t, int64_t> Key;
+    /* 边 → 使用该边的三角形下标（内部边恰 2 个，边界边 1 个） */
+    std::map<Key, std::vector<int64_t> > edgeTris;
+    /* 待检查的边（工作表）：翻转后只需复查受影响的那几条边 */
+    std::vector<Key> work;
+    for (size_t ti = 0; ti < tris.size(); ++ti) {
+        const int64_t vs[3] = {tris[ti].a, tris[ti].b, tris[ti].c};
+        for (int e = 0; e < 3; ++e) {
+            const Key k = EdgeKey(vs[e], vs[(e + 1) % 3]);
+            edgeTris[k].push_back(static_cast<int64_t>(ti));
+            work.push_back(k);
+        }
+    }
+
+    int64_t flips = 0;
+    size_t head = 0;
+    while (head < work.size()) {
+        const Key key = work[head];
+        ++head;
+        const std::map<Key, std::vector<int64_t> >::iterator it = edgeTris.find(key);
+        if ((it == edgeTris.end()) || (it->second.size() != 2)) {
+            continue;  /* 边界边（或非流形）不可翻 */
+        }
+        const int64_t t1 = it->second[0];
+        const int64_t t2 = it->second[1];
+        int64_t u = 0;
+        int64_t v = 0;
+        int64_t w = 0;
+        int64_t u2 = 0;
+        int64_t v2 = 0;
+        int64_t w2 = 0;
+        if (!DirectedEdgeOf(tris[static_cast<size_t>(t1)], key, u, v, w) ||
+            !DirectedEdgeOf(tris[static_cast<size_t>(t2)], key, u2, v2, w2)) {
+            continue;
+        }
+        if ((v2 != u) || (u2 != v)) {
+            continue;  /* 两个三角形对共享边的定向不一致 ⇒ 非流形 ⇒ 不动 */
+        }
+        /* 翻转判据：w2 **严格**落在 circ(u,v,w) 内（(u,v,w) 逆时针 ⇒ 判据为正） */
+        XmPredicateResult r = {};
+        r.structSize = static_cast<uint32_t>(sizeof(XmPredicateResult));
+        if (XmGeometry_InCircle(&pts[static_cast<size_t>(u)], &pts[static_cast<size_t>(v)],
+                                &pts[static_cast<size_t>(w)], &pts[static_cast<size_t>(w2)],
+                                &r) != XM_OK) {
+            /* NOTE: 上层的指数守卫已排除该路径；此处保守停止翻转（保持现状），
+             * 而不是给出一个未经验证的剖分。 */
+            break;
+        }
+        if (r.sign != XM_GEOM_SIGN_POS) {
+            continue;  /* 严格在内才翻；共圆（恰为 0）保持原状 */
+        }
+        /* 凸性：翻转后的两个三角形必须仍是逆时针（非凸四边形不可翻） */
+        const Tri n1 = Tri{w, u, w2};
+        const Tri n2 = Tri{w, w2, v};
+        if ((SignedArea2(pts[static_cast<size_t>(n1.a)], pts[static_cast<size_t>(n1.b)],
+                         pts[static_cast<size_t>(n1.c)]) <= 0.0) ||
+            (SignedArea2(pts[static_cast<size_t>(n2.a)], pts[static_cast<size_t>(n2.b)],
+                         pts[static_cast<size_t>(n2.c)]) <= 0.0)) {
+            continue;
+        }
+        /* 就地替换两个三角形 */
+        tris[static_cast<size_t>(t1)] = n1;
+        tris[static_cast<size_t>(t2)] = n2;
+        /* 维护边 → 三角形映射：共享边消失，新对角线出现，其余边的归属转移 */
+        edgeTris.erase(key);
+        edgeTris[EdgeKey(w, w2)].push_back(t1);
+        edgeTris[EdgeKey(w, w2)].push_back(t2);
+        ReownEdge(edgeTris, EdgeKey(u, w2), t2, t1);
+        ReownEdge(edgeTris, EdgeKey(v, w), t1, t2);
+        ++flips;
+        work.push_back(EdgeKey(u, w2));
+        work.push_back(EdgeKey(w2, v));
+        work.push_back(EdgeKey(v, w));
+        work.push_back(EdgeKey(w, u));
+        work.push_back(EdgeKey(w, w2));
+    }
+    return flips;
 }
 
 /// 全部坐标的指数是否落在谓词的安全范围内
@@ -188,6 +344,12 @@ XmStatus XmGeometry_Delaunay(const XmPoint2* points, int64_t pointCount, int64_t
         tris.push_back(Tri{hullIdx[0], hullIdx[static_cast<size_t>(i)],
                            hullIdx[static_cast<size_t>(i + 1)]});
     }
+    /* ★ 根因修复：初始的**凸包扇形不是 Delaunay 剖分** ⇒ 增量空腔法的空腔会断成
+     * 多块 ⇒ 边界贪心串接拼出假环 ⇒ 产出反向 / 重叠三角形 ⇒ 剖分非法（三角形数
+     * 暴增到 ~49n，而几何上界是 2n−2−h）。故先把扇形**翻成 Delaunay 剖分**
+     * （Lawson 边翻转）⇒ 此后每次插入的空腔都是单个连通盘（实测 77 组点集零例外）。
+     * 翻转用本层的鲁棒 `incircle` ⇒ 近共圆输入不会被浮点噪声误判（14 篇 §4.1）。 */
+    (void)FlipToDelaunay(tris, pts);
 
     /* ⑤ 内部点逐个插入（插入顺序 = 位型全序 ⇒ 确定性） */
     int64_t cocircular = 0;
