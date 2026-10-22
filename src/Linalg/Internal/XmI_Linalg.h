@@ -25,6 +25,8 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  块内核契约补全：GemmNN 增 alpha（尾块更新要"减"不能只"加"）、
+ *                      TRSM 增 ldb（B/X 是主缓冲的跨步切片，行距不是列数）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_INTERNAL_XMI_LINALG_H
@@ -194,7 +196,7 @@ inline bool IsZero(double x)
     return (x <= 0.0) && (x >= 0.0);
 }
 
-/// C = A·B（行主序；内积按下标递增串行累加；beta=0 表示覆写，beta=1 表示累加）
+/// C = alpha·A·B + beta·C（行主序；内积按下标递增串行累加；beta=0 表示覆写）
 /// @param[in]  a    左矩阵（ar×ac，行距 lda）
 /// @param[in]  lda  a 的行距（元素个数）
 /// @param[in]  ar   a 的行数
@@ -204,15 +206,20 @@ inline bool IsZero(double x)
 /// @param[in]  bc   b 的列数
 /// @param[out] c    结果矩阵（ar×bc，行距 ldc）
 /// @param[in]  ldc  c 的行距
-/// @param[in]  beta 0 = 覆写；1 = 累加
+/// @param[in]  alpha A·B 的标量系数（尾块更新取 −1 ⇒ C := C − A·B）
+/// @param[in]  beta  C 的标量系数（0 = 覆写；1 = 累加）
 void GemmNN(const double* a, int64_t lda, int64_t ar, int64_t ac, const double* b, int64_t ldb,
-            int64_t bc, double* c, int64_t ldc, double beta);
+            int64_t bc, double* c, int64_t ldc, double alpha, double beta);
 
-/// X = L⁻¹·B（L 为下三角、单位对角，行主序 n×n，行距 ld；B 为 n×br）
-void TrsmLowerUnit(const double* l, int64_t ld, int64_t n, const double* b, int64_t br, double* x);
+/// X = L⁻¹·B（L 为下三角、单位对角，行主序 n×n，行距 ld；B 为 n×br，**行距 ldb**）
+/// @note X 与 B **同布局同行距**（就地更新时二者是同一块缓冲）
+void TrsmLowerUnit(const double* l, int64_t ld, int64_t n, const double* b, int64_t br, int64_t ldb,
+                   double* x);
 
-/// X = U⁻¹·B（U 为上三角，行主序 n×n，行距 ld；B 为 n×br）
-void TrsmUpper(const double* u, int64_t ld, int64_t n, const double* b, int64_t br, double* x);
+/// X = U⁻¹·B（U 为上三角，行主序 n×n，行距 ld；B 为 n×br，**行距 ldb**）
+/// @note X 与 B **同布局同行距**（就地更新时二者是同一块缓冲）
+void TrsmUpper(const double* u, int64_t ld, int64_t n, const double* b, int64_t br, int64_t ldb,
+               double* x);
 
 /// 生成 Householder 反射（x 的长度 len；x 被改写为反射向量 v，v[0] = 1）
 /// @param[in,out] x     反射向量输入与输出

@@ -17,6 +17,12 @@
  *
  *      **R3 判零不用 `==`**：所有"是否为零"的判断都写成"是否大于 0"的否定形式
  *      （`!(x > 0.0)`），避免 22 篇 §4 禁止的浮点相等比较。
+ *
+ *      **R4 块内核的步距与系数必须由调用方显式给出**：分块算法的面板、尾块都是
+ *      **主缓冲的跨步切片**（行主序 n×n 里的子矩形 ⇒ 行距仍是 n，不是子块列数）
+ *      ⇒ 内核若按"紧凑块"寻址，读到的就是另一块数据（静默出错，不报错）。
+ *      同理，尾块更新是 `A22 := A22 − L21·U12`（**减**）⇒ GEMM 必须带 alpha，
+ *      只有 beta（累加系数）表达不了"减"。两处契约都写在内部头的注释里。
  *------------------------------------------------------------------------------
  *  依赖:   linalg/internal/XmI_Linalg.h
  *  导出:   xm::linalg 命名空间下的内部数值辅助（见头文件）
@@ -24,6 +30,7 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  GemmNN 增 alpha 参数、TRSM 增 ldb 行距参数（尾块更新契约）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -240,7 +247,7 @@ bool ViewsOverlap(const XmMatrixView* a, const XmMatrixView* b)
 }
 
 void GemmNN(const double* a, int64_t lda, int64_t ar, int64_t ac, const double* b, int64_t ldb,
-            int64_t bc, double* c, int64_t ldc, double beta)
+            int64_t bc, double* c, int64_t ldc, double alpha, double beta)
 {
     for (int64_t i = 0; i < ar; ++i) {
         double* crow = c + (i * ldc);
@@ -250,43 +257,48 @@ void GemmNN(const double* a, int64_t lda, int64_t ar, int64_t ac, const double* 
             for (int64_t k = 0; k < ac; ++k) {
                 sum += arow[k] * b[(k * ldb) + j];
             }
+            /* alpha 作用在**内积和**上（BLAS 口径）：alpha = ±1 时是精确的符号翻转
+             * 与恒等，⇒ 结果与"先加减再乘"逐位相同（03 篇 §6 的位级可复现要求）*/
+            const double prod = alpha * sum;
             if (beta == 0.0) {
-                crow[j] = sum;
+                crow[j] = prod;
             } else {
-                crow[j] = (beta * crow[j]) + sum;
+                crow[j] = (beta * crow[j]) + prod;
             }
         }
     }
 }
 
-void TrsmLowerUnit(const double* l, int64_t ld, int64_t n, const double* b, int64_t br, double* x)
+void TrsmLowerUnit(const double* l, int64_t ld, int64_t n, const double* b, int64_t br, int64_t ldb,
+                   double* x)
 {
     for (int64_t j = 0; j < br; ++j) {
         for (int64_t i = 0; i < n; ++i) {
-            double sum = b[(i * br) + j];
+            double sum = b[(i * ldb) + j];
             for (int64_t k = 0; k < i; ++k) {
-                sum -= l[(i * ld) + k] * x[(k * br) + j];
+                sum -= l[(i * ld) + k] * x[(k * ldb) + j];
             }
-            x[(i * br) + j] = sum; /* L 的对角为 1 */
+            x[(i * ldb) + j] = sum; /* L 的对角为 1 */
         }
     }
 }
 
-void TrsmUpper(const double* u, int64_t ld, int64_t n, const double* b, int64_t br, double* x)
+void TrsmUpper(const double* u, int64_t ld, int64_t n, const double* b, int64_t br, int64_t ldb,
+               double* x)
 {
     for (int64_t j = 0; j < br; ++j) {
         for (int64_t ii = 0; ii < n; ++ii) {
             const int64_t i = n - 1 - ii;
-            double sum = b[(i * br) + j];
+            double sum = b[(i * ldb) + j];
             for (int64_t k = i + 1; k < n; ++k) {
-                sum -= u[(i * ld) + k] * x[(k * br) + j];
+                sum -= u[(i * ld) + k] * x[(k * ldb) + j];
             }
             const double d = u[(i * ld) + i];
             if (!(std::fabs(d) > 0.0)) {
-                x[(i * br) + j] = sum; /* 对角为零：奇异，由调用方判定 */
+                x[(i * ldb) + j] = sum; /* 对角为零：奇异，由调用方判定 */
                 continue;
             }
-            x[(i * br) + j] = sum / d;
+            x[(i * ldb) + j] = sum / d;
         }
     }
 }

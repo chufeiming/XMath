@@ -27,6 +27,7 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  GemmNN 调用补 alpha = 1（内核契约扩 alpha；结果逐位不变）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -301,10 +302,10 @@ XmStatus QrCore(const XmMatrixView* a, const XmLinalgOpts* opts, bool withPivot,
             rinv[(i * n) + j] = sum / d;
         }
     }
-    /* A⁻¹ = R⁻¹·Qᵀ */
+    /* A⁻¹ = R⁻¹·Qᵀ（alpha = 1、beta = 0 ⇒ 覆写；与修前的逐位结果相同） */
     double normInvOne = 0.0;
     if (!rankDeficient) {
-        xm::linalg::GemmNN(rinv, n, n, n, qacc, n, n, ainv, n, 0.0);
+        xm::linalg::GemmNN(rinv, n, n, n, qacc, n, n, ainv, n, 1.0, 0.0);
         normInvOne = xm::linalg::NormOne(ainv, n, n);
     }
     double rcond = 0.0;

@@ -16,15 +16,26 @@
  *
  *      **失败不写出参**：奇异路径上分解缓冲、主元数组、误差界都必须保持调用方
  *      原值（07 篇 §5 的事务性语义）⇒ 用哨兵值观察。
+ *
+ *      **锚点 30/30b/31 必须跨过"多面板"这条线**：分块 LU 的尾块更新（TRSM + GEMM）
+ *      只在面板数 ≥ 2 时才被执行 ⇒ 断言若只走单面板路径（n ≤ 默认块大小 64），
+ *      永远碰不到尾块更新。本文件用**更小的块大小**（公共选项，合法区间
+ *      [1, min(m,n)]）在 n = 64 上制造多面板（8 个面板），并另加 n = 128 的默认
+ *      块大小用例（与基准读数同形）。锚点 31 是**反向断言**：真正奇异的矩阵仍
+ *      必须报 `XM_SINGULAR`（防止把判据改成"永远成功"而让锚点 30 假绿）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Case.h、Unit/Linalg/LinalgTestUtil.h、
  *          Linalg 公共头
  *  导出:   XmTest_LinalgLu_Run
  *  不变量: 本套件全绿 ⇒ 主元序列与手算一致、残差在标准界内、增长因子是上界、
- *          近奇异矩阵被判为奇异
+ *          近奇异矩阵被判为奇异、多面板路径上的良态矩阵分解正确
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  补锚点 30/30b/31：多面板路径上的良态矩阵必须 XM_OK
+ *                      且残差在界内、真奇异矩阵仍报 XM_SINGULAR（覆盖分块尾块
+ *                      更新的回归；修前 n > 2·块大小的分解结果错误 ⇒ 良态矩阵
+ *                      被判 XM_SINGULAR）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -33,6 +44,7 @@
 #include "XMath/Linalg/Opts.h"
 #include "XMath/Linalg/Status.h"
 
+#include <cmath>
 #include <cstdint>
 
 #include "Framework/Assert.h"
@@ -89,6 +101,49 @@ double UpperInfNorm(const double* lu, int64_t n)
         }
     }
     return best;
+}
+
+/// 残差 ‖P·A − L·U‖_inf（**测试侧独立重建** L·U ⇒ 与被测实现互为对照）
+/// @param scratch 暂存缓冲（至少 n*n 个 double；用于承载 P·A）
+double LuResidualInf(const double* a, int64_t n, const double* lu, const int64_t* pivot,
+                      double* scratch)
+{
+    for (int64_t i = 0; i < n * n; ++i) {
+        scratch[i] = a[i];
+    }
+    lt::ApplyRowSwaps(scratch, n, n, pivot, n);
+    double worst = 0.0;
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
+            double sum = 0.0;
+            for (int64_t k = 0; k < n; ++k) {
+                const double l = (k == i) ? 1.0 : ((k < i) ? lu[(i * n) + k] : 0.0);
+                const double u = (k <= j) ? lu[(k * n) + j] : 0.0;
+                sum += l * u;
+            }
+            const double d = std::fabs(scratch[(i * n) + j] - sum);
+            if (d > worst) {
+                worst = d;
+            }
+        }
+    }
+    return worst;
+}
+
+/// 严格对角占优的良态矩阵（对角 = 行绝对值和 + 1 ⇒ 非奇异且条件数温和）
+/// @note 与基准套件（`bench/LinalgBench.cpp`）的构造同形：**良态** ⇒ 若分解报奇异
+///       或残差爆掉，责任在被测实现而不是输入矩阵。
+void FillWellCondioned(double* a, int64_t n, uint64_t& state)
+{
+    for (int64_t i = 0; i < n; ++i) {
+        double rowSum = 0.0;
+        for (int64_t j = 0; j < n; ++j) {
+            const double v = lt::NextUniform(state, -1.0, 1.0);
+            a[(i * n) + j] = v;
+            rowSum += std::fabs(v);
+        }
+        a[(i * n) + i] = rowSum + 1.0;
+    }
 }
 
 } /* namespace */
@@ -210,6 +265,131 @@ int XmTest_LinalgLu_Run(void)
                 "锚点 4：diag(1, 1e-18) 不得返回 XM_OK 且 rcond > 0");
         c.Check((st == XM_SINGULAR) || (res.rcond == 0.0),
                 "锚点 4：diag(1, 1e-18) 判奇异（失败码或 rcond = 0）");
+    }
+
+    /* ── 锚点 30：多面板路径上的良态矩阵必须分解成功（分块尾块更新的回归）──
+     *
+     * **为什么要有这一条**：分块 LU 的尾块更新（TRSM + GEMM）只在**面板数 ≥ 2**
+     * 时才被执行，而缺陷恰好集中在尾块更新 ⇒ 断言必须**跨过"2 个面板"这条线**，
+     * 否则断言永远走在没问题的路径上（层内此前的最大断言规模是 64，而默认块大小
+     * 恰是 64 ⇒ 恰好只走单面板路径 ⇒ 缺陷被掩盖）。
+     * 手段：固定 n、用**更小的块大小**制造多面板（块大小是公共选项，合法区间
+     * [1, min(m,n)]），既覆盖多面板路径，又不必把断言规模放大到几百。 */
+    {
+        const int64_t nCase = 64;
+        /* 块大小 8 ⇒ 8 个面板；16 ⇒ 4 个面板；64 ⇒ 1 个面板（对照组） */
+        const int64_t blockSizes[3] = {8, 16, 64};
+        for (int bi = 0; bi < 3; ++bi) {
+            const int64_t bs = blockSizes[bi];
+            XmLinalgOpts o = {};
+            XmLinalg_OptsInit(&o);
+            o.blockSize = bs;
+            double a[64 * 64];
+            double luBuf[64 * 64];
+            double scratch[64 * 64];
+            double work[64 * 64 + 256];
+            int64_t pivot[64];
+            uint64_t state = 0xA11CE5EEDULL + static_cast<uint64_t>(bs);
+            FillWellCondioned(a, nCase, state);
+
+            XmMatrixView av;
+            XmLinalg_MakeRowMajorView(a, nCase, nCase, &av);
+            XmMatrixView luView;
+            XmLinalg_MakeRowMajorView(luBuf, nCase, nCase, &luView);
+            XmLinalgQuery q = {};
+            XmLinalg_QueryInit(&q);
+            c.Status(XmLinalg_LuQuery(&av, &o, &q), XM_OK, "锚点 30：容量查询");
+            c.Check(q.workspaceWords <= static_cast<int64_t>(sizeof(work) / sizeof(double)),
+                    "锚点 30：工作区容量不超过测试缓冲");
+            XmLinalgLuResult res = {};
+            res.lu = luView;
+            res.pivot = pivot;
+            const XmStatus st = XmLinalg_LuFactor(&av, &o, work, &res);
+            c.Status(st, XM_OK, "锚点 30：多面板良态矩阵必须返回 XM_OK（不得报奇异）");
+            if (st == XM_OK) {
+                c.Check(res.rcond > 0.0, "锚点 30：成功路径 rcond > 0");
+                const double residual = LuResidualInf(a, nCase, luBuf, pivot, scratch);
+                const double tol = 64.0 * XM_REAL_EPSILON * lt::NormInf(a, nCase, nCase) *
+                                   static_cast<double>(nCase);
+                c.Near("锚点 30：多面板残差 ‖P·A − L·U‖_inf <= 64·eps·‖A‖_inf·n", residual, 0.0,
+                       tol, "标准后向稳定界 γ_n 的保守取用");
+            }
+        }
+    }
+
+    /* ── 锚点 30b：默认块大小下的较大规模（与基准读数同形） ── */
+    {
+        const int64_t nCase = 128;
+        double a[128 * 128];
+        double luBuf[128 * 128];
+        double scratch[128 * 128];
+        double work[128 * 128 + 512];
+        int64_t pivot[128];
+        uint64_t state = 0xB0B0DEADULL;
+        FillWellCondioned(a, nCase, state);
+
+        XmLinalgOpts o = {};
+        XmLinalg_OptsInit(&o); /* 默认块大小（64）⇒ n = 128 走 2 个面板 */
+        XmMatrixView av;
+        XmLinalg_MakeRowMajorView(a, nCase, nCase, &av);
+        XmMatrixView luView;
+        XmLinalg_MakeRowMajorView(luBuf, nCase, nCase, &luView);
+        XmLinalgQuery q = {};
+        XmLinalg_QueryInit(&q);
+        c.Status(XmLinalg_LuQuery(&av, &o, &q), XM_OK, "锚点 30b：容量查询");
+        c.Check(q.workspaceWords <= static_cast<int64_t>(sizeof(work) / sizeof(double)),
+                "锚点 30b：工作区容量不超过测试缓冲");
+        XmLinalgLuResult res = {};
+        res.lu = luView;
+        res.pivot = pivot;
+        const XmStatus st = XmLinalg_LuFactor(&av, &o, work, &res);
+        c.Status(st, XM_OK, "锚点 30b：n = 128 默认块大小必须返回 XM_OK");
+        if (st == XM_OK) {
+            const double residual = LuResidualInf(a, nCase, luBuf, pivot, scratch);
+            const double tol =
+                64.0 * XM_REAL_EPSILON * lt::NormInf(a, nCase, nCase) * static_cast<double>(nCase);
+            c.Near("锚点 30b：n = 128 残差 ‖P·A − L·U‖_inf <= 64·eps·‖A‖_inf·n", residual, 0.0,
+                   tol, "标准后向稳定界 γ_n 的保守取用");
+        }
+    }
+
+    /* ── 锚点 31：多面板路径上真正奇异的矩阵**仍必须**报 XM_SINGULAR ──
+     *
+     * **反向断言**：防止把判据改成"永远成功"（那会让锚点 30 变成假绿）。
+     * 构造：严格对角占优矩阵的**第 40 列整列置零** ⇒ 该列在消元中恒为零（前一
+     * 面板的尾块更新对该列的贡献也是零 ⇒ 零列不会被"填回"非零值）⇒ 主元精确为零
+     * ⇒ 必须判奇异。列号 40 落在**后一个面板**里（块大小 8 ⇒ 面板 k = 40）⇒
+     * 顺带覆盖多面板路径上的奇异判定。 */
+    {
+        const int64_t nCase = 64;
+        const int64_t zeroCol = 40;
+        double a[64 * 64];
+        double luBuf[64 * 64];
+        double work[64 * 64 + 256];
+        int64_t pivot[64];
+        uint64_t state = 0xC0FFEEULL;
+        FillWellCondioned(a, nCase, state);
+        for (int64_t i = 0; i < nCase; ++i) {
+            a[(i * nCase) + zeroCol] = 0.0;
+        }
+
+        XmLinalgOpts o = {};
+        XmLinalg_OptsInit(&o);
+        o.blockSize = 8;
+        XmMatrixView av;
+        XmLinalg_MakeRowMajorView(a, nCase, nCase, &av);
+        XmMatrixView luView;
+        XmLinalg_MakeRowMajorView(luBuf, nCase, nCase, &luView);
+        XmLinalgQuery q = {};
+        XmLinalg_QueryInit(&q);
+        c.Status(XmLinalg_LuQuery(&av, &o, &q), XM_OK, "锚点 31：容量查询");
+        XmLinalgLuResult res = {};
+        res.lu = luView;
+        res.pivot = pivot;
+        const XmStatus st = XmLinalg_LuFactor(&av, &o, work, &res);
+        c.Check(st == XM_SINGULAR, "锚点 31：多面板路径上的零列矩阵必须报 XM_SINGULAR");
+        c.Check(!((st == XM_OK) && (res.rcond > 0.0)),
+                "锚点 31：奇异矩阵不得返回 XM_OK 且 rcond > 0");
     }
 
     /* ── 失败不写出参（07 篇 §5 的事务性语义） ── */
