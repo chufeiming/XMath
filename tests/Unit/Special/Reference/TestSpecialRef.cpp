@@ -36,6 +36,14 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O702：L7 特殊函数第二批 —— O1 逐点对账）
+ *      2026-10-23  rev2 **判据级改造（负责人第二轮裁定，NaN 口径）**：
+ *                         ① 全部"有效上界"聚合改用 `MaxNaNAware`（**传播** NaN）
+ *                         —— 旧版 `std::fmax(eb.abs, eb.rel·|got|)` 在 `eb.abs`
+ *                         为 NaN 时会**悄悄收紧界** ⇒ **假绿方向**；
+ *                         ② **修掉一条空洞断言**：`CheckBound` 原用
+ *                         `c.Near(what, effective, 0.0, +∞, "…须为有限非负量")`
+ *                         ⇒ `|effective| <= +∞` **恒真** ⇒ 断言与它的 tolSrc
+ *                         文本**自相矛盾** ⇒ 改为显式断言**有限且非负**。
  *============================================================================*/
 #include "Framework/Case.h"
 #include "Framework/Runner.h"
@@ -61,14 +69,41 @@ struct UlpStats {
     char where[256] = {0};
 };
 
+/// NaN 感知的"取大者"（**显式传播 NaN**）
+/// @param[in] a 左值
+/// @param[in] b 右值
+/// @return 任一操作数为 NaN ⇒ 返回 NaN；否则返回 `max(a,b)`
+/// @note **为什么不能用 `std::fmax`**：IEEE 754 的 `fmax(x, NaN) == x` ⇒ NaN 被
+///       **静默吞掉** ⇒ "取宽者"的界聚合会把 NaN 分量悄悄换成另一分量 ⇒ 界被
+///       **悄悄收紧** ⇒ **假绿方向**。⇒ 本助手**传播** NaN。
+double MaxNaNAware(double a, double b)
+{
+    if (std::isnan(a) || std::isnan(b)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return std::fmax(a, b);
+}
+
+/// 有效上界（D-22：max(abs, rel·|value|)）
+/// @note **NaN 显式处理（rev12）**：任一分量为 NaN ⇒ 有效上界即 NaN ⇒
+///       `err <= NaN` **必判失败**（不再被 `fmax` 悄悄收紧成另一个分量）。
+double EffectiveBound(const XmErrBound& eb, double got)
+{
+    return MaxNaNAware(eb.abs, eb.rel * std::fabs(got));
+}
+
 /// 实测误差与**有效上界**（D-22：max(abs, rel·|value|)）的核对
 /// @note 这里的"有效上界"是调用方的判定口径；**只读 `abs` 是不够的**
 ///       （D-22 的推论：`abs` 单独可能小于实际误差）。
+/// @note ★ **rev12：修掉一条"空洞断言"**。旧版用
+///       `c.Near(what, effective, 0.0, +∞, "…须为有限非负量")` ⇒
+///       `|effective − 0| <= +∞` **恒真** ⇒ 这条断言**永远通过** ⇒ 而它的
+///       tolSrc 文本却宣称"须为**有限**非负量" ⇒ **判据与声明不一致**。
+///       ⇒ 改为显式断言**有限且非负**（并让 NaN 必然失败）。
 void CheckBound(xmt::Case& c, const char* what, double got, const XmErrBound& eb)
 {
-    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
-    c.Near(what, effective, 0.0, std::numeric_limits<double>::infinity(),
-           "D-22 有效上界须为有限非负量");
+    const double effective = EffectiveBound(eb, got);
+    c.Check(std::isfinite(effective), what);
     c.Check(effective >= 0.0, what);
 }
 
@@ -90,7 +125,7 @@ void CheckPointMsg(xmt::Case& c, const char* msg, double got, double ref, const 
                    double ulpTol, UlpStats& stats)
 {
     const double err = std::fabs(got - ref);
-    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
+    const double effective = EffectiveBound(eb, got);
     c.Near(msg, err, 0.0, effective, "D-22 有效上界 = max(err.abs, err.rel*|value|)");
     c.Ulp(msg, got, ref, ulpTol);
     TrackUlp(stats, got, ref, msg);
@@ -118,7 +153,7 @@ void CheckTrueBound(xmt::Case& c, const char* what, xmref::XmRefFamily fam, doub
                     double got, const XmErrBound& eb)
 {
     const double trueErr = xmref::TrueAbsErr(fam, a, b, got);
-    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
+    const double effective = EffectiveBound(eb, got);
     c.Near(what, trueErr, 0.0, effective,
            "自报有效上界须覆盖 MPFR 实测的真实误差（256 位，向上取整）");
 }
@@ -128,7 +163,7 @@ void CheckTrueBoundOrtho(xmt::Case& c, const char* what, uint8_t family, int32_t
                          const double* params, double x, double got, const XmErrBound& eb)
 {
     const double trueErr = xmref::OrthoTrueAbsErr(family, n, params, x, got);
-    const double effective = std::fmax(eb.abs, eb.rel * std::fabs(got));
+    const double effective = EffectiveBound(eb, got);
     c.Near(what, trueErr, 0.0, effective,
            "自报有效上界须覆盖 MPFR 实测的真实误差（256 位，向上取整）");
 }

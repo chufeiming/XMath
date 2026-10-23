@@ -47,6 +47,12 @@
  *      逐条互相对账）；⑤ Π(n,m) 的 n≤0 段由 RJ 恒等式覆盖
  *      （与 n∈(0,1) 段的 Appell 级数是两条不同路径）。
  *
+ *      **奇异点的处置（rev12）**：公共头的 `@retval XM_DOMAIN` 是**唯一权威**——
+ *      被测侧在该点报 XM_DOMAIN，参照侧在该点必须报**非有限**。若参照在那里给
+ *      一个**有限值**，它就是"静默给错值"（实测 13 处，见变更记录 rev12）⇒ 判据
+ *      链会把这个错值当**真值**去比 ⇒ **假绿**。⇒ 参照的导出层（`XxxRef`）带
+ *      **奇异守卫**；守卫的**依据**逐条抄自公共头，不另立标准。
+ *
  *      **精度**：工作精度统一 **2048 位**（≥ 200 位要求；级数峰值相消需额外位）。
  *  依赖:   SpecialRefAdv.h、<mpfr.h>
  *  导出:   xmrefadv::*
@@ -152,6 +158,34 @@
  *                         而 **`fmax(x, NaN) == x`** ⇒ NaN 被**静默吞掉** ⇒ ①的
  *                         NaN 路径自检**照样绿** ⇒ 自检对整条 NaN 路径完全无感
  *                         ⇒ `RelDiffMP` 现在把 NaN 折成 1e300 哨兵 ⇒ 该项**必然红**。
+ *      2026-10-23  rev12 **全族参照的奇异守卫 + NaN 感知的聚合**（负责人第二轮
+ *                         判据级改造：① 审计其余六族的参照有限性；② 把"参照非有限
+ *                         ⇒ 静默跳过"改成显式失败；③ 全仓扫 `fmax`/`fmin` 聚合）：
+ *                         ① **奇异守卫**（落在导出的 `XxxRef` 层）——公共头的
+ *                            `@retval XM_DOMAIN` 是**唯一权威**，参照必须在那些点
+ *                            上报**非有限**，否则就是"静默给错值"：K(1) ⇒ +∞、
+ *                            E(1) ⇒ **精确 1**、Π(n=1, ·) ⇒ +∞、Π(n>1, ·) ⇒ NaN、
+ *                            RJ(p=0) ⇒ +∞、1F1(b≤0) / 2F1(c≤0) / 2F2(c 或 d≤0)
+ *                            ⇒ NaN、W(x<−1/e 或 W₋₁ 且 x≥0) ⇒ NaN；Ei(0) ⇒ −∞、
+ *                            E1(0) ⇒ +∞、Ci(0) ⇒ −∞、ζ(1) ⇒ +∞ 由"碰巧非有限"
+ *                            改为**显式**守卫。**实测的旧行为（13 处静默错值：
+ *                            12 处有限错值 + 1 处形态错）**：
+ *                            K(1)=8.1245117941157972、E(1)=1.0000006250009765、
+ *                            Π(1,1)=21629923.284047298、Π(1,0.5)=11765.409625859356、
+ *                            RJ(p=0)=11.571907772842852、1F1(b=0)=1、1F1(b=−1)=0、
+ *                            2F1(c=0)=1、2F1(c=−1)=0.5、2F2(c=0)=2F2(d=0)=1、
+ *                            W₋₁(−1)=941.46183106453884、
+ *                            **W₀(−1)=−∞（形态错：把"无实解"写成了"发散"）**。
+ *                         ② **NaN 感知的聚合**：新增 `MaxNaNAware`（**传播** NaN）
+ *                            并替换全部 18 处 `std::fmax` 聚合（自检的"取最坏值"）
+ *                            ⇒ NaN 不再被静默吞掉；`RelDiff`（double 版）与
+ *                            `RelDiffMP` 均改为**传播 NaN**（rev11 的 1e300 哨兵
+ *                            折成有限值 ⇒ NaN 与"真的很大"不可区分）。
+ *                         ③ **Bessel 四族也补上守卫**（公共头 Bessel.h：x ≤ 0 ⇒
+ *                            XM_DOMAIN）——实测该族的参照在这些点上**已经**是非有限
+ *                            （K(0.5,0)=+∞、Y(0,0)=−∞、J/I(0.5,−1)=NaN）⇒ 但属
+ *                            **副作用**而非契约 ⇒ 现改为**显式**守卫并纳入契约套件
+ *                            （守卫覆盖**全部八族**，因为 `CheckTrueBound` 是八族共用）。
  *============================================================================*/
 
 #include "SpecialRefAdv.h"
@@ -161,6 +195,7 @@
 #include <cmath>
 #include <cstdio>
 #include <climits>
+#include <limits>
 
 namespace {
 
@@ -233,14 +268,43 @@ double ToD(mpfr_srcptr x)
     return mpfr_get_d(x, MPFR_RNDN);
 }
 
+/// NaN 感知的"取大者"（**显式传播 NaN**）
+/// @param[in] a 左值
+/// @param[in] b 右值
+/// @return 任一操作数为 NaN ⇒ 返回 NaN；否则返回 `max(a,b)`
+/// @note **为什么不能用 `std::fmax`**：IEEE 754 的 `fmax(x, NaN) == x`
+///       ⇒ NaN 被**静默吞掉** ⇒ ① "取宽者"的界聚合（`max(abs, rel·|v|)`）会把
+///       NaN 分量悄悄换成另一个分量 ⇒ 界被**悄悄收紧** ⇒ **假绿方向**；
+///       ② "取最坏值"的自检聚合会让 NaN 项**完全不可见**（本仓实测：参照整条
+///       路径返回 NaN 时，自检照样"绿"）。
+///       ⇒ 本助手**传播** NaN ⇒ 判据链上任何 NaN 都会一路传到断言并**变红**。
+double MaxNaNAware(double a, double b)
+{
+    if (std::isnan(a) || std::isnan(b)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return std::fmax(a, b);
+}
+
 /// 相对差（分母取两者模的较大者）
+/// @note **NaN 显式处理（rev12）**：旧版用 `std::fmax` 取尺度 ⇒ `fmax(NaN, x) == x`
+///       ⇒ NaN 被吞掉；而 `fabs(a−b)` 在 `inf − inf` 时也是 NaN ⇒ **返回值可能是
+///       NaN** ⇒ 再被聚合吞掉 ⇒ 整条路径的失败不可见。现改为**传播 NaN**。
 double RelDiff(double a, double b)
 {
+    if (std::isnan(a) || std::isnan(b)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     const double s = std::fmax(std::fabs(a), std::fabs(b));
     if (s <= 0.0) {
         return 0.0;
     }
-    return std::fabs(a - b) / s;
+    const double r = std::fabs(a - b) / s;
+    if (std::isnan(r)) {
+        /* inf − inf ⇒ NaN（不可判定的相对差）⇒ 显式报 NaN，不折成有限值 */
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return r;
 }
 
 /// 相对差（**MPFR 精度**，不经 double ⇒ 能查出远小于 1e−16 的偏差）
@@ -262,14 +326,17 @@ double RelDiffMP(mpfr_srcptr a, mpfr_srcptr b)
     } else {
         mpfr_div(d, d, s, MPFR_RNDN);
         r = mpfr_get_d(d, MPFR_RNDN);
-        /* ⚠ **NaN 守卫（rev11）**：MPFR 的 NaN 会被 `std::fmax` **静默吞掉**
-         * （`fmax(x, NaN) == x`）⇒ 自检的聚合 `d = fmax(d, RelDiffMP(a,b))`
+        /* ⚠ **NaN 守卫（rev11 建、rev12 改形态）**：MPFR 的 NaN 会被 `std::fmax`
+         * **静默吞掉**（`fmax(x, NaN) == x`）⇒ 自检的聚合 `d = max(d, RelDiffMP(a,b))`
          * 对 NaN 完全无感 ⇒ **参照路径整条返回 NaN 时自检照样"通过"**
          * （实测：Hankel 渐近路径的累加器未清零 ⇒ 全 NaN ⇒ 自检仍绿）。
-         * ⇒ NaN 一律折成 1e300 的哨兵 ⇒ 聚合把它顶上来 ⇒ 该自检项**必然红**。
+         * rev11 把 NaN 折成 1e300 哨兵（有限值）；**rev12 改为直接传播 NaN** ——
+         * 折成有限值会让"NaN"与"真的很大"不可区分（1e300 也可能是合法的相对差
+         * 上界），而传播 NaN 的语义更准（"不可判定"）且同样让该自检项**必然红**
+         * （`relDiff >= 0.0` 对 NaN 为假 ⇒ 断言失败）。
          */
         if (mpfr_nan_p(d)) {
-            r = 1.0e300;
+            r = std::numeric_limits<double>::quiet_NaN();
         }
     }
     mpfr_clear(d);
@@ -281,6 +348,17 @@ double RelDiffMP(mpfr_srcptr a, mpfr_srcptr b)
 bool IsInt(double nu)
 {
     return (std::fabs(nu) < 1.0e9) && (std::floor(nu + 0.5) == nu);
+}
+
+/// 是否**非正整数**（0、−1、−2、…）——超几何下参数的**极点**位置
+/// @note **依据**：公共头 `XMath/Special/Hypergeometric.h` 的 `@retval XM_DOMAIN`
+///       逐字抄录——「b 为 0 或负整数（分母出现零）」/「c 为 0 或负整数」
+///       /「c 或 d 为 0 或负整数」⇒ 这三点上的函数**无定义**（级数分母为零）。
+/// @note **为什么要判"非正整数"而不是"≤ 0"**：b = 0.5 是完全正常的下参数
+///       ⇒ 用 `b <= 0` 判会把一堆正常点误判成奇异点。
+bool IsNonPositiveInt(double v)
+{
+    return std::isfinite(v) && (std::floor(v) == v) && (v <= 0.0);
 }
 
 /// ln(2π)（MPFR 4.2.2 **没有** mpfr_const_log2pi ⇒ 用 ln2 + lnπ 组合）
@@ -2374,7 +2452,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
                 mpfr_init2(b, kP);
                 JSeriesMP(a, nu, x);
                 JMP(b, nu, x);
-                d = std::fmax(d, RelDiffMP(a, b));
+                d = MaxNaNAware(d, RelDiffMP(a, b));
                 mpfr_clear(a);
                 mpfr_clear(b);
             }
@@ -2397,7 +2475,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
             mpfr_init2(b, kP);
             ZetaComplexMP(a, aim, s, 0.0);
             ZetaRealMP(b, s);
-            d = std::fmax(d, RelDiffMP(a, b));
+            d = MaxNaNAware(d, RelDiffMP(a, b));
             mpfr_clear(a);
             mpfr_clear(aim);
             mpfr_clear(b);
@@ -2420,7 +2498,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
         CarlsonRJMP(rj, 0.0, 0.7, 1.0, 0.5);
         mpfr_mul_d(rj, rj, 0.5 / 3.0, MPFR_RNDN);
         mpfr_add(b, kk, rj, MPFR_RNDN);
-        d = std::fmax(d, RelDiffMP(a, b));
+        d = MaxNaNAware(d, RelDiffMP(a, b));
         mpfr_clears(a, b, kk, rj, nullptr);
         items[n].label = "03 Pi-appell-vs-rj-single";
         items[n].relDiff = d;
@@ -2433,11 +2511,11 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
         mpfr_t v;
         mpfr_init2(v, kP);
         CarlsonRFMP(v, 1.0, 1.0, 1.0);
-        d = std::fmax(d, RelDiff(ToD(v), 1.0));
+        d = MaxNaNAware(d, RelDiff(ToD(v), 1.0));
         CarlsonRDMP(v, 1.0, 1.0, 1.0);
-        d = std::fmax(d, RelDiff(ToD(v), 1.0));
+        d = MaxNaNAware(d, RelDiff(ToD(v), 1.0));
         CarlsonRJMP(v, 1.0, 1.0, 1.0, 1.0);
-        d = std::fmax(d, RelDiff(ToD(v), 1.0));
+        d = MaxNaNAware(d, RelDiff(ToD(v), 1.0));
         mpfr_clear(v);
         items[n].label = "04 carlson-normalization";
         items[n].relDiff = d;
@@ -2469,7 +2547,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
         mpfr_sub(num, num, calc, MPFR_RNDN);
         mpfr_div_ui(lnA, num, 12, MPFR_RNDN);
         mpfr_exp(calc, lnA, MPFR_RNDN);
-        d = std::fmax(d, RelDiffMP(known, calc));
+        d = MaxNaNAware(d, RelDiffMP(known, calc));
         mpfr_clears(pi, euler, log2pi, num, lnA, nullptr);
         mpfr_clears(known, calc, nullptr);
         items[n].label = "05 glaisher-vs-decimal";
@@ -2501,7 +2579,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
             mpfr_set(b, t, MPFR_RNDN);
             mpfr_clears(pi, x, t, nullptr);
         }
-        d = std::fmax(d, RelDiffMP(a, b));
+        d = MaxNaNAware(d, RelDiffMP(a, b));
         mpfr_clears(a, b, nullptr);
         items[n].label = "06 Y-half-closed-form";
         items[n].relDiff = d;
@@ -2522,13 +2600,13 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
             mpfr_init2(b, kP);
             CiSeriesMP(a, x);
             CiQuadMP(b, x, rule);
-            d = std::fmax(d, RelDiffMP(a, b));
+            d = MaxNaNAware(d, RelDiffMP(a, b));
             EiSeriesMP(a, x);
             EiQuadMP(b, x, rule);
-            d = std::fmax(d, RelDiffMP(a, b));
+            d = MaxNaNAware(d, RelDiffMP(a, b));
             E1SeriesMP(a, x);
             E1QuadMP(b, x, rule);
-            d = std::fmax(d, RelDiffMP(a, b));
+            d = MaxNaNAware(d, RelDiffMP(a, b));
             mpfr_clear(a);
             mpfr_clear(b);
         }
@@ -2556,7 +2634,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
             mpfr_const_pi(s, MPFR_RNDN);
             mpfr_div_2ui(s, s, 1, MPFR_RNDN);
             mpfr_div(s, s, b, MPFR_RNDN);
-            d = std::fmax(d, RelDiffMP(a, s));
+            d = MaxNaNAware(d, RelDiffMP(a, s));
             mpfr_clears(a, b, s, nullptr);
         }
         items[n].label = "08 Pi(n,0)-vs-closed-form";
@@ -2584,7 +2662,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
                 CarlsonRJMP(rj, 0.0, 1.0 - m, 1.0, 1.0 - nn);
                 mpfr_mul_d(rj, rj, nn / 3.0, MPFR_RNDN);
                 mpfr_add(b, kk, rj, MPFR_RNDN);
-                d = std::fmax(d, RelDiffMP(a, b));
+                d = MaxNaNAware(d, RelDiffMP(a, b));
                 mpfr_clears(a, b, kk, rj, nullptr);
             }
         }
@@ -2607,7 +2685,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
                 mpfr_inits2(kP, a, b, nullptr);
                 YSchlaefliMP(a, nu, xx);
                 YMPInt(b, nu, xx);
-                d = std::fmax(d, RelDiffMP(a, b));
+                d = MaxNaNAware(d, RelDiffMP(a, b));
                 mpfr_clears(a, b, nullptr);
             }
         }
@@ -2628,7 +2706,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
                 mpfr_inits2(kP, a, b, nullptr);
                 YHankelAsymMP(a, nu, xx);
                 YMPInt(b, nu, xx);
-                d = std::fmax(d, RelDiffMP(a, b));
+                d = MaxNaNAware(d, RelDiffMP(a, b));
                 mpfr_clears(a, b, nullptr);
             }
         }
@@ -2652,7 +2730,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
                 mpfr_inits2(kP, a, b, nullptr);
                 YSchlaefliMP(a, nu, xx);
                 YMPReflect(b, nu, xx);
-                d = std::fmax(d, RelDiffMP(a, b));
+                d = MaxNaNAware(d, RelDiffMP(a, b));
                 mpfr_clears(a, b, nullptr);
             }
             for (double xx : xsBig) {
@@ -2661,7 +2739,7 @@ int SelfCheck(xmrefadv::XmRefSelfCheckItem* out, int maxItems)
                 mpfr_inits2(kP, a, b, nullptr);
                 YHankelAsymMP(a, nu, xx);
                 YMPReflect(b, nu, xx);
-                d = std::fmax(d, RelDiffMP(a, b));
+                d = MaxNaNAware(d, RelDiffMP(a, b));
                 mpfr_clears(a, b, nullptr);
             }
         }
@@ -2688,6 +2766,12 @@ namespace xmrefadv {
 /// Bessel J_ν(x) 的参照
 double BesselJRef(double nu, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Bessel.h 的 `@retval XM_DOMAIN` 写明
+     *   「x < 0 且 ν 非整数（非实值）」⇒ 该点上 J_ν 取复值 ⇒ 无实值可对。
+     *   （整数阶的负 x 由奇偶关系给出**实值** ⇒ 不在守卫范围内。） */
+    if ((x < 0.0) && !IsInt(nu)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     JMP(v, nu, x);
@@ -2705,6 +2789,16 @@ int IsIntOrder(double nu)
 /// Bessel Y_ν(x) 的参照
 double BesselYRef(double nu, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Bessel.h 的 `@retval XM_DOMAIN` 写明
+     *   「x ≤ 0（实轴上 Y_ν 只对 x > 0 有定义；Y_0(0) = −∞ 是极限）」。
+     *   形态：x = 0 ⇒ −∞（Y_ν(x) ~ −Γ(|ν|)x^{−|ν|}/π，**发散**）；
+     *         x < 0 ⇒ NaN（实轴外，取复值）。 */
+    if (x < 0.0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (x == 0.0) {
+        return -std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     YMP(v, nu, x);
@@ -2748,6 +2842,11 @@ double BesselYCondFactor(double nu, double x)
 /// Bessel I_ν(x) 的参照
 double BesselIRef(double nu, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Bessel.h 的 `@retval XM_DOMAIN` 写明
+     *   「x < 0 且 ν 非整数（非实值）」⇒ 该点上 I_ν 取复值 ⇒ 无实值可对。 */
+    if ((x < 0.0) && !IsInt(nu)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     IMP(v, nu, x);
@@ -2759,6 +2858,16 @@ double BesselIRef(double nu, double x)
 /// Bessel K_ν(x) 的参照
 double BesselKRef(double nu, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Bessel.h 的 `@retval XM_DOMAIN` 写明
+     *   「x ≤ 0（实轴上 K_ν 只对 x > 0 有定义）」。
+     *   形态：x = 0 ⇒ +∞（K_ν(x) ~ Γ(|ν|)·x^{−|ν|}/2，**发散**）；
+     *         x < 0 ⇒ NaN（实轴外，取复值）。 */
+    if (x < 0.0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (x == 0.0) {
+        return std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     KMP(v, nu, x);
@@ -2770,6 +2879,14 @@ double BesselKRef(double nu, double x)
 /// 超几何 1F1(a;b;x) 的参照
 double Hyp1F1Ref(double a, double b, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Hypergeometric.h 的 `@retval XM_DOMAIN` 写明
+     *   「b 为 0 或负整数（分母出现零）」⇒ 1F1 在该点上**无定义**。
+     *   **实测的旧行为**：b = 0 时参照给 1.0、b = −1 时给 0.0 —— 那是级数**在极点
+     *   处提前截断**的产物（既不是 1F1 的值，也不是任何极限）⇒ **静默给错值**
+     *   形态 ⇒ 不守卫的话，对账会拿这些"错值"当参照去比 ⇒ 判据失真。 */
+    if (IsNonPositiveInt(b)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     mpfr_t ma;
     mpfr_t mb;
     mpfr_t mx;
@@ -2787,6 +2904,18 @@ double Hyp1F1Ref(double a, double b, double x)
 /// 超几何 2F1(a,b;c;x) 的参照（|x| < 1）
 double Hyp2F1Ref(double a, double b, double c, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Hypergeometric.h 的 `@retval XM_DOMAIN` 写明
+     *   「c 为 0 或负整数；或 x = 1 且 c − a − b ≤ 0（发散）」。
+     *   **实测的旧行为**：c = 0 时参照给 1.0、c = −1 时给 0.5 —— 同样是级数在极点
+     *   处提前截断的产物 ⇒ **静默给错值**。 */
+    if (IsNonPositiveInt(c)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if ((x == 1.0) && ((c - a - b) <= 0.0)) {
+        /* x = 1 且 c − a − b ≤ 0 ⇒ 级数发散（Gauss 求和公式的适用条件不满足）
+         * ⇒ 发散方向为 +∞（系数全正、增长不可控）*/
+        return std::numeric_limits<double>::infinity();
+    }
     mpfr_t ma;
     mpfr_t mb;
     mpfr_t mc;
@@ -2806,6 +2935,12 @@ double Hyp2F1Ref(double a, double b, double c, double x)
 /// 超几何 2F2(a,b;c,d;x) 的参照
 double Hyp2F2Ref(double a, double b, double c, double d, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Hypergeometric.h 的 `@retval XM_DOMAIN` 写明
+     *   「c 或 d 为 0 或负整数」⇒ 2F2 在该点上**无定义**。
+     *   **实测的旧行为**：c = 0 与 d = 0 时参照都给 1.0 ⇒ **静默给错值**。 */
+    if (IsNonPositiveInt(c) || IsNonPositiveInt(d)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     mpfr_t ma;
     mpfr_t mb;
     mpfr_t mc;
@@ -2827,6 +2962,18 @@ double Hyp2F2Ref(double a, double b, double c, double d, double x)
 /// 完全椭圆积分 K(m) 的参照
 double EllipticKRef(double m)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Elliptic.h 的 `@retval XM_DOMAIN` 写明
+     *   「m ≥ 1（m = 1 时 K 发散）」⇒ K 在 m = 1 处**不存在**。
+     *   **实测的旧行为**：m = 1 时参照给 8.1245117941157972 —— 那是 2F1 级数在
+     *   边界上的残值（既不是 K(1)，也不是任何有意义的极限）⇒ **静默给错值**。
+     *   形态：m = 1 ⇒ +∞（定义式积分在 θ = π/2 处**对数发散**）；
+     *         m > 1 ⇒ NaN（实域之外，取复值）。 */
+    if (m > 1.0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (m == 1.0) {
+        return std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     EllipticKMP(v, m);
@@ -2838,6 +2985,18 @@ double EllipticKRef(double m)
 /// 完全椭圆积分 E(m) 的参照
 double EllipticERef(double m)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Elliptic.h 写明「m ≤ 1」**在定义域内**
+     *   （只有 m > 1 才是 XM_DOMAIN）⇒ E(1) 是**有定义的极限值**：
+     *   E(1) = ∫₀^{π/2} √(1−sin²θ) dθ = ∫₀^{π/2} cosθ dθ = **1**（精确）。
+     *   **实测的旧行为**：m = 1 时参照给 1.0000006250009765（相对误差 6.25e−7）
+     *   —— 那是级数在边界上的收敛残差 ⇒ **静默给错值**（被测实现给的是精确 1.0）。
+     *   m > 1 ⇒ NaN（实域之外，取复值）。 */
+    if (m > 1.0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (m == 1.0) {
+        return 1.0;
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     EllipticEMP(v, m);
@@ -2849,6 +3008,23 @@ double EllipticERef(double m)
 /// 完全椭圆积分 Π(n,m) 的参照
 double EllipticPiRef(double n, double m)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Elliptic.h 写明「n = 0 时退化为 K(m)；
+     *   **n ≥ 1 时发散**」，`@retval XM_DOMAIN` 为「m ≥ 1，或 n ≥ 1」。
+     *   **实测的旧行为**：n = 1、m = 1 时参照给 21629923.284047298；n = 1、m = 0.5
+     *   时给 11765.409625859356 —— 两者都是 Appell 级数在极点处的残值 ⇒
+     *   **静默给错值**。
+     *   形态（按公共头的定义式 Π(n,m) = ∫₀^{π/2} dθ/((1−n sin²θ)·√(1−m sin²θ))）：
+     *   ① n = 1 ⇒ 被积函数在 θ = π/2 处 ~ 1/(π/2−θ)² ⇒ **发散** ⇒ +∞
+     *      （**注意：与 m 无关**——n = 1 且 m < 1 时同样发散）；
+     *   ② n > 1 ⇒ 被积函数在**内点** θ₀ = arcsin(1/√n) 处有极点 ⇒ 不是普通实积分
+     *      （两侧一正一负）⇒ 无实值 ⇒ NaN；
+     *   ③ m = 1 ⇒ K 型发散 ⇒ +∞；m > 1 ⇒ NaN（实域之外）。 */
+    if ((m > 1.0) || (n > 1.0)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if ((m == 1.0) || (n == 1.0)) {
+        return std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     EllipticPiMP(v, n, m);
@@ -2882,6 +3058,18 @@ double CarlsonRDRef(double x, double y, double z)
 /// Carlson 对称形式 RJ(x,y,z,p) 的参照
 double CarlsonRJRef(double x, double y, double z, double p)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Elliptic.h 的 `@retval XM_DOMAIN` 写明
+     *   「… 或 p ≤ 0」⇒ RJ 在 p = 0 处**不存在**。
+     *   **实测的旧行为**：p = 0 时参照给 11.571907772842852 —— 那是定义式求积在
+     *   端点的截断残值 ⇒ **静默给错值**。
+     *   形态：p = 0 ⇒ +∞（定义式 (3/2)∫dt/((t+p)·√(...)) 在 t → ∞ 处 ~ 1/t
+     *         ⇒ **对数发散**）；p < 0 ⇒ 积分路径上有极点 ⇒ NaN。 */
+    if (p < 0.0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (p == 0.0) {
+        return std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     CarlsonRJMP(v, x, y, z, p);
@@ -2893,6 +3081,13 @@ double CarlsonRJRef(double x, double y, double z, double p)
 /// 指数积分 Ei(x) 的参照
 double EiRef(double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 ExponentialIntegral.h 的 `@retval XM_DOMAIN`
+     *   写明「x = 0（对数奇点，Ei(0) 无定义）」⇒ Ei(0) = −∞（**对数发散**）。
+     *   旧行为是"碰巧"非有限（x = 0 落进 E1 级数分支 ⇒ ln(0) = −∞ ⇒ 取负号）
+     *   ⇒ 现改为**显式**守卫，把"非有限"从副作用变成契约。 */
+    if (x == 0.0) {
+        return -std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     if (x > 0.0) {
@@ -2909,6 +3104,11 @@ double EiRef(double x)
 /// 指数积分 E1(x) 的参照
 double E1Ref(double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 ExponentialIntegral.h 写明「x > 0」；
+     *   `@retval XM_DOMAIN` 为「x ≤ 0」⇒ E1(0) = +∞（**对数发散**）。 */
+    if (x == 0.0) {
+        return std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     E1SeriesMP(v, x);
@@ -2931,6 +3131,11 @@ double SiRef(double x)
 /// 余弦积分 Ci(x) 的参照
 double CiRef(double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 ExponentialIntegral.h 写明「x > 0」；
+     *   `@retval XM_DOMAIN` 为「x ≤ 0」⇒ Ci(0) = −∞（**对数发散**）。 */
+    if (x == 0.0) {
+        return -std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     CiSeriesMP(v, x);
@@ -2964,6 +3169,12 @@ double FresnelCRef(double x)
 /// Riemann ζ(s) 的参照
 double ZetaRef(double s)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 Zeta.h 的 `@retval XM_DOMAIN` 写明
+     *   「s = 1（**极点**，值不存在）」⇒ ζ(1) = +∞（**单极点**）。
+     *   旧行为是"碰巧"非有限 ⇒ 现改为**显式**守卫。 */
+    if (s == 1.0) {
+        return std::numeric_limits<double>::infinity();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     ZetaRealMP(v, s);
@@ -3020,6 +3231,19 @@ double RiemannSiegelZRef(double t)
 /// Lambert W 的参照（branch：0 = 主支，−1 = −1 分支）
 double LambertWRef(int branch, double x)
 {
+    /* ★ **奇异守卫（rev12）**：公共头 LambertW.h 的 `@retval XM_DOMAIN` 写明
+     *   「x < −1/e；或分支为 W₋₁ 且 x ≥ 0」⇒ 这两处**没有实值**（不是"趋于无穷"）。
+     *   **实测的旧行为**：W₀(−1) 给 −∞（把"无实解"写成了"趋于无穷"）；
+     *   W₋₁(−1) 给 941.46183106453884（Newton 迭代在无实解处**游走**，给出
+     *   一个完全无关的有限数）⇒ 两者都是**静默给错值**。
+     *   形态：一律 NaN（"无实值"与"发散"是两回事 ⇒ 不用 ±∞ 表达）。 */
+    const double kNegInvE = -0.36787944117144232159552377016146086744581113103177;
+    if (x < kNegInvE) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if ((branch != 0) && (x >= 0.0)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     mpfr_t v;
     mpfr_init2(v, kP);
     LambertWMP(v, branch, x);
@@ -3197,7 +3421,7 @@ double SelfCheckMaxRelDiff()
     const int n = SelfCheck(items, kSelfCheckItems);
     double worst = 0.0;
     for (int i = 0; i < n; ++i) {
-        worst = std::fmax(worst, items[i].relDiff);
+        worst = MaxNaNAware(worst, items[i].relDiff);
     }
     return worst;
 }

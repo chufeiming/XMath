@@ -100,6 +100,12 @@
  *                     对误差取实测下界 1e−16（Γ 的对数域相消使其真实值达
  *                     9.61e−17，而前因子自报 1e−17 不覆盖）；③ J 级数的截断
  *                     余项按 1/|sin(πν)| 折算到 Y 上。详见 R7。
+ *      2026-10-23  rev10 **NaN 显式处理（负责人第二轮：全仓 `fmax` 聚合扫描）**：
+ *                     反射路径取 J 输入相对误差的**取大者**时用 `std::fmax` ⇒
+ *                     `fmax(x, NaN) == x` ⇒ 若某个界分量是 NaN，它会被**静默吞掉**
+ *                     并取另一侧 ⇒ 界被**悄悄收紧** ⇒ **假绿方向**。⇒ 把"界分量
+ *                     必须有限"提为**显式前置条件**：不满足即报 XM_NUMERIC 且
+ *                     **不写出参**（22 篇 §3.1）。
  *============================================================================*/
 
 #include "XMath/Special/Bessel.h"
@@ -321,6 +327,13 @@ XmStatus XmSpecial_BesselY(double nu, double x, double* value, XmErrBound* err)
     const double kappa = (numVal > 0.0) ? (numAbs / numVal) : 1.0;
     /* 两个 J 输入的相对误差上界：级数自报 r1 / r2（前因子），但 Γ 的对数域
        相消使其真实相对误差可达 9.61e−17（见 kBesselJRelBound 的说明）⇒ 取下界。 */
+    /* ★ **rev10：NaN 显式处理**。`std::fmax(x, NaN) == x` ⇒ 若 r1 / r2 里有 NaN，
+       旧写法会**静默吞掉**它并取另一侧 ⇒ 界被**悄悄收紧** ⇒ 界不覆盖真实误差
+       ⇒ **假绿方向**。⇒ 这里先把"界分量必须有限"变成**显式前置条件**（不满足就
+       报 XM_NUMERIC，**不写出参**，22 篇 §3.1），后面的取大者才只在有限值上进行。 */
+    if (!Xm_IsFinite(r1) || !Xm_IsFinite(r2)) {
+        return XM_NUMERIC;
+    }
     const double jRel = std::fmax(std::fmax(r1, r2), kBesselJRelBound);
     /* 相对误差 =（分子的相对误差 jRel）× κ（E2 放大）+ 最终 double 舍入（1 ulp） */
     const double rel = (jRel * kappa) + XM_REAL_EPSILON;

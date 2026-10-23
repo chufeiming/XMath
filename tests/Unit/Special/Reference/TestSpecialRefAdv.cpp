@@ -35,13 +35,26 @@
  *
  *      **实测统计**：每个族打印点数、最大 ULP 偏差、最大绝对/相对误差，以及
  *      "实测误差 / 自报有效上界"的最大比值（比值 < 1 ⇒ 界未违）。
+ *
+ *      **★ 参照非有限 ⇒ 显式失败（rev12）**：`CheckTrueBound`（判据 ②）**不再**
+ *      在参照非有限时静默 `return` ⇒ 改为**判红**。**为什么**：旧版的"跳过"让
+ *      "真实误差覆盖"这一条判据在参照坏掉的点上**静默失效** ⇒ 判据口径退化 ⇒
+ *      假绿（实测：上一轮修的 Hankel 渐近路径全 NaN，正是这样在 5 个点上被
+ *      跳过的）。**合法奇异点不靠通用分支跳过**：它们由新套件
+ *      `SpecialRefAdvSingular`（奇异点契约）**逐点显式登记**并各自断言
+ *      （被测侧报 XM_DOMAIN + 参照侧报**非有限且形态正确**）。
+ *
+ *      **★ NaN 感知的聚合（rev12）**：`std::fmax(x, NaN) == x` ⇒ NaN 被**静默
+ *      吞掉** ⇒ "取宽者"的界聚合会把 NaN 分量悄悄换成另一分量（界被**收紧**
+ *      ⇒ 假绿方向）⇒ 判据侧全部聚合改用 `MaxNaNAware`（**传播** NaN）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、Framework/Runner.h、SpecialRefAdv.h、
  *          XMath/Special/{Bessel,Elliptic,Hypergeometric,LambertW,
  *          ExponentialIntegral,Zeta,Constants}.h
  *  导出:   XmTest_SpecialRefAdv_*_Run、main（xmath_special_ref_adv_tests）
  *  不变量: ① 全部参照值来自 MPFR 参照侧（不引用被测实现）；② 每条数值断言都
- *          注明容差来源（21 篇 §3.1 的 tolSrc）
+ *          注明容差来源（21 篇 §3.1 的 tolSrc）；③ **判据链上不存在"静默跳过"**
+ *          （参照非有限 ⇒ 显式失败）
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
@@ -69,6 +82,18 @@
  *                         打到相消区」没有落地）；**断言 ③-d**「误差界必须**随 κ
  *                         放大**」（原 ③-a 界覆盖 + ③-b 不虚松 ⇒ 一条**常数**界
  *                         也能同时满足 ⇒ "如实放大"未被证明）。
+ *      2026-10-23  rev12 **判据级改造（负责人第二轮裁定）**：
+ *                         ① **`CheckTrueBound` 的"参照非有限 ⇒ 静默跳过"改为
+ *                         **显式失败**（判据链上不再有跳过口子）；合法奇异点改由
+ *                         新套件 `SpecialRefAdvSingular` **逐点显式登记**并断言。
+ *                         ② **全部聚合改 NaN 感知**（`MaxNaNAware`，传播 NaN）：
+ *                         `EffectiveBound`、三处统计尺度 ⇒ NaN 界不再被"悄悄收紧"。
+ *                         ③ **新套件 `SpecialRefAdvSingular`**：**33 条**奇异点契约
+ *                         （被测侧 XM_DOMAIN + 参照侧非有限且形态正确；覆盖**全部
+ *                         八族**：Bessel 5 / 椭圆 6 / Carlson 2 / 超几何 10 /
+ *                         指数积分 5 / ζ 1 / Lambert W 4 + 1）、4 条"有定义但易被
+ *                         误判为奇异"的反向守卫、**负控制**（NaN 参照 ⇒ 恰好 1 条
+ *                         失败且恰好 1 条断言 ⇒ 证明判据不空洞）、NaN 处理自检。
  *============================================================================*/
 #include "Framework/Case.h"
 #include "Framework/Runner.h"
@@ -117,10 +142,31 @@ void PrintStats(const char* fam, const Stats& st)
     std::printf("  [实测] %s: 最大 实测误差/有效上界=%.4f @ %s\n", fam, st.maxRatio, st.whereRatio);
 }
 
+/// NaN 感知的"取大者"（**显式传播 NaN**）
+/// @param[in] a 左值
+/// @param[in] b 右值
+/// @return 任一操作数为 NaN ⇒ 返回 NaN；否则返回 `max(a,b)`
+/// @note **为什么不能用 `std::fmax`**：IEEE 754 的 `fmax(x, NaN) == x` ⇒ NaN 被
+///       **静默吞掉** ⇒ ① "取宽者"的界聚合会把 NaN 分量悄悄换成另一个分量 ⇒ 界被
+///       **悄悄收紧** ⇒ **假绿方向**（被测实现若自报 NaN 界，判据反而更容易过）；
+///       ② 统计用的尺度也会失真。⇒ 本助手**传播** NaN ⇒ 任何 NaN 都会一路传到
+///       断言并**变红**（`!(x <= NaN)` 恒真 ⇒ `Near`/`Check` 必判失败）。
+double MaxNaNAware(double a, double b)
+{
+    if (std::isnan(a) || std::isnan(b)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return std::fmax(a, b);
+}
+
 /// 有效上界（D-22：max(abs, rel·|value|)）
+/// @note **NaN 显式处理（rev12）**：旧版 `std::fmax(eb.abs, eb.rel·|v|)` ⇒ 若
+///       `eb.abs` 是 NaN（被测实现自报了 NaN 界），`fmax` 会把它换成 rel 分量 ⇒
+///       **界被悄悄收紧** ⇒ 判据更可能"通过" ⇒ **假绿方向**。
+///       ⇒ 现在任一分量为 NaN ⇒ 有效上界就是 NaN ⇒ 断言 `err <= NaN` **必判失败**。
 double EffectiveBound(const XmErrBound& eb, double v)
 {
-    return std::fmax(eb.abs, eb.rel * std::fabs(v));
+    return MaxNaNAware(eb.abs, eb.rel * std::fabs(v));
 }
 
 /// 真实误差的上界：参照是正确舍入的真值 ⇒ |真值 − 被测值| <= |被测值 − 参照值| + 0.5·ulp(参照值)
@@ -161,7 +207,7 @@ void CheckPoint(xmt::Case& c, const char* msg, double got, double ref, const XmE
         st.maxAbsErr = err;
         std::snprintf(st.whereAbs, sizeof st.whereAbs, "%s", msg);
     }
-    const double scale = std::fmax(std::fabs(got), std::fabs(ref));
+    const double scale = MaxNaNAware(std::fabs(got), std::fabs(ref));
     if ((scale > 0.0) && (err / scale > st.maxRelErr)) {
         st.maxRelErr = err / scale;
         std::snprintf(st.whereRel, sizeof st.whereRel, "%s", msg);
@@ -173,10 +219,25 @@ void CheckPoint(xmt::Case& c, const char* msg, double got, double ref, const XmE
 }
 
 /// 真实误差覆盖判据（判据 ②）
+/// @note ★ **rev12：不再有"静默跳过"的口子**。旧版在参照非有限时直接
+///       `return`（跳过该断言）⇒ 参照一旦在某个对账点上坏掉（返回 NaN/Inf），
+///       "真实误差覆盖"这一条判据就在那一点**静默失效** ⇒ 判据口径退化 ⇒ 假绿。
+///       **实测**：上一轮修的 Hankel 渐近路径（累加器未清零 ⇒ 全 NaN）正是这样
+///       在 5 个点上被"跳过"的（断言数 1866 → 1872 的 +6 就是那 5 个跳过）。
+///       ⇒ 现改为**显式失败**：参照非有限 ⇒ 该点判红，并指明"这是参照侧缺陷或
+///       该点未被显式处置"。**合法奇异点的处置不在这里**：它们由
+///       `RunSingularContract`（奇异点契约套件）**逐点显式登记**并各自断言，
+///       不靠这里的通用分支跳过。
 void CheckTrueBound(xmt::Case& c, const char* msg, double got, double ref, const XmErrBound& eb)
 {
     if (!std::isfinite(ref)) {
-        return;   /* 参照本身非有限 ⇒ 真值口径不适用 */
+        char m2[384];
+        std::snprintf(m2, sizeof m2,
+                      "%s：参照值非有限（NaN/Inf）⇒ 真值口径不适用 ⇒ 判红。"
+                      "合法奇异点必须走奇异点契约套件显式登记，不得在此静默跳过",
+                      msg);
+        c.Check(false, m2);
+        return;
     }
     const double trueErr = TrueErrUpper(got, ref);
     const double eff = EffectiveBound(eb, got);
@@ -549,7 +610,7 @@ int RunBesselRedLine(xmt::Case& c, Stats& st)
             c.Check(std::isfinite(r), "红线 BesselY 的参照值必须有限（否则对账判据无效）");
             const double err = std::fabs(v - r);
             const double eff = EffectiveBound(eb, v);
-            const double scale = std::fmax(std::fabs(v), std::fabs(r));
+            const double scale = MaxNaNAware(std::fabs(v), std::fabs(r));
             const double rel = (scale > 0.0) ? (err / scale) : 0.0;
             const double up = std::nextafter(r, std::numeric_limits<double>::infinity());
             const double ulpRef = up - r;
@@ -937,7 +998,7 @@ int RunZeta(xmt::Case& c, Stats& st)
             st.maxAbsErr = err;
             std::snprintf(st.whereAbs, sizeof st.whereAbs, "%s", msg);
         }
-        const double scale = std::fmax(std::fabs(v), std::fabs(r));
+        const double scale = MaxNaNAware(std::fabs(v), std::fabs(r));
         if ((scale > 0.0) && (err / scale > st.maxRelErr)) {
             st.maxRelErr = err / scale;
             std::snprintf(st.whereRel, sizeof st.whereRel, "%s", msg);
@@ -1125,6 +1186,280 @@ int RunSelfCheck(xmt::Case& c)
     return 0;
 }
 
+/* ==========================================================================
+ * 奇异点契约套件（rev12 新增）
+ * --------------------------------------------------------------------------
+ * **为什么必须有这个套件**：`CheckTrueBound` 的"参照非有限 ⇒ 静默跳过"已改成
+ * **显式失败**（rev12）⇒ 那么"数学上确实奇异、参照合法地报非有限"的那些点
+ * 就**不能再靠通用分支跳过** ⇒ 必须**逐点显式登记**并各自断言：
+ *   ① **被测侧**必须报 XM_DOMAIN（**依据 = 公共头的 `@retval XM_DOMAIN` 行**，
+ *      逐字抄录，不另立标准）；
+ *   ② **参照侧**必须报**非有限**且**形态正确**（+∞ = 发散；NaN = 无定义 /
+ *      复值 / 无实解）⇒ 有限值即"**静默给错值**"（实测 13 处，见
+ *      SpecialRefAdv.cpp 的 rev12 变更记录）。
+ * **为什么②要判"形态"而不只是"非有限"**：旧参照把"无实解"写成 −∞（W₀(−1)）、
+ * 把"无定义"写成有限数（2F1(c=−1)=0.5）⇒ 只判"非有限"会放过前者。
+ * ========================================================================== */
+
+/// 参照在奇异点上应当给出的**形态**
+enum class RefKind {
+    kPosInf,  ///< +∞（发散）
+    kNegInf,  ///< −∞（发散）
+    kNan      ///< NaN（无定义 / 复值 / 无实解）
+};
+
+/// 判定参照值是否符合期望形态
+/// @param[in] v    参照值
+/// @param[in] kind 期望形态
+/// @return 符合 ⇒ true
+bool MatchesRefKind(double v, RefKind kind)
+{
+    switch (kind) {
+        case RefKind::kPosInf:
+            return std::isinf(v) && (v > 0.0);
+        case RefKind::kNegInf:
+            return std::isinf(v) && (v < 0.0);
+        case RefKind::kNan:
+        default:
+            /* ⚠ `std::isnan` 对 **−NaN** 也为真（实测 E1(−1) 的参照给的是 −nan）*/
+            return std::isnan(v);
+    }
+}
+
+/// 奇异点契约的一条：**被测侧报 XM_DOMAIN**（公共头契约）**且参照侧报非有限**
+/// @param[in] c      台账
+/// @param[in] msg    失败文本（**必须含族名与参数**）
+/// @param[in] status 被测侧状态码
+/// @param[in] ref    参照值
+/// @param[in] kind   参照期望形态
+void CheckSingularDomain(xmt::Case& c, const char* msg, XmStatus status, double ref, RefKind kind)
+{
+    c.Status(status, XM_DOMAIN, msg);
+    char m2[384];
+    std::snprintf(m2, sizeof m2,
+                  "%s：参照必须按数学事实报非有限（实测 %.17g）⇒ 给出有限值即'静默给错值'",
+                  msg, ref);
+    c.Check(MatchesRefKind(ref, kind), m2);
+}
+
+/// 奇异点契约套件：逐点登记 + 负控制 + NaN 处理自检
+int RunSingularContract(xmt::Case& c)
+{
+    double v = 0.0;
+    XmErrBound eb{0.0, 0.0};
+    XmStatus status = XM_OK;
+    char msg[256];
+
+    /* ── Bessel 族（公共头 Bessel.h）────────────────────────────────────── */
+    status = XmSpecial_BesselJ(0.5, -1.0, &v, &eb);
+    CheckSingularDomain(c, "BesselJ(nu=0.5,x=-1)：x<0 且 ν 非整数 ⇒ 复值（公共头：⇒ XM_DOMAIN）",
+                        status, xmrefadv::BesselJRef(0.5, -1.0), RefKind::kNan);
+
+    status = XmSpecial_BesselI(0.5, -1.0, &v, &eb);
+    CheckSingularDomain(c, "BesselI(nu=0.5,x=-1)：x<0 且 ν 非整数 ⇒ 复值（公共头：⇒ XM_DOMAIN）",
+                        status, xmrefadv::BesselIRef(0.5, -1.0), RefKind::kNan);
+
+    status = XmSpecial_BesselK(0.5, 0.0, &v, &eb);
+    CheckSingularDomain(c, "BesselK(nu=0.5,x=0)：K_ν(x) ~ x^{−|ν|} ⇒ +∞（公共头：x ≤ 0）", status,
+                        xmrefadv::BesselKRef(0.5, 0.0), RefKind::kPosInf);
+
+    status = XmSpecial_BesselK(0.5, -1.0, &v, &eb);
+    CheckSingularDomain(c, "BesselK(nu=0.5,x=-1)：实轴外 ⇒ 复值（公共头：x ≤ 0）", status,
+                        xmrefadv::BesselKRef(0.5, -1.0), RefKind::kNan);
+
+    status = XmSpecial_BesselY(0.0, 0.0, &v, &eb);
+    CheckSingularDomain(c, "BesselY(nu=0,x=0)：Y_0(x) ~ (2/π)ln(x/2) ⇒ −∞（公共头：x ≤ 0）",
+                        status, xmrefadv::BesselYRef(0.0, 0.0), RefKind::kNegInf);
+
+    /* ── 椭圆族（公共头 Elliptic.h）────────────────────────────────────── */
+    status = XmSpecial_EllipticK(1.0, &v, &eb);
+    CheckSingularDomain(c, "EllipticK(m=1)：K 发散（公共头：m ≥ 1 ⇒ XM_DOMAIN）", status,
+                        xmrefadv::EllipticKRef(1.0), RefKind::kPosInf);
+
+    status = XmSpecial_EllipticK(1.5, &v, &eb);
+    CheckSingularDomain(c, "EllipticK(m=1.5)：实域之外（公共头：m ≥ 1 ⇒ XM_DOMAIN）", status,
+                        xmrefadv::EllipticKRef(1.5), RefKind::kNan);
+
+    status = XmSpecial_EllipticE(1.5, &v, &eb);
+    CheckSingularDomain(c, "EllipticE(m=1.5)：实域之外（公共头：m > 1 ⇒ XM_DOMAIN）", status,
+                        xmrefadv::EllipticERef(1.5), RefKind::kNan);
+
+    status = XmSpecial_EllipticPi(1.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "EllipticPi(n=1,m=1)：双重发散（公共头：m ≥ 1 或 n ≥ 1）", status,
+                        xmrefadv::EllipticPiRef(1.0, 1.0), RefKind::kPosInf);
+
+    status = XmSpecial_EllipticPi(1.0, 0.5, &v, &eb);
+    CheckSingularDomain(c, "EllipticPi(n=1,m=0.5)：n=1 时**与 m 无关地**发散（∫sec²θ）", status,
+                        xmrefadv::EllipticPiRef(1.0, 0.5), RefKind::kPosInf);
+
+    status = XmSpecial_EllipticPi(1.5, 0.5, &v, &eb);
+    CheckSingularDomain(c, "EllipticPi(n=1.5,m=0.5)：内点极点 ⇒ 无实值（NaN）", status,
+                        xmrefadv::EllipticPiRef(1.5, 0.5), RefKind::kNan);
+
+    /* ── Carlson 族（公共头 Elliptic.h）────────────────────────────────── */
+    status = XmSpecial_CarlsonRJ(1.0, 2.0, 3.0, 0.0, &v, &eb);
+    CheckSingularDomain(c, "CarlsonRJ(p=0)：定义式积分对数发散（公共头：p ≤ 0）", status,
+                        xmrefadv::CarlsonRJRef(1.0, 2.0, 3.0, 0.0), RefKind::kPosInf);
+
+    status = XmSpecial_CarlsonRJ(1.0, 2.0, 3.0, -1.0, &v, &eb);
+    CheckSingularDomain(c, "CarlsonRJ(p=-1)：积分路径上有极点 ⇒ 无实值（NaN）", status,
+                        xmrefadv::CarlsonRJRef(1.0, 2.0, 3.0, -1.0), RefKind::kNan);
+
+    /* ── 超几何族（公共头 Hypergeometric.h）────────────────────────────── */
+    status = XmSpecial_Hyp1F1(1.0, 0.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "Hyp1F1(b=0)：下参数在 0 处有极点（公共头：b 为 0 或负整数）", status,
+                        xmrefadv::Hyp1F1Ref(1.0, 0.0, 1.0), RefKind::kNan);
+
+    status = XmSpecial_Hyp1F1(1.0, -1.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "Hyp1F1(b=-1)：下参数在 −1 处有极点", status,
+                        xmrefadv::Hyp1F1Ref(1.0, -1.0, 1.0), RefKind::kNan);
+
+    status = XmSpecial_Hyp1F1(1.0, -2.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "Hyp1F1(b=-2)：下参数在 −2 处有极点", status,
+                        xmrefadv::Hyp1F1Ref(1.0, -2.0, 1.0), RefKind::kNan);
+
+    status = XmSpecial_Hyp2F1(1.0, 2.0, 0.0, 0.5, &v, &eb);
+    CheckSingularDomain(c, "Hyp2F1(c=0)：下参数在 0 处有极点（公共头：c 为 0 或负整数）", status,
+                        xmrefadv::Hyp2F1Ref(1.0, 2.0, 0.0, 0.5), RefKind::kNan);
+
+    status = XmSpecial_Hyp2F1(1.0, 2.0, -1.0, 0.5, &v, &eb);
+    CheckSingularDomain(c, "Hyp2F1(c=-1)：下参数在 −1 处有极点", status,
+                        xmrefadv::Hyp2F1Ref(1.0, 2.0, -1.0, 0.5), RefKind::kNan);
+
+    status = XmSpecial_Hyp2F1(1.0, 2.0, -2.0, 0.5, &v, &eb);
+    CheckSingularDomain(c, "Hyp2F1(c=-2)：下参数在 −2 处有极点", status,
+                        xmrefadv::Hyp2F1Ref(1.0, 2.0, -2.0, 0.5), RefKind::kNan);
+
+    status = XmSpecial_Hyp2F1(1.0, 2.0, 3.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "Hyp2F1(x=1,c-a-b=0)：级数发散（公共头：x=1 且 c−a−b ≤ 0）", status,
+                        xmrefadv::Hyp2F1Ref(1.0, 2.0, 3.0, 1.0), RefKind::kPosInf);
+
+    status = XmSpecial_Hyp2F2(1.0, 2.0, 0.0, 3.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "Hyp2F2(c=0)：下参数在 0 处有极点（公共头：c 或 d 为 0 或负整数）",
+                        status, xmrefadv::Hyp2F2Ref(1.0, 2.0, 0.0, 3.0, 1.0), RefKind::kNan);
+
+    status = XmSpecial_Hyp2F2(1.0, 2.0, 3.0, 0.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "Hyp2F2(d=0)：下参数在 0 处有极点", status,
+                        xmrefadv::Hyp2F2Ref(1.0, 2.0, 3.0, 0.0, 1.0), RefKind::kNan);
+
+    status = XmSpecial_Hyp2F2(1.0, 2.0, -2.0, -3.0, 1.0, &v, &eb);
+    CheckSingularDomain(c, "Hyp2F2(c=-2,d=-3)：两个下参数都在极点位置", status,
+                        xmrefadv::Hyp2F2Ref(1.0, 2.0, -2.0, -3.0, 1.0), RefKind::kNan);
+
+    /* ── 指数积分族（公共头 ExponentialIntegral.h）─────────────────────── */
+    status = XmSpecial_Ei(0.0, &v, &eb);
+    CheckSingularDomain(c, "Ei(x=0)：对数奇点 ⇒ −∞（公共头：x = 0 ⇒ XM_DOMAIN）", status,
+                        xmrefadv::EiRef(0.0), RefKind::kNegInf);
+
+    status = XmSpecial_E1(0.0, &v, &eb);
+    CheckSingularDomain(c, "E1(x=0)：对数奇点 ⇒ +∞（公共头：x ≤ 0 ⇒ XM_DOMAIN）", status,
+                        xmrefadv::E1Ref(0.0), RefKind::kPosInf);
+
+    status = XmSpecial_E1(-1.0, &v, &eb);
+    CheckSingularDomain(c, "E1(x=-1)：实域之外（公共头：x ≤ 0）", status, xmrefadv::E1Ref(-1.0),
+                        RefKind::kNan);
+
+    status = XmSpecial_Ci(0.0, &v, &eb);
+    CheckSingularDomain(c, "Ci(x=0)：对数奇点 ⇒ −∞（公共头：x ≤ 0 ⇒ XM_DOMAIN）", status,
+                        xmrefadv::CiRef(0.0), RefKind::kNegInf);
+
+    status = XmSpecial_Ci(-1.0, &v, &eb);
+    CheckSingularDomain(c, "Ci(x=-1)：实域之外（公共头：x ≤ 0）", status, xmrefadv::CiRef(-1.0),
+                        RefKind::kNan);
+
+    /* ── ζ 族（公共头 Zeta.h）────────────────────────────────────────── */
+    status = XmSpecial_Zeta(1.0, &v, &eb);
+    CheckSingularDomain(c, "Zeta(s=1)：单极点 ⇒ +∞（公共头：s = 1 ⇒ XM_DOMAIN）", status,
+                        xmrefadv::ZetaRef(1.0), RefKind::kPosInf);
+
+    /* ── Lambert W 族（公共头 LambertW.h）──────────────────────────────── */
+    status = XmSpecial_LambertW(XM_W_PRINCIPAL, -1.0, &v, &eb);
+    CheckSingularDomain(c, "LambertW(W0,x=-1)：x < −1/e ⇒ 无实解（NaN，不是 −∞）", status,
+                        xmrefadv::LambertWRef(0, -1.0), RefKind::kNan);
+
+    status = XmSpecial_LambertW(XM_W_MINUS_ONE, -1.0, &v, &eb);
+    CheckSingularDomain(c, "LambertW(W-1,x=-1)：x < −1/e ⇒ 无实解（NaN）", status,
+                        xmrefadv::LambertWRef(-1, -1.0), RefKind::kNan);
+
+    status = XmSpecial_LambertW(XM_W_MINUS_ONE, 0.0, &v, &eb);
+    CheckSingularDomain(c, "LambertW(W-1,x=0)：W₋₁ 分支的实域只在 [−1/e, 0)（NaN）", status,
+                        xmrefadv::LambertWRef(-1, 0.0), RefKind::kNan);
+
+    status = XmSpecial_LambertW(XM_W_PRINCIPAL, -0.4, &v, &eb);
+    CheckSingularDomain(c, "LambertW(W0,x=-0.4)：x < −1/e ⇒ 无实解（NaN）", status,
+                        xmrefadv::LambertWRef(0, -0.4), RefKind::kNan);
+
+    /* ── 「有定义但易被误判为奇异」的点（反向守卫）──────────────────────
+     * **为什么也要登记**：这些点**在定义域内**（公共头允许）⇒ 参照与被测都必须
+     * 给出**有限**值 ⇒ 若参照在那里变成非有限（例如守卫写得太宽），对账就会
+     * 整体失效 ⇒ 必须显式钉住。 */
+    v = 0.0;   /* 失败路径不写出参（22 篇 §3.1）⇒ 每次调用前清零，避免读到陈旧值 */
+    status = XmSpecial_EllipticE(1.0, &v, &eb);
+    std::snprintf(msg, sizeof msg,
+                  "EllipticE(m=1)：**在定义域内**（公共头 m ≤ 1）⇒ E(1) = ∫cosθ dθ = 1（精确）");
+    c.Status(status, XM_OK, msg);
+    c.Check(v == 1.0, msg);
+    c.Check(xmrefadv::EllipticERef(1.0) == 1.0, msg);
+
+    v = 0.0;   /* 同上：失败路径不写出参 ⇒ 调用前清零 */
+    status = XmSpecial_LambertW(XM_W_PRINCIPAL,
+                                 -0.36787944117144232159552377016146086744581113103177, &v, &eb);
+    std::snprintf(msg, sizeof msg, "LambertW(W0,x=-1/e)：分支点 ⇒ W = −1（精确可表示）");
+    c.Status(status, XM_OK, msg);
+    c.Check(v == -1.0, msg);
+    c.Check(std::isfinite(xmrefadv::LambertWRef(
+                  0, -0.36787944117144232159552377016146086744581113103177)),
+            "LambertW(W0,x=-1/e)：参照必须有限（分支点病态但**有定义**）");
+
+    v = 0.0;   /* 同上：失败路径不写出参 ⇒ 调用前清零 */
+    status = XmSpecial_Eta(1.0, &v, &eb);
+    std::snprintf(msg, sizeof msg, "Eta(s=1)：η(1) = ln 2（**有定义**，与 ζ 的极点不同）");
+    c.Status(status, XM_OK, msg);
+    c.Check(v == xmrefadv::EtaRef(1.0), msg);
+
+    v = 0.0;   /* 同上：失败路径不写出参 ⇒ 调用前清零 */
+    status = XmSpecial_CarlsonRF(0.0, 1.0, 1.0, &v, &eb);
+    std::snprintf(msg, sizeof msg, "CarlsonRF(0,1,1)：至多一个参数为 0 ⇒ 在定义域内 ⇒ π/2");
+    c.Status(status, XM_OK, msg);
+    c.Check(v == xmrefadv::CarlsonRFRef(0.0, 1.0, 1.0), msg);
+
+    /* ── 负控制：判据「参照非有限 ⇒ 显式失败」**不空洞**──────────────────
+     * **为什么必须做**：把 `CheckTrueBound` 从"跳过"改成"显式失败"之后，
+     * 若实现里还残留着某种跳过路径（例如某个 early-return），这条判据就会
+     * **永远绿** ⇒ 等于没改。⇒ 喂一个 NaN 参照进去，断言它**恰好产生 1 条失败**
+     * 且**恰好执行 1 条断言**（不是 0 ⇒ 没被跳过）。 */
+    {
+        xmt::Case ctrl;
+        ctrl.quiet = true;   /* 反向自检：预期失败不打印（框架的既定用途）*/
+        const XmErrBound ebCtrl{0.0, 0.0};
+        CheckTrueBound(ctrl, "负控制：参照 NaN", 1.0, std::numeric_limits<double>::quiet_NaN(),
+                       ebCtrl);
+        std::snprintf(msg, sizeof msg,
+                      "负控制：CheckTrueBound 遇 NaN 参照须**恰好 1 条失败**（实测 %d）", ctrl.failed);
+        c.Check(ctrl.failed == 1, msg);
+        std::snprintf(msg, sizeof msg,
+                      "负控制：CheckTrueBound 遇 NaN 参照须**恰好执行 1 条断言**（实测 %d ⇒ "
+                      "不得被跳过）",
+                      ctrl.asserts);
+        c.Check(ctrl.asserts == 1, msg);
+    }
+
+    /* ── NaN 处理的非空洞自检（判据侧自己的聚合）──────────────────────── */
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        std::snprintf(msg, sizeof msg, "MaxNaNAware 遇 NaN 必须传播 NaN（不得静默取另一侧）");
+        c.Check(std::isnan(MaxNaNAware(nan, 1.0)), msg);
+        c.Check(std::isnan(MaxNaNAware(1.0, nan)), msg);
+        std::snprintf(msg, sizeof msg, "EffectiveBound 遇 NaN 界分量必须返回 NaN（不得收紧界）");
+        const XmErrBound ebNan{nan, 0.0};
+        c.Check(std::isnan(EffectiveBound(ebNan, 1.0)), msg);
+        std::snprintf(msg, sizeof msg, "MaxNaNAware 对有限值仍取大者（NaN 处理未改变正常语义）");
+        c.Check(MaxNaNAware(1.0, 2.0) == 2.0, msg);
+        c.Check(MaxNaNAware(2.0, 1.0) == 2.0, msg);
+    }
+    return 0;
+}
+
 } /* namespace */
 
 /* ==========================================================================
@@ -1210,6 +1545,13 @@ int XmTest_SpecialRefAdv_BesselRed_Run(void)
     return c.Report("SpecialRefAdvBesselRedLine");
 }
 
+int XmTest_SpecialRefAdv_Singular_Run(void)
+{
+    xmt::Case c;
+    RunSingularContract(c);
+    return c.Report("SpecialRefAdvSingular");
+}
+
 int main(int argc, char** argv)
 {
     static const xmt::Suite kSuites[] = {
@@ -1222,6 +1564,7 @@ int main(int argc, char** argv)
         {"SpecialRefAdvConstants", XmTest_SpecialRefAdv_Constants_Run},
         {"SpecialRefAdvSelfCheck", XmTest_SpecialRefAdv_SelfCheck_Run},
         {"SpecialRefAdvBesselRedLine", XmTest_SpecialRefAdv_BesselRed_Run},
+        {"SpecialRefAdvSingular", XmTest_SpecialRefAdv_Singular_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc, argv);
 }
