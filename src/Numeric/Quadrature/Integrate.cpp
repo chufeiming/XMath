@@ -17,13 +17,17 @@
  *      「截断到某个大有限值再积」那种静默改题的做法。全实轴拆成左右两段分别
  *      变换（在 0 处切开，避免单段变换的两端都奇异）。
  *
- *      **R3 规则由调用方选，库不猜**：未实现的规则（tanh-sinh）返回
+ *      **R3 规则由调用方选，库不猜**：未实现的规则返回
  *      `XM_NOT_IMPLEMENTED`，**不**静默换一个规则（10 篇 §4.3 的选型纪律）。
+ *      ⚠ rev4：**tanh-sinh 已落地**（`TanhSinh.cpp`）⇒ 该分支不再是「未实现」，
+ *      而是**在共享的阶数归一化之前分派**（它的 `order` 是**层数**不是节点数，
+ *      且它自带无穷区间处理，**不走**本文件的有理变换）。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/quadrature、numeric/internal/XmI_Numeric.h
  *  导出:   XmNumeric_QuadOptsInit、XmNumeric_Integrate
  *  不变量: 成功时 result->err.abs 为有限非负值；result->errEstimateAbs >= 0；
- *          result->cert == XM_CERT_UNVERIFIED；失败时 result 不被改写
+ *          result->cert == XM_CERT_UNVERIFIED（**tanh-sinh 路径除外**：它给
+ *          XM_CERT_BOUNDED / XM_CERT_INCONCLUSIVE）；失败时 result 不被改写
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -35,6 +39,10 @@
  *                      XM_NUMERIC_MAX_NODES / _SEGMENTS（唯一公共定义点
  *                      numeric/chebyshev）⇒ 只留一份数字；并按裁定二订正「分配失败
  *                      不可达」措辞（① **不承诺**字面返回 XM_OOM）
+ *      2026-10-23  rev4  R7-WB（L6 补齐 tanh-sinh 求积）：`XM_QUAD_TANH_SINH`
+ *                      从「未实现」改为**真实分派**（内核在 `TanhSinh.cpp`）；
+ *                      该规则在共享的阶数归一化**之前**分派（`order` = 层数），
+ *                      且自带无穷区间与奇点分段（本文件的有理变换只服务其它规则）
  *============================================================================*/
 
 #include "XMath/Numeric/Quadrature.h"
@@ -54,6 +62,7 @@ using xm::numeric::ClenshawCurtisRule;
 using xm::numeric::E1Bound;
 using xm::numeric::GaussLegendreOnInterval;
 using xm::numeric::RuleEval;
+using xm::numeric::TanhSinhIntegrate;
 
 /// 无穷区间变换的种类
 enum TransformKind {
@@ -233,14 +242,22 @@ XmStatus XmNumeric_Integrate(const XmQuadOptions* opt, XmNumericEval f, void* us
     if (o.rule > static_cast<uint8_t>(XM_QUAD_CLENSHAW)) {
         return XM_BAD_PARAM;
     }
-    if (o.rule == static_cast<uint8_t>(XM_QUAD_TANH_SINH)) {
-        return XM_NOT_IMPLEMENTED;
-    }
     if (!(o.a < o.b)) {
         return XM_DOMAIN;
     }
     if ((o.nBreakpoints < 0) || ((o.nBreakpoints > 0) && (o.breakpoints == nullptr))) {
         return XM_BAD_PARAM;
+    }
+    const bool infinite = Xm_IsInf(o.a) || Xm_IsInf(o.b);
+    if (infinite && (o.nBreakpoints > 0)) {
+        /* 奇点坐标在原变量上，变换后不再对应 ⇒ 本版不支持 */
+        return XM_BAD_PARAM;
+    }
+    /* tanh-sinh：**自带无穷区间处理与层数语义** ⇒ 在共享的「规则阶数」归一化
+     * 之前分派（该规则的 `order` 是**层数**，不是节点数；且它不走有理变换 ——
+     * 见 TanhSinh.cpp 盒式头 R5）。 */
+    if (o.rule == static_cast<uint8_t>(XM_QUAD_TANH_SINH)) {
+        return TanhSinhIntegrate(o, f, userData, result);
     }
     /* 规则阶数：默认 32；取偶数且 ≥ 4（嵌套对的下位至少 2 点） */
     int64_t order = (o.order > 0) ? o.order : 32;
@@ -250,15 +267,10 @@ XmStatus XmNumeric_Integrate(const XmQuadOptions* opt, XmNumericEval f, void* us
     if ((order % 2) != 0) {
         order += 1;
     }
-    const bool infinite = Xm_IsInf(o.a) || Xm_IsInf(o.b);
     if (infinite) {
         if (o.rule == static_cast<uint8_t>(XM_QUAD_CLENSHAW)) {
             /* CC 规则会采到端点，而变换后的端点是奇异的 ⇒ 不支持 */
             return XM_UNSUPPORTED;
-        }
-        if (o.nBreakpoints > 0) {
-            /* 奇点坐标在原变量上，变换后不再对应 ⇒ 本版不支持 */
-            return XM_BAD_PARAM;
         }
     }
 

@@ -25,6 +25,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O607：L6 数值方法层单元测试）
+ *      2026-10-23  rev2  R7-WB（L6 补齐 B 样条形态）：补 `XM_INTERP_BSPLINE == 4`
+ *                      的枚举 ABI 断言与 `XM_INTERP_BSPLINE_DEGREE == 3` 的公共宏
+ *                      断言（枚举即 ABI ⇒ 新增值必须被钉住，23 篇 §4 第 6 条）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -58,6 +61,9 @@ void RunEnumAbi(xmt::Case& c)
     c.Check(XM_INTERP_CHEBYSHEV == 1, "XmInterpKind: CHEBYSHEV = 1");
     c.Check(XM_INTERP_FMM == 2, "XmInterpKind: FMM = 2");
     c.Check(XM_INTERP_CUBIC == 3, "XmInterpKind: CUBIC = 3");
+    /* R7-WB：B 样条形态是**新增的枚举值**（枚举即 ABI ⇒ 值一经发布不改） */
+    c.Check(XM_INTERP_BSPLINE == 4, "XmInterpKind: BSPLINE = 4");
+    c.Check(XM_INTERP_BSPLINE_DEGREE == 3, "B 样条形态的次数 = 3（公共宏）");
 
     c.Check(XM_ROOT_BRACKET_ZERO == 0, "XmRootStopReason: BRACKET_ZERO = 0");
     c.Check(XM_ROOT_BRACKET_WIDTH == 1, "XmRootStopReason: BRACKET_WIDTH = 1");

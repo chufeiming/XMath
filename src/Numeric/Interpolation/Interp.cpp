@@ -35,6 +35,12 @@
  *                      XM_NUMERIC_MAX_NODES / _WORK_ELEMS（唯一公共定义点
  *                      numeric/chebyshev）⇒ 只留一份数字；并按裁定二订正「分配失败
  *                      不可达」措辞（① **不承诺**字面返回 XM_OOM）
+ *      2026-10-23  rev4  R7-WB（L6 补齐 B 样条形态）：① 形态上界由
+ *                      `XM_INTERP_CUBIC` 改引枚举末值 `XM_INTERP_BSPLINE` ——
+ *                      **原写法会把新增的 B 样条形态判成坏参数**（枚举即 ABI ⇒
+ *                      新增枚举值必须同步扩上界，否则该形态永远建不出来）；
+ *                      ② B 样条形态补**点数下界**（n ≥ p+1）判 XM_BAD_PARAM
+ *                      （参数类问题，不落到 XM_NUMERIC）
  *============================================================================*/
 
 #include "XMath/Numeric/Interpolation.h"
@@ -49,6 +55,8 @@
 
 namespace {
 
+using xm::numeric::BSplineBuild;
+using xm::numeric::BSplineEval;
 using xm::numeric::ChebyshevFit;
 using xm::numeric::ChebyshevFitEval;
 using xm::numeric::CubicSplineEval;
@@ -79,6 +87,7 @@ void ReleaseImpl(XmInterpImpl* impl)
     if (impl == nullptr) {
         return;
     }
+    XmMem_Free(impl->knots);
     XmMem_Free(impl->coeffs);
     XmMem_Free(impl->y);
     XmMem_Free(impl->x);
@@ -145,7 +154,10 @@ XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out)
     if ((spec->n < 1) || (spec->x == nullptr) || (spec->y == nullptr)) {
         return XM_BAD_PARAM;
     }
-    if (spec->kind > static_cast<uint8_t>(XM_INTERP_CUBIC)) {
+    /* 形态上界：**必须引到枚举的末值**（XM_INTERP_BSPLINE）——引到末值之前
+     * （CUBIC）会把新增的 B 样条形态判成坏参数 ⇒ 该形态**永远建不出来**
+     * （枚举即 ABI：新增枚举值必须同步扩这里的上界）。 */
+    if (spec->kind > static_cast<uint8_t>(XM_INTERP_BSPLINE)) {
         return XM_BAD_PARAM;
     }
     if (spec->kind == static_cast<uint8_t>(XM_INTERP_FMM)) {
@@ -164,6 +176,22 @@ XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out)
     }
     if ((spec->kind == static_cast<uint8_t>(XM_INTERP_CHEBYSHEV)) &&
         (n > XM_NUMERIC_MAX_NODES)) {
+        return XM_BAD_PARAM;
+    }
+    /* B 样条形态另有一档更严的上界：配置方程组的带状工作区是 (2p+1)·n 个 double
+     * ⇒ n ≤ XM_NUMERIC_MAX_WORK_ELEMS / 7 ⇒ 该工作区 ≤ 8 MiB ⇒ 分配失败被限制
+     * 在**有界的小额申请**上（25 篇 §3；28 篇 D-45 ①）。 */
+    if ((spec->kind == static_cast<uint8_t>(XM_INTERP_BSPLINE)) &&
+        (n > XM_INTERP_BSPLINE_MAX_POINTS)) {
+        return XM_BAD_PARAM;
+    }
+    /* B 样条形态的**点数下界**：三次 B 样条的配置方程组是 n×n ⇒ n ≥ p+1 才可能
+     * 有唯一解（n < p+1 ⇒ 节点向量退化成单段夹持，配置矩阵秩不足 ⇒ 必然奇异）。
+     * 这是**参数类**问题（调用方给的数据点不够该形态用）⇒ 判 XM_BAD_PARAM
+     * （公共头的 @retval 已登记），**不**落到 XM_NUMERIC（那是「数值不可判定」
+     * 的语义，03 篇 §5.1）。 */
+    if ((spec->kind == static_cast<uint8_t>(XM_INTERP_BSPLINE)) &&
+        (n < (static_cast<int64_t>(XM_INTERP_BSPLINE_DEGREE) + 1))) {
         return XM_BAD_PARAM;
     }
     /* 节点与数据的合法性（NaN 数据按 03 篇 §5.1 判坏参数） */
@@ -193,6 +221,8 @@ XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out)
     impl->kind = static_cast<int32_t>(spec->kind);
     impl->x0 = spec->x[0];
     impl->invSpan = 2.0 / (spec->x[n - 1] - spec->x[0]);
+    impl->knots = nullptr;
+    impl->degree = 0;
 
     void* buf = nullptr;
     st = XmMem_Alloc(static_cast<size_t>(n) * sizeof(double), &buf);
@@ -223,11 +253,28 @@ XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out)
         impl->coeffs[i] = 0.0;
     }
 
+    /* B 样条形态：节点向量缓冲（n + degree + 1 个 double）⇒ 单独一块自有副本 */
+    if (impl->kind == static_cast<int32_t>(XM_INTERP_BSPLINE)) {
+        impl->degree = XM_INTERP_BSPLINE_DEGREE;
+        const size_t knotCount = static_cast<size_t>(n) + static_cast<size_t>(impl->degree) + 1u;
+        st = XmMem_Alloc(knotCount * sizeof(double), &buf);
+        if (st != XM_OK) {
+            ReleaseImpl(impl);
+            return st;
+        }
+        impl->knots = static_cast<double*>(buf);
+        for (size_t i = 0; i < knotCount; ++i) {
+            impl->knots[i] = 0.0;
+        }
+    }
+
     bool built = false;
     if (impl->kind == static_cast<int32_t>(XM_INTERP_PCHIP)) {
         built = PchipDerivatives(impl->x, impl->y, n, impl->coeffs);
     } else if (impl->kind == static_cast<int32_t>(XM_INTERP_CUBIC)) {
         built = CubicSplineSecondDerivs(impl->x, impl->y, n, impl->coeffs);
+    } else if (impl->kind == static_cast<int32_t>(XM_INTERP_BSPLINE)) {
+        built = BSplineBuild(impl->x, impl->y, n, impl->degree, impl->knots, impl->coeffs);
     } else {
         built = ChebyshevFit(impl->x, impl->y, n, impl->coeffs);
     }
@@ -280,6 +327,14 @@ XmStatus XmInterp_Eval(const XmInterp* interp, double x, XmInterpResult* result)
         CubicSplineEval(impl->x, impl->y, impl->coeffs, n, x, &value, &d1, &d2);
         magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
                    (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
+    } else if (impl->kind == static_cast<int32_t>(XM_INTERP_BSPLINE)) {
+        BSplineEval(impl->knots, impl->degree, n, impl->coeffs, x, &value, &d1, &d2);
+        /* E1：B 样条基是**分区单位性**（Σ N_j ≡ 1）⇒ |S(x)| ≤ Σ|c_j| */
+        double csum = 0.0;
+        for (int64_t i = 0; i < n; ++i) {
+            csum += std::fabs(impl->coeffs[i]);
+        }
+        magnitude = csum;
     } else {
         const double t = ((x - impl->x0) * impl->invSpan) - 1.0;
         ChebyshevFitEval(impl->coeffs, n, t, &value, &d1, &d2);
@@ -347,6 +402,15 @@ XmStatus XmInterp_Deriv(const XmInterp* interp, double x, int32_t order, XmInter
         magnitude = (std::fabs(impl->y[0]) + std::fabs(impl->y[n - 1])) +
                    (std::fabs(impl->coeffs[0]) + std::fabs(impl->coeffs[n - 1]));
         /* 同上：曲率代理的一阶导口径 */
+        estimate = (LocalCellWidth(impl, x) * std::fabs(d2)) / 2.0;
+    } else if (impl->kind == static_cast<int32_t>(XM_INTERP_BSPLINE)) {
+        BSplineEval(impl->knots, impl->degree, n, impl->coeffs, x, &value, &d1, &d2);
+        double csum = 0.0;
+        for (int64_t i = 0; i < n; ++i) {
+            csum += std::fabs(impl->coeffs[i]);
+        }
+        magnitude = csum;
+        /* 曲率代理的一阶导口径（与 PCHIP / 三次样条同款） */
         estimate = (LocalCellWidth(impl, x) * std::fabs(d2)) / 2.0;
     } else {
         const double t = ((x - impl->x0) * impl->invSpan) - 1.0;

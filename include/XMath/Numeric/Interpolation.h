@@ -3,8 +3,9 @@
  *------------------------------------------------------------------------------
  *  文件:   Interpolation.h
  *  模块:   numeric（L6 数值方法） / interp（插值）
- *  职责:   一维插值：PCHIP 保形三次 Hermite、Chebyshev 谱逼近、自然三次样条；
- *          对象生命周期、求值与求导（导数与函数值的误差语义分开）
+ *  职责:   一维插值：PCHIP 保形三次 Hermite、Chebyshev 谱逼近、自然三次样条、
+ *          B 样条（精确插值）；对象生命周期、求值与求导（导数与函数值的误差
+ *          语义分开）
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -20,10 +21,19 @@
  *      **R3 插值逼近误差是估计不是上界**：插值误差依赖数据光滑性，调用方给不
  *      出 ⇒ `err` 只承载**可算的 E1 舍入部分**，逼近误差走独立字段
  *      `errEstimateAbs`（与求积族同款，10 篇 §4.9）。
+ *
+ *      **R4 B 样条形态（`XM_INTERP_BSPLINE`）是「精确插值」的局部支撑形态**：
+ *       节点向量由**库**从 x 构造（两端夹持、内部节点取数据点）⇒ 样条在数据点
+ *       上**精确插值**（不是拟合、不是平滑）；基函数是 Cox–de Boor 的 B 样条基
+ *       ⇒ 天然满足**分区单位性**（Σ N_j ≡ 1）且求值是 O(p)（局部支撑）。
+ *       它与三次样条 / PCHIP 的区别在**导数一致性强度**：B 样条的导数由 B 样条
+ *       系数递推得 ⇒ 与插值函数**逐点自洽**，与原函数导数的接近程度**取决于数据
+ *       光滑性**（同 PCHIP / 三次样条的诚实口径，10 篇 §4.4）。
  *------------------------------------------------------------------------------
  *  依赖:   core/precision、core/status、numeric/chebyshev（取三个上界宏）
  *  导出:   XmInterpKind、XmInterp、XmInterpResult、XmInterp_Create、
- *          XmInterp_Destroy、XmInterp_Eval、XmInterp_Deriv
+ *          XmInterp_Destroy、XmInterp_Eval、XmInterp_Deriv、
+ *          XM_INTERP_BSPLINE_DEGREE、XM_INTERP_BSPLINE_MAX_POINTS
  *  不变量: 插值对象创建成功后自带节点与数据的**自有副本**（不引用调用方缓冲）；
  *          成功时 result->err.abs 恒为有限非负值；失败时 result 不被改写
  *  线程:   reentrant（对象创建后只读 ⇒ 多线程可并发求值）
@@ -45,6 +55,23 @@
  *                             错误码语义订正：**未接线 ≠ 能力边界**（FMM 是"逻辑尚未
  *                             接线"的形态，不是"能力边界"）⇒ **只改注释 ⇒ ABI 零漂移**；
  *                             **实现不动**，既往在册断言不受影响
+ *      2026-10-23  rev5  R7-WB（L6 补齐 B 样条形态）：`XmInterpKind` 新增
+ *                             `XM_INTERP_BSPLINE = 4`（**枚举即 ABI** ⇒ ABI 快照
+ *                             需由负责人统一重生成）；新增两个公共宏
+ *                             `XM_INTERP_BSPLINE_DEGREE`（= 3，形态的固定次数）
+ *                             与 `XM_INTERP_BSPLINE_MAX_POINTS`
+ *                             （= XM_NUMERIC_MAX_WORK_ELEMS / 7，配置方程组的
+ *                             带状工作区 ≤ 8 MiB ⇒ D-45 ①「有界分配」）。
+ *                             **结构体布局零变更**（`XmInterp` 的字段与 sizeof
+ *                             不变 ⇒ 句柄 ABI 不漂移）
+ *      2026-10-23  rev6  R7-WB：`XmInterp_Create` 的 `@retval` 补齐**公共面此前
+ *                             未登记**的两个返回码：① `XM_NUMERIC`（系数构造失败
+ *                             ——实现自 rev1 起即返回，此前只在实现里、没进契约）；
+ *                             ② B 样条形态的**点数下界**（n ≥ p+1）归入
+ *                             `XM_BAD_PARAM`（参数类问题，不落到 XM_NUMERIC）。
+ *                             同时订正 `errEstimateAbs` 的口径说明：**值路径**
+ *                             （h²/8·|f''|）与**导数路径**（h·|f''|/2）不同。
+ *                             **只改注释 ⇒ ABI 零漂移**
  *============================================================================*/
 #ifndef XMATH_NUMERIC_INTERPOLATION_H
 #define XMATH_NUMERIC_INTERPOLATION_H
@@ -64,8 +91,32 @@ typedef enum XmInterpKind {
     XM_INTERP_PCHIP     = 0, ///< 保形三次 Hermite（Fritsch–Carlson 限幅）
     XM_INTERP_CHEBYSHEV = 1, ///< Chebyshev 谱逼近（可求导，谱精度）
     XM_INTERP_FMM       = 2, ///< de Boor–FMM spline（任意节点）；**本版未实现**
-    XM_INTERP_CUBIC     = 3  ///< 自然三次样条（经典参照基线）
+    XM_INTERP_CUBIC     = 3, ///< 自然三次样条（经典参照基线）
+    XM_INTERP_BSPLINE   = 4  ///< B 样条（Cox–de Boor 基；**精确插值**；可求一/二阶导）
 } XmInterpKind;
+
+/**
+ * @brief B 样条形态的**次数**。[STABLE]
+ * @note 公共面没有「次数」入参（`XmInterp` 只有 x / y）⇒ B 样条的次数由**本宏**
+ *       固定，调用方可直接引用同一份数字而不必抄字面量。
+ * @note 三次是本层的取舍：三次 B 样条与三次 Hermite / 三次样条同阶 ⇒ 三种形态的
+ *       逼近误差可直接对比；更高次需要额外的配置方程组带宽与端部条件讨论。
+ * @see XM_INTERP_BSPLINE_MAX_POINTS
+ */
+#define XM_INTERP_BSPLINE_DEGREE 3
+
+/**
+ * @brief B 样条形态的**数据点数上限**。[STABLE]
+ * @note B 样条形态另有一档比其它形态更严的上界：构造期要解**配置方程组**
+ *       `Σ_j N_j(x_i)·c_j = y_i`，其**带状**工作区是 `(2p+1)·n` 个 double ⇒
+ *       `n ≤ XM_NUMERIC_MAX_WORK_ELEMS / 7` ⇒ 该工作区 ≤ 8 MiB ⇒ 分配失败被
+ *       限制在**有界的小额申请**上（25 篇 §3；28 篇 D-45 ①「有界分配」；
+ *       ⚠ 裁定二：① **不承诺**字面返回 `XM_OOM`）。
+ * @note 其它形态（PCHIP / 三次样条 / Chebyshev）的上限是 `XM_NUMERIC_MAX_WORK_ELEMS`
+ *       （其工作区是 O(n) 或 O(n²) 的另一种分布）。
+ * @see XM_INTERP_BSPLINE_DEGREE, XM_NUMERIC_MAX_WORK_ELEMS
+ */
+#define XM_INTERP_BSPLINE_MAX_POINTS (XM_NUMERIC_MAX_WORK_ELEMS / 7)
 
 /**
  * @brief 插值对象（版本化结构；调用方必须填 `structSize`）。[STABLE]
@@ -77,7 +128,8 @@ typedef struct XmInterp {
     uint32_t    structSize;  ///< 调用方必须填 sizeof(XmInterp)
     uint8_t     kind;        ///< XmInterpKind；取值须落在枚举内
     int64_t     n;           ///< 数据点数；> 0（节点须严格递增）；**上限 XM_NUMERIC_MAX_WORK_ELEMS**
-                             ///< （Chebyshev 形态另有一档更严的 **XM_NUMERIC_MAX_NODES**；超出 ⇒ XM_BAD_PARAM）
+                             ///< （Chebyshev 形态另有一档更严的 **XM_NUMERIC_MAX_NODES**；
+                             ///< **B 样条形态**另有一档 **XM_INTERP_BSPLINE_MAX_POINTS**；超出 ⇒ XM_BAD_PARAM）
     const double* x;         ///< 自变量节点（升序、严格递增）；长度 n
     const double* y;         ///< 因变量值；长度 n
     double*     coeffs;      ///< 内部系数缓冲（**库管理**，调用方不可写）
@@ -104,17 +156,27 @@ typedef struct XmInterpResult {
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM spec / out 为空；structSize 不匹配；n <= 0；x / y 为空；
  *                节点非严格递增；数据含 NaN；**n > XM_NUMERIC_MAX_WORK_ELEMS**；或
- *                **形态为 XM_INTERP_CHEBYSHEV 且 n > XM_NUMERIC_MAX_NODES**。
+ *                **形态为 XM_INTERP_CHEBYSHEV 且 n > XM_NUMERIC_MAX_NODES**；或
+ *                **形态为 XM_INTERP_BSPLINE 且 n > XM_INTERP_BSPLINE_MAX_POINTS**；
+ *                或 **形态为 XM_INTERP_BSPLINE 且 n < XM_INTERP_BSPLINE_DEGREE + 1**
+ *                （三次 B 样条的配置方程组是 n×n ⇒ 点数不够即秩不足，属**参数类**问题）。
  * @retval XM_NOT_IMPLEMENTED 请求的形态本版未实现（XM_INTERP_FMM）。
  * @retval XM_OOM 系数缓冲分配失败。
+ * @retval XM_NUMERIC 系数构造失败（配置方程组奇异或插值残差超阈）——**不给出错值**。
  * @note 对象持有节点与数据的**自有副本** ⇒ 调用方可在返回后释放原缓冲。
  * @note 系数缓冲走 `XmMem`（01 篇 §5：禁裸 new/delete）。
+ * @note **B 样条形态（`XM_INTERP_BSPLINE`）的语义**：节点向量由**库**从 x 构造
+ *       （两端 `XM_INTERP_BSPLINE_DEGREE + 1` 个重复节点 = 夹持；内部节点取数据点
+ *       本身）⇒ 样条**在数据点上精确插值**（不是拟合）；求解用的配置方程组
+ *       `Σ_j N_j(x_i)·c_j = y_i` 奇异或残差超阈时返回 `XM_NUMERIC`（**不给出错值**）。
  * @note **点数上限是「分配失败必须被处理」的落点**：三块自有副本的分配量随
  *       `n` 线性增长 ⇒ 上界让分配量有**可证上界** ⇒ 超出上界在**分配之前**
  *       就被判红（`XM_BAD_PARAM`）⇒ 分配失败被限制在**有界的小额申请**上
  *       （25 篇 §3；28 篇 D-45 ①「有界分配」；⚠ 裁定二：① **不承诺**字面返回
  *       `XM_OOM`）。**Chebyshev 形态另有一档更严的上界（XM_NUMERIC_MAX_NODES）**：
- *       它的拟合走三块 **O(n²)** 的正交化工作区 ⇒ 内存占用是二次的。
+ *       它的拟合走三块 **O(n²)** 的正交化工作区 ⇒ 内存占用是二次的；
+ *       **B 样条形态的上界是 XM_INTERP_BSPLINE_MAX_POINTS**：它的配置方程组走
+ *       `(2p+1)·n` 的**带状**工作区。
  * @see XmInterp_Destroy, XmInterp_Eval, XmInterp_Deriv
  */
 XmStatus XmInterp_Create(const XmInterp* spec, XmInterp** out);
@@ -158,7 +220,9 @@ XmStatus XmInterp_Eval(const XmInterp* interp, double x, XmInterpResult* result)
  *       原函数的误差**既不进 `err.abs`**（它不是可证的舍入上界），**也不允许被
  *       报成 0**（0 会被读成「这里没有误差」——与 A-036 的 `Xm_UlpSize` 同类缺陷）。
  *       取值口径：Chebyshev 形态给**求导后的谱尾指示** `|c_{n−1}|·(n−1)·链式因子^order`；
- *       PCHIP / 三次样条给**曲率代理** `h·|f''|/2`（`h` = 局部小区间宽度）。
+ *       PCHIP / 三次样条 / **B 样条**给**曲率代理**（`h` = 局部小区间宽度）：
+ *       **值路径**给 `h²/8·|f''|`（插值误差的标准曲率代理），**导数路径**给
+ *       `h·|f''|/2`（保守代理，对二阶导亦成立）——两条路径的口径不同，**不可混用**。
  * @note ⚠ `errEstimateAbs` 是**估计不是上界**（数据不光滑时可能低估）⇒ 调用方
  *       **不得**拿它当误差界用；可证的上界只有 `err.abs`（03 篇 §3.4：上界与估计
  *       必须分字段）。

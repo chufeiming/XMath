@@ -20,10 +20,9 @@
  *      `XM_CONVERGENCE` 且**不写** `result` 的任何字段——调用方可安全复用上
  *      一次的缓冲（22 篇 §3.1）。求积的结果只在**完全结束后一次写入**。
  *
- *      **R3 规则由调用方选，库不猜**：自动猜规则需先试跑，成本与不确定性双高
- *      （10 篇 §4.3）⇒ `rule` 是调用方的显式选择；未实现的规则返回
- *      `XM_NOT_IMPLEMENTED`，**绝不**静默换一个规则（静默换后端会让精度
- *      契约名不副实）。
+ *      **R3 规则由调用方选，库不猜**：四条规则（GL / tanh-sinh / 自适应 /
+ *      Clenshaw–Curtis）**均已落地**；**绝不**静默换一个规则（静默换后端会让
+ *      精度契约名不副实，10 篇 §4.3）⇒ 未知规则值判 `XM_BAD_PARAM`。
  *
  *      **R4 Gauss 规则生成器是 L6 的唯一实现点（D-26）**：Gauss–Legendre 的
  *      节点/权生成只在本层实现一次；上层（如 L7 的 Bessel / 正交热路径）**必须
@@ -54,6 +53,21 @@
  *                             公共宏名（XM_NUMERIC_MAX_NODES / _SEGMENTS，定义在
  *                             numeric/chebyshev）；并按裁定二订正 rev3 条目「分配失败
  *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
+ *      2026-10-23  rev5  R7-WB（L6 补齐 tanh-sinh 求积）：`XM_QUAD_TANH_SINH`
+ *                             从「本版未实现」改为**已落地**（内核 `TanhSinh.cpp`）：
+ *                             ① `order` 在该规则下的语义改为**层数**（默认 6 /
+ *                             上限 16）；② `XmQuadResult.err` 的口径改为**按规则
+ *                             不同**（tanh-sinh 另含尾项截断上界与层间差）；
+ *                             ③ `cert` 的口径改为**按规则不同**（tanh-sinh 给
+ *                             `XM_CERT_BOUNDED` / `XM_CERT_INCONCLUSIVE`）；
+ *                             ④ `XM_CONVERGENCE` 的触发条件补入「tanh-sinh 的
+ *                             层数用尽且层间差仍在改善」。
+ *                             **枚举值不变 ⇒ 枚举 ABI 零漂移**；结构体字段与
+ *                             sizeof 亦不变 ⇒ 布局零漂移（只有注释变）
+ *      2026-10-23  rev6  R7-WB：tanh-sinh 的层数上限**由静默夹取改为越界判红**
+ *                             （`order` > 16 ⇒ `XM_BAD_PARAM`）——静默把 100 层
+ *                             夹成 16 层会让调用方误判自己跑的层数（10 篇 §4.3）。
+ *                             **只改注释 ⇒ ABI 零漂移**
  *============================================================================*/
 #ifndef XMATH_NUMERIC_QUADRATURE_H
 #define XMATH_NUMERIC_QUADRATURE_H
@@ -71,7 +85,7 @@ extern "C" {
 /// 求积规则（枚举即 ABI；值一经发布不改）
 typedef enum XmQuadRule {
     XM_QUAD_GL_FIXED  = 0, ///< 固定高阶 Gauss–Legendre（节点权可缓存）
-    XM_QUAD_TANH_SINH = 1, ///< 双指数（端点奇异 / 超高精度）；**本版未实现**
+    XM_QUAD_TANH_SINH = 1, ///< 双指数（端点奇异 / 无穷区间 / 超高精度）
     XM_QUAD_ADAPTIVE  = 2, ///< 全局自适应（嵌套 Gauss 对 + 最大误差优先分治）
     XM_QUAD_CLENSHAW  = 3  ///< Clenshaw–Curtis（插值型，与 Chebyshev 生成器同源）
 } XmQuadRule;
@@ -107,6 +121,9 @@ typedef struct XmQuadOptions {
                                  ///< **上限 XM_NUMERIC_MAX_SEGMENTS**（超出 ⇒ XM_BAD_PARAM，见下 @note）
     int64_t       maxEvals;     ///< 最大函数求值次数；> 0（超限 ⇒ XM_CONVERGENCE）
     int64_t       order;        ///< 规则阶数（GL：节点数；<= 0 用默认 32；**上限 XM_NUMERIC_MAX_NODES**）
+                                 ///< ⚠ **tanh-sinh 规则的语义不同**：`order` = **层数**
+                                 ///< （<= 0 用默认 6；**上限 16，超出 ⇒ XM_BAD_PARAM**）—— 层数越多，步长越细、
+                                 ///< 误差指数下降，但超过 f64 舍入地板后只会变差。
     const double* breakpoints;  ///< 用户给定奇点（升序、严格在 (a,b) 内）；可为 NULL
     int64_t       nBreakpoints; ///< 奇点个数；<= 0 表示无；**上限 XM_NUMERIC_MAX_SEGMENTS**（超出 ⇒ XM_BAD_PARAM）
     uint8_t       rule;         ///< XmQuadRule；取值须落在枚举内
@@ -119,12 +136,20 @@ typedef struct XmQuadOptions {
 typedef struct XmQuadResult {
     uint32_t   structSize;     ///< 调用方必须填 sizeof(XmQuadResult)
     double     value;          ///< 积分值；失败时不写
-    XmErrBound err;            ///< 误差**上界**：只含 E1 舍入部分；失败时不写
+    XmErrBound err;            ///< 误差**上界**；失败时不写
+                               ///< ⚠ 口径**按规则不同**：GL / 自适应 / Clenshaw–Curtis
+                               ///< 只含 E1 舍入上界；**tanh-sinh** 另含「双指数尾项
+                               ///< 截断上界」与「层间差（收敛证据）」⇒ 见
+                               ///< `XmNumeric_Integrate` 的 `@note`。
     double     errEstimateAbs; ///< 离散化误差**估计**（绝对口径，**非上界**）；失败时不写
     double     errEstimateRel; ///< 离散化误差**估计**（相对口径，**非上界**）；失败时不写
     int64_t    evals;          ///< 被积函数求值次数；失败时不写
     int64_t    subdivisions;   ///< 实际分治子区间数；失败时不写
-    XmCert     cert;           ///< 恒为 XM_CERT_UNVERIFIED（离散化误差不可认证）
+    XmCert     cert;           ///< 可判定性：GL / 自适应 / Clenshaw–Curtis 恒为
+                               ///< XM_CERT_UNVERIFIED（离散化误差不可认证）；
+                               ///< **tanh-sinh** 为 XM_CERT_BOUNDED（尾项可证且层间差
+                               ///< 已进容差）或 XM_CERT_INCONCLUSIVE（尾项不可证 /
+                               ///< 收敛证据不足）
     uint8_t    reserved[4];    ///< 保留；调用方必须置 0
 } XmQuadResult;
 
@@ -150,11 +175,12 @@ XmStatus XmNumeric_QuadOptsInit(XmQuadOptions* opt);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt 的 structSize 不匹配；容差非正；f / result 为空；
  *                端点为 NaN；奇点不在区间内或非严格递增；规则阶数 > XM_NUMERIC_MAX_NODES；
- *                **分治子区间数 > XM_NUMERIC_MAX_SEGMENTS；奇点个数 > XM_NUMERIC_MAX_SEGMENTS**。
+ *                **分治子区间数 > XM_NUMERIC_MAX_SEGMENTS；奇点个数 > XM_NUMERIC_MAX_SEGMENTS**；
+ *                **tanh-sinh 的层数（order）> 16 ⇒ XM_BAD_PARAM（越界即判红，不静默夹取）**。
  * @retval XM_DOMAIN 区间端点次序错（a >= b）。
- * @retval XM_CONVERGENCE 分治触顶（层数或求值次数）或单点区间不收敛。
- * @retval XM_UNSUPPORTED 请求的规则本版未实现（XM_QUAD_TANH_SINH），或规则与
- *                区间形态不相容（Clenshaw–Curtis 不支持无穷端点）。
+ * @retval XM_CONVERGENCE 分治触顶（层数或求值次数）或单点区间不收敛；**tanh-sinh**
+ *                的层数用尽且层间差仍在改善（迭代未收敛，03 篇 §5.1.1）。
+ * @retval XM_UNSUPPORTED 规则与区间形态不相容（Clenshaw–Curtis 不支持无穷端点）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf（回调返回的非 XM_OK 原样传播）。
  * @note **两个计数上限（`maxSubdiv` ≤ XM_NUMERIC_MAX_SEGMENTS、`nBreakpoints` ≤
  *       XM_NUMERIC_MAX_SEGMENTS）是「分配失败必须被处理」的落点**：它们决定自适应
@@ -163,9 +189,18 @@ XmStatus XmNumeric_QuadOptsInit(XmQuadOptions* opt);
  *       **有界的小额申请**上（25 篇 §3；28 篇 D-45 ①「有界分配」；⚠ 裁定二：①
  *       **不承诺**字面返回 `XM_OOM`）。无上限时这两个字段就是内存放大器
  *       （`maxSubdiv` = 10⁹ ⇒ 40 GB 预留 ⇒ 进程终止而不是 `XM_OOM`）。
- * @note **`err` 只含 E1 舍入上界**（`γ_{2n}·Σ|f_i|·w_i` 的口径），**不是总误差**；
- *       离散化误差在 `errEstimateAbs` / `errEstimateRel` 里，是**估计**不是上界
- *       （盒式头 R1、10 篇 §4.9）。
+ * @note **`err` 的口径按规则不同**：GL / 自适应 / Clenshaw–Curtis **只含 E1 舍入
+ *       上界**（`γ_{2n}·Σ|f_i|·w_i` 的口径），**不是总误差**；离散化误差在
+ *       `errEstimateAbs` / `errEstimateRel` 里，是**估计**不是上界（盒式头 R1、
+ *       10 篇 §4.9）。**tanh-sinh 规则**的 `err` 另含两项：① **双指数尾项截断
+ *       上界**（有限区间：`(b−a)/2·M·4e^{−π sinh T}`，由权函数的解析衰减推出，
+ *       M 取采样到的 |f| 最大值）；② **层间差**（相邻两层积分值之差，在双指数
+ *       几何收敛比 ρ < 1/2 下是当前层离散化误差的**上界代理**）⇒ 三者之和是
+ *       总误差的**可交代上界**（tanh-sinh 的层间差同时进 `errEstimateAbs`）。
+ * @note **tanh-sinh 的 `cert` 语义**：尾项可证（**有限区间**）且层间差已进容差
+ *       ⇒ `XM_CERT_BOUNDED`；**无穷区间**（尾项界不可解析证明）或层间差停在
+ *       f64 地板而未进容差 ⇒ `XM_CERT_INCONCLUSIVE`（03 篇 §4.1 的诚实出口，
+ *       **不猜**）。
  * @note **有效上界取宽松者**：按 03 篇 §3.1 的 D-22 裁定，调用方判「误差是否
  *       落在界内」时用 `max(err.abs, err.rel·|value|)`，**不得**只读 `err.abs`。
  * @note 求值回调返回非 `XM_OK` ⇒ **原样传播**该状态码。

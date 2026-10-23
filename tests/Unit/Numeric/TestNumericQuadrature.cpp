@@ -17,6 +17,9 @@
  *
  *      **未实现的规则必须显式判红**：tanh–sinh 返回 `XM_NOT_IMPLEMENTED`，
  *      不得静默换一个规则（10 篇 §4.3 的选型纪律）。
+ *      ⚠ **rev3（R7-WB）**：tanh-sinh **已落地** ⇒ 本段那条「判未实现」的断言
+ *      改为「成功 + 值正确」；**不静默换规则**的纪律由「未知规则值判
+ *      `XM_BAD_PARAM`」继续承载。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Numeric/Quadrature.h
  *  导出:   XmTest_NumericQuadrature_Run
@@ -25,6 +28,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O607：L6 数值方法层单元测试）
+ *      2026-10-23  rev2  R7-WB：tanh-sinh 已落地 ⇒ 「判未实现」的断言改为
+ *                      「成功 + 值正确」（**改断言 = 改契约**，已在盒式头写明
+ *                      理由：10 篇 §4.3 的选型纪律由「未知规则判坏参数」承载）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -247,8 +253,15 @@ void RunNegPath(xmt::Case& c)
 
     XmQuadOptions tanh = opt;
     tanh.rule = static_cast<uint8_t>(XM_QUAD_TANH_SINH);
-    c.Status(XmNumeric_Integrate(&tanh, &EvalSquare, nullptr, &res), XM_NOT_IMPLEMENTED,
-             "tanh–sinh 判未实现（不静默换规则）");
+    /* ⚠ **契约已变更**（R7-WB，L6 补齐 tanh-sinh）：此前此处断言
+     * `XM_NOT_IMPLEMENTED`（tanh-sinh 判未实现）；该能力**已落地**
+     * （内核 `src/Numeric/Quadrature/TanhSinh.cpp`）⇒ 断言改为「**成功**」
+     * 且**不静默换规则**（值仍是双指数规则自己的结果）。 */
+    c.Status(XmNumeric_Integrate(&tanh, &EvalSquare, nullptr, &res), XM_OK,
+             "tanh–sinh 已落地：∫₀¹x²dx 成功（不再判未实现）");
+    c.Near("tanh–sinh: ∫₀¹x²dx = 1/3", res.value, 1.0 / 3.0, 1.0e-12,
+           "双指数规则对 2 次多项式：端点奇异性为零时与高斯规则同精度量级；"
+           "实测残差受层间差与 E1 上界控制");
 
     XmQuadOptions badRule = opt;
     badRule.rule = 99U;

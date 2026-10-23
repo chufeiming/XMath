@@ -780,6 +780,18 @@ XmStatus GaussLegendreOnInterval(int64_t n, double a, double b, XmNumericEval f,
 XmStatus ClenshawCurtisRule(int64_t n, double a, double b, XmNumericEval f, void* ud,
                             RuleEval* out);
 
+/// 双指数（tanh-sinh）求积的对外内核（层内私有；TanhSinh.cpp 实现）
+/// @param[in]  opt    选项（区间端点 a / b、容差、层数 `order`、奇点列表）
+/// @param[in]  f      被积函数回调
+/// @param[in]  ud     回调上下文
+/// @param[out] result 结果；失败时**不写任何字段**
+/// @return XM_OK 成功；XM_CONVERGENCE 层数用尽仍未收敛；XM_NUMERIC 出现非有限值
+/// @note **无穷区间不走有理变换**：双指数的指数映射原生覆盖 ±∞（见 TanhSinh.cpp
+///       盒式头 R5）⇒ 本内核自带无穷区间与奇点分段。
+/// @note `opt.order` 在本规则下的语义是**层数**（<= 0 用默认 6；上限 16）。
+XmStatus TanhSinhIntegrate(const XmQuadOptions& opt, XmNumericEval f, void* ud,
+                            XmQuadResult* result);
+
 /// 升腾度（ascariance，QUADPACK 的 resasc 口径）
 /// @note 定义：取过 3 点 Gauss 核的二次插值 p₂，在规则节点上求
 ///       `Σ w_i·|f(x_i) − p₂(x_i)|`。光滑函数上它远小于 `Σ|f_i|w_i`（⇒ 误差
@@ -807,11 +819,15 @@ struct XmInterpImpl {
     int64_t n;          ///< 数据点数
     double* x;          ///< 自有节点副本（升序）
     double* y;          ///< 自有数据副本
-    double* coeffs;     ///< 系数缓冲（PCHIP：节点导数；样条：二阶导；Cheb：系数）
+    double* coeffs;     ///< 系数缓冲（PCHIP：节点导数；样条：二阶导；Cheb：系数；
+                        ///< **B 样条：B 样条系数**）
     int64_t coeffsCap;  ///< coeffs 容量
     int32_t kind;       ///< XmInterpKind
     double x0;          ///< 映射到 [−1,1] 的左端（Chebyshev 用）
     double invSpan;     ///< 2/(x_{n−1} − x_0)（Chebyshev 用）
+    double* knots;      ///< 节点向量（**仅 B 样条形态分配**；长度 n + degree + 1；
+                        ///< 其余形态恒为 nullptr）
+    int32_t degree;     ///< B 样条的次数（其余形态恒为 0）
 };
 
 /// PCHIP：Fritsch–Carlson 保形三次 Hermite 的节点导数
@@ -856,6 +872,35 @@ bool ChebyshevFit(const double* x, const double* y, int64_t n, double* coef);
 /// @param[out] v1   一阶导（可为 NULL）
 /// @param[out] v2   二阶导（可为 NULL）
 void ChebyshevFitEval(const double* coef, int64_t n, double t, double* v, double* v1, double* v2);
+
+/// B 样条：构造节点向量并解配置方程组（**精确插值**的 B 样条系数）
+/// @param[in]  x      数据节点（升序、严格递增；长度 n）
+/// @param[in]  y      数据值（长度 n）
+/// @param[in]  n      数据点数（≥ 2）
+/// @param[in]  degree 次数（1 ≤ degree ≤ 4；公共面固定用 XM_INTERP_BSPLINE_DEGREE）
+/// @param[out] knots  节点向量输出（长度 n + degree + 1；**夹持**构造）
+/// @param[out] coeffs B 样条系数输出（长度 n）
+/// @return true 成功；false 表示节点非法、配置方程组奇异或残差超阈
+/// @note **节点向量是「夹持 + 内部节点取数据点」**：两端各 degree+1 个重复节点
+///       （夹持 ⇒ 样条过端点且端点导数唯一），内部节点取数据点本身（简单节点 ⇒
+///       样条在内部 C^{degree−1} 连续）⇒ 内部节点个数 = n − degree − 1。
+/// @note **配置方程组 `N_j(x_i)·c_j = y_i` 是带状（上下带宽各 degree）** ⇒ 用
+///       **无主元的带状消元**求解（该矩阵是全正矩阵，实测最小主元 ~0.17、
+///       消元增长因子 1.0 ⇒ 无主元消元稳定）；奇异时返回 false。
+bool BSplineBuild(const double* x, const double* y, int64_t n, int32_t degree, double* knots,
+                  double* coeffs);
+
+/// B 样条求值（Cox–de Boor 表 + 导数恒等式）
+/// @param[in]  knots 节点向量（长度 n + degree + 1）
+/// @param[in]  degree 次数
+/// @param[in]  n     基函数个数（= 数据点数）
+/// @param[in]  coeffs B 样条系数（长度 n）
+/// @param[in]  x     求值点（落在 [knots[degree], knots[n]] 内）
+/// @param[out] v     函数值（可为 NULL）
+/// @param[out] v1    一阶导（可为 NULL）
+/// @param[out] v2    二阶导（可为 NULL）
+void BSplineEval(const double* knots, int32_t degree, int64_t n, const double* coeffs, double x,
+                 double* v, double* v1, double* v2);
 
 /// 三对角方程组求解（Thomas 算法；对称正定的自然样条用）
 /// @param[in]  n  阶数（1 ≤ n ≤ XM_NUMERIC_MAX_WORK_ELEMS）

@@ -9,6 +9,8 @@
 #           2026-10-21  rev3  W6-O603/O604/O605：登记第二批实现（求根 / ODE 五件 /
 #                             数值微分四件 / 级数加速两件），本层 21 个实现 TU
 #                             全部登记完毕
+#           2026-10-23  rev4  R7-WB（L6 补齐 tanh-sinh 与 B 样条）：登记两个新
+#                             实现 TU（双指数求积 / B 样条插值），本层 23 个实现 TU
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -30,10 +32,12 @@ set(XM_SRC_L6_NUMERIC
     src/Numeric/Quadrature/GLRule.cpp
     src/Numeric/Quadrature/Adaptive.cpp
     src/Numeric/Quadrature/ClenshawCurtis.cpp
+    src/Numeric/Quadrature/TanhSinh.cpp
     src/Numeric/Quadrature/Integrate.cpp
     src/Numeric/Interpolation/Pchip.cpp
     src/Numeric/Interpolation/CubicSpline.cpp
     src/Numeric/Interpolation/ChebyshevInterp.cpp
+    src/Numeric/Interpolation/BSpline.cpp
     src/Numeric/Interpolation/Interp.cpp
     src/Numeric/Root/Brent.cpp
     src/Numeric/Ode/StepControl.cpp
