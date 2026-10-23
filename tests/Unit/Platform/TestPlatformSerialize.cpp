@@ -18,27 +18,40 @@
  *      **向前兼容用"改标签"验证**：把元数据块的 tag 改成未登记值 ⇒ 读取方必须
  *      **跳过**它并仍能读出数组块（承诺 2：未知区块跳过）。
  *
+ *      **「`XM_OOM` 不可达」必须可执行地钉住**：公共头 `Serialize.h` 的
+ *      `XmPlatform_SerializeWrite` 曾承诺 `@retval XM_OOM`（"组装字节流时内存
+ *      不足"）⇒ 但实现**直接写调用方缓冲**、整函数**无任何分配** ⇒ 该承诺
+ *      **无背书**（公共面在说谎）⇒ 公共头已撤回该 `@retval`。本套件注入
+ *      「任何分配都失败」的分配器 ⇒ 该入口**仍返回 `XM_OK`** ⇒ 证伪器就位。
+ *
  *      ⚠ **本套件不断言跨库版本的字节稳定性**（C-08 未裁定）：那不是一个
  *      可以写成数值断言的承诺。本套件断言的是**机制**：版本号被写入并被读取方
  *      检查、未知主版本被拒绝、未知区块被跳过。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Case.h、XMath/Platform/Serialize.h、XMath/Platform/Array.h
+ *  依赖:   Framework/Case.h、XMath/Core/Mem.h、XMath/Platform/Serialize.h、
+ *          XMath/Platform/Array.h
  *  导出:   XmTest_PlatformSerialize_Run
  *  不变量: ① 每次断言对 asserts 恰 +1；
  *          ② 失败数 > 0 ⇒ 返回码非 0
- *  线程:   单线程（单元层）
+ *  线程:   单线程（单元层）；**不得并行**（`XmMem_SetAllocator` 是进程级写）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-22  rev2  填充真实断言（L11-T1：序列化往返 / 版本 / 损坏 / 兼容）
+ *      2026-10-23  rev3  补「`XM_OOM` 对 `XmPlatform_SerializeWrite` 不可达」的
+ *                      在册断言（注入「任何分配都失败」的分配器 ⇒ 仍返回
+ *                      `XM_OK`；对照项用 `XmMem_Alloc` 证明注入确实生效）——公共头
+ *                      已撤回该 `@retval`（公共头与实现不一致 ⇒ 公共面在说谎）
  *============================================================================*/
 #include "Framework/Case.h"
 
+#include "XMath/Core/Mem.h"
 #include "XMath/Platform/Array.h"
 #include "XMath/Platform/Serialize.h"
 
 #include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -78,6 +91,63 @@ bool DescUntouched(const XmSerializeDesc* desc)
 void FillDescSentinel(XmSerializeDesc* desc)
 {
     std::memset(desc, 0x5A, sizeof(XmSerializeDesc));
+}
+
+/* ── 分配器注入（钉住「`XM_OOM` 不可达」）───────────────────────────────────
+ * 手法照抄 L1 的在册套件 `tests/Unit/NumberTheory/TestNumberTheoryAllocFailure.cpp`
+ * （不另创一套）：策略开关放在**调用方的栈上**、经 `user` 传给分配器 ⇒ **无文件
+ * 作用域可变状态**（22 篇 §5）；`XmMem_SetAllocator` 是**进程级**写 ⇒ ① 注入必须
+ * **串行**（`xmath_tests` 单进程串行跑套件 ⇒ 符合）；② 还原放在 RAII 守卫的
+ * **析构**里（无条件执行）⇒ 断言失败时也不会把失败分配器留在全局。
+ */
+/// 注入分配器的行为策略
+struct AllocPolicy {
+    bool   failAll;   ///< true = 任何分配都失败
+    size_t failAbove; ///< > 此字节数的分配失败（`failAll` 为 false 时生效）
+};
+
+/// 注入的分配器：释放路径（size == 0）**照常放行**，否则按策略放行 / 失败
+/// @note 释放必须放行：否则失败路径上"释放已分配的块"会变成泄漏（ASan 当场判红）。
+/// @note 与 Core 的默认分配器**同族**（`std::malloc` / `std::free`）⇒ 切换与
+///       还原都安全。
+void* TestAlloc(void* ptr, size_t size, void* user)
+{
+    const AllocPolicy* pol = static_cast<const AllocPolicy*>(user);
+    if (size == 0u) {
+        std::free(ptr); /* 释放路径照常放行 */
+        return nullptr;
+    }
+    if ((pol != nullptr) && (pol->failAll || (size > pol->failAbove))) {
+        return nullptr; /* 分配失败 ⇒ XmMem_Alloc 返回 XM_OOM */
+    }
+    if (ptr != nullptr) {
+        return std::realloc(ptr, size);
+    }
+    return std::malloc(size);
+}
+
+/// 分配器守卫：RAII ⇒ 离开作用域必还原（`XmMem_SetAllocator` 是进程级写）
+class AllocGuard {
+public:
+    explicit AllocGuard(AllocPolicy& policy) : policy_(&policy)
+    {
+        XmMem_SetAllocator(&TestAlloc, policy_);
+    }
+    ~AllocGuard()
+    {
+        XmMem_SetAllocator(nullptr, nullptr); /* 还原默认分配器（并清掉 user 上下文） */
+    }
+    AllocGuard(const AllocGuard&) = delete;
+    AllocGuard& operator=(const AllocGuard&) = delete;
+
+private:
+    AllocPolicy* policy_;
+};
+
+/// 把一块内存**逐字节**填成哨兵模式（`0xA5` ⇒ 与"全 0"可区分）
+void FillSentinel(void* dst, size_t bytes)
+{
+    std::memset(dst, 0xA5, bytes);
 }
 
 } /* namespace */
@@ -273,6 +343,70 @@ extern "C" int XmTest_PlatformSerialize_Run(void)
         c.Status(XmPlatform_SerializeDescribe(emptyStream, emptyNeed, &emptyDesc), XM_OK,
                  "序列化：空视图读入成功");
         c.Check(emptyDesc.payloadBytes == 0, "序列化：空视图的载荷字节数为 0");
+    }
+
+    /* ── `XM_OOM` 不可达（在册断言）────────────────────────────────────────
+     * 公共头 `Serialize.h` 的 `XmPlatform_SerializeWrite` 曾承诺
+     * `@retval XM_OOM`（"组装字节流时内存不足"）⇒ 但实现**直接写调用方缓冲**、
+     * 整函数**无任何分配** ⇒ 该承诺**无背书**（公共面在说谎）⇒ 公共头已撤回
+     * 该 `@retval`。
+     *
+     * ★ **本段把"不可达"钉成可执行的证伪器**：注入「任何分配都失败」的分配器后
+     *   该入口**仍返回 `XM_OK`** ⇒ 一旦实现改成依赖分配（或改口返回 `XM_OOM`），
+     *   本段立刻转红。
+     * ★ **对照项（证明注入真的生效、不是空断言）**：同一分配器下 `XmMem_Alloc`
+     *   必须返回 `XM_OOM` ⇒ 注入是活的。
+     */
+    {
+        AllocPolicy policy{true, static_cast<size_t>(-1)};
+        AllocGuard guard(policy);
+
+        /* ── 对照项：注入确实生效 ── */
+        void* probe = nullptr;
+        FillSentinel(&probe, sizeof probe);
+        unsigned char snap_p[sizeof(void*)];
+        std::memcpy(snap_p, &probe, sizeof snap_p);
+        c.Status(XmMem_Alloc(64, &probe), XM_OOM,
+                 "序列化OOM：分配失败时 XmMem_Alloc 返回 XM_OOM（证明注入生效）");
+        c.Check(std::memcmp(snap_p, &probe, sizeof snap_p) == 0,
+                "序列化OOM：XM_OOM 时 XmMem_Alloc 的出参逐字节未被改动");
+
+        /* ── 证伪器：`XM_OOM` 对 `XmPlatform_SerializeWrite` 不可达 ── */
+        uint8_t oomStream[512];
+        std::memset(oomStream, 0x5A, sizeof oomStream);
+        int64_t oomNeeded = 0;
+        c.Status(XmPlatform_SerializeWrite(&view, oomStream, static_cast<int64_t>(sizeof oomStream),
+                                            &oomNeeded),
+                 XM_OK, "序列化OOM：分配失败时 SerializeWrite 仍返回 XM_OK（XM_OOM 不可达）");
+        c.Check(oomNeeded == needed, "序列化OOM：需求字节数与默认分配器下相同（字节流一致）");
+        c.Check(std::memcmp(oomStream, "XMSR", 4) == 0, "序列化OOM：字节流仍以魔数 XMSR 开头");
+
+        /* ── 两段式契约在无分配下依然成立（`XM_OVERFLOW` 写需求数） ── */
+        int64_t oomNeed2 = 0;
+        c.Status(XmPlatform_SerializeWrite(&view, oomStream, 8, &oomNeed2), XM_OVERFLOW,
+                 "序列化OOM：分配失败时容量不足仍判 XM_OVERFLOW");
+        c.Check(oomNeed2 == needed, "序列化OOM：XM_OVERFLOW 时需求字节数被正确写入");
+
+        /* ── 其余失败不写出参（`XM_BAD_PARAM` ⇒ `*needed` 一个字节都不写） ── */
+        int64_t oomNeed3 = 0;
+        FillSentinel(&oomNeed3, sizeof oomNeed3);
+        unsigned char snap3[sizeof(int64_t)];
+        std::memcpy(snap3, &oomNeed3, sizeof snap3);
+        c.Status(XmPlatform_SerializeWrite(nullptr, oomStream, static_cast<int64_t>(sizeof oomStream),
+                                            &oomNeed3),
+                 XM_BAD_PARAM, "序列化OOM：分配失败时空视图仍判 XM_BAD_PARAM（不是 XM_OOM）");
+        c.Check(std::memcmp(snap3, &oomNeed3, sizeof snap3) == 0,
+                "序列化OOM：XM_BAD_PARAM 时 *needed 逐字节未被改动");
+    }
+
+    /* ── 还原分配器 ⇒ 行为复原（证明上面的 XM_OK 不是"恒失败"造成的假绿） ── */
+    {
+        uint8_t backStream[512];
+        int64_t backNeeded = 0;
+        c.Status(XmPlatform_SerializeWrite(&view, backStream, static_cast<int64_t>(sizeof backStream),
+                                            &backNeeded),
+                 XM_OK, "序列化OOM：还原分配器后 SerializeWrite 仍返回 XM_OK");
+        c.Check(backNeeded == needed, "序列化OOM：还原分配器后需求字节数不变");
     }
 
     return c.Report("PlatformSerialize");

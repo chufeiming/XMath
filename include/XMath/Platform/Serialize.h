@@ -54,6 +54,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L11-T1：L11 数值平台——分块序列化）
+ *      2026-10-23  rev2  撤回 `XM_OOM` 承诺（公共头与实现不一致 ⇒ 公共面在说谎）：
+ *                      `XmPlatform_SerializeWrite` 直接写调用方缓冲、整函数无任何
+ *                      分配 ⇒ 可返回码集 = {XM_BAD_PARAM, XM_OK, XM_OVERFLOW}；
+ *                      失败码集为 {XM_BAD_PARAM, XM_OVERFLOW} ⇒ 删掉该 `@retval`
+ *                      行并订正 `@note`
  *============================================================================*/
 #ifndef XMATH_PLATFORM_SERIALIZE_H
 #define XMATH_PLATFORM_SERIALIZE_H
@@ -134,9 +139,11 @@ XmStatus XmPlatform_SerializeDescribe(const void* src, int64_t srcBytes, XmSeria
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM view / needed 为空；视图非法。
  * @retval XM_OVERFLOW dstBytes 不足：*needed 写入需求字节数。
- * @retval XM_OOM      组装字节流时内存不足。
  * @note 写出的元素是**原始位模式**（小端归一）⇒ 往返逐位相同，含 NaN 载荷
  *       与 −0.0 的符号位。
+ * @note 本函数**直接写调用方缓冲**、**不分配中间缓冲** ⇒ **失败码集只有
+ *       `XM_BAD_PARAM` 与 `XM_OVERFLOW`**（**没有** `XM_OOM`：整条路径不经
+ *       任何分配器）。
  * @note API 名含 `SerializeWrite` ⇒ 序列化是**必然拷贝**（15 篇 §4.2）。
  * @warning **当前不承诺跨版本字节稳定**（C-08 未裁定）：不得把本格式当作
  *          长期归档格式，也不得据此做跨版本的字节级 diff 断言。

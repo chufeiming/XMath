@@ -7,10 +7,14 @@
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **零拷贝必须有机械证据，不是靠注释声明**：本套件断言三件事——
+ *      **零拷贝必须有机械证据，不是靠注释声明**：本套件断言四件事——
  *      ① 派生视图的 `data` 仍落在**原缓冲区**的地址区间内（不是新分配）；
  *      ② 派生视图的步长按**元素**计（不是字节）；
- *      ③ 必然拷贝类操作（`*_Copy`）产出的数据与朴素实现的逐位结果一致。
+ *      ③ 必然拷贝类操作（`*_Copy`）产出的数据与朴素实现的逐位结果一致；
+ *      ④ **零拷贝入口对 `XM_OOM` 不可达**：注入「任何分配都失败」的分配器后
+ *         `XmPlatform_BufferView` 仍返回 `XM_OK`（公共头曾承诺
+ *         `@retval XM_OOM` ⇒ 与实现不符 ⇒ 已撤回；本段把"不可达"钉成可执行
+ *         的证伪器）。
  *
  *      **失败不写出参逐条验证**（22 篇 §3.1）：负路径用哨兵缓冲检查"目标一个
  *      字节都没被改写"——尤其是 dtype 转换（两趟实现：第一趟全量校验）。
@@ -18,7 +22,8 @@
  *      **本套件不测任何数学**：断言的是视图语义（stride / 广播 / 切片）与
  *      布局算术，不是数值算法（L11 只依赖 Core，24 篇 §2）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Case.h、XMath/Platform/Array.h、XMath/Platform/Buffer.h
+ *  依赖:   Framework/Case.h、XMath/Core/Mem.h、XMath/Platform/Array.h、
+ *          XMath/Platform/Buffer.h
  *  导出:   XmTest_PlatformArray_Run
  *  不变量: ① 每次断言对 asserts 恰 +1；
  *          ② 失败数 > 0 ⇒ 返回码非 0；
@@ -28,13 +33,20 @@
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-22  rev2  填充真实断言（L11-T1：容器、stride 视图与缓冲生命周期）
+ *      2026-10-23  rev3  补「`XM_OOM` 对 `XmPlatform_BufferView` 不可达」的在册
+ *                      断言（注入「任何分配都失败」的分配器 ⇒ 仍返回 `XM_OK`；
+ *                      对照项用 `XmPlatform_BufferCreate` 证明注入确实生效）
+ *                      ——公共头已撤回该 `@retval`（公共头与实现不一致 ⇒ 公共面
+ *                      在说谎）
  *============================================================================*/
 #include "Framework/Case.h"
 
+#include "XMath/Core/Mem.h"
 #include "XMath/Platform/Array.h"
 #include "XMath/Platform/Buffer.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -83,6 +95,57 @@ bool DataInside(const XmArrayView* view, const void* base, int64_t bytes)
     const uint8_t* p  = static_cast<const uint8_t*>(view->data);
     return (p >= lo) && (p < hi);
 }
+
+/* ── 分配器注入（钉住「`XM_OOM` 不可达」）───────────────────────────────────
+ * 手法照抄 L1 的在册套件 `tests/Unit/NumberTheory/TestNumberTheoryAllocFailure.cpp`
+ * （不另创一套）：策略开关放在**调用方的栈上**、经 `user` 传给分配器 ⇒ **无文件
+ * 作用域可变状态**（22 篇 §5）；`XmMem_SetAllocator` 是**进程级**写 ⇒ ① 注入必须
+ * **串行**（`xmath_tests` 单进程串行跑套件 ⇒ 符合）；② 还原放在 RAII 守卫的
+ * **析构**里（无条件执行）⇒ 断言失败时也不会把失败分配器留在全局。
+ */
+/// 注入分配器的行为策略
+struct AllocPolicy {
+    bool   failAll;   ///< true = 任何分配都失败
+    size_t failAbove; ///< > 此字节数的分配失败（`failAll` 为 false 时生效）
+};
+
+/// 注入的分配器：释放路径（size == 0）**照常放行**，否则按策略放行 / 失败
+/// @note 释放必须放行：否则失败路径上"释放已分配的块"会变成泄漏（ASan 当场判红）。
+/// @note 与 Core 的默认分配器**同族**（`std::malloc` / `std::free`）⇒ 切换与
+///       还原都安全。
+void* TestAlloc(void* ptr, size_t size, void* user)
+{
+    const AllocPolicy* pol = static_cast<const AllocPolicy*>(user);
+    if (size == 0u) {
+        std::free(ptr); /* 释放路径照常放行 */
+        return nullptr;
+    }
+    if ((pol != nullptr) && (pol->failAll || (size > pol->failAbove))) {
+        return nullptr; /* 分配失败 ⇒ XmMem_Alloc 返回 XM_OOM */
+    }
+    if (ptr != nullptr) {
+        return std::realloc(ptr, size);
+    }
+    return std::malloc(size);
+}
+
+/// 分配器守卫：RAII ⇒ 离开作用域必还原（`XmMem_SetAllocator` 是进程级写）
+class AllocGuard {
+public:
+    explicit AllocGuard(AllocPolicy& policy) : policy_(&policy)
+    {
+        XmMem_SetAllocator(&TestAlloc, policy_);
+    }
+    ~AllocGuard()
+    {
+        XmMem_SetAllocator(nullptr, nullptr); /* 还原默认分配器（并清掉 user 上下文） */
+    }
+    AllocGuard(const AllocGuard&) = delete;
+    AllocGuard& operator=(const AllocGuard&) = delete;
+
+private:
+    AllocPolicy* policy_;
+};
 
 } /* namespace */
 
@@ -369,6 +432,67 @@ extern "C" int XmTest_PlatformArray_Run(void)
         c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲：全部归还后再查询");
         c.Check(info.refCount == 1, "缓冲：全部归还后引用计数回到创建值 1");
         XmPlatform_BufferRelease(buffer);
+    }
+    /* ── 缓冲视图：`XM_OOM` 不可达（在册断言）──────────────────────────────
+     * 公共头 `Buffer.h` 的 `XmPlatform_BufferView` 曾承诺 `@retval XM_OOM`
+     * （"无法为视图的引用计数接线分配内存"）⇒ 但实现是**零拷贝接线**、整函数
+     * **无任何分配**（只填栈上的 POD 视图 + 引用计数 +1）⇒ 该承诺**无背书**
+     * （公共面在说谎）⇒ 公共头已撤回该 `@retval`。
+     *
+     * ★ **本段把"不可达"钉成可执行的证伪器**：注入「任何分配都失败」的分配器后
+     *   该入口**仍返回 `XM_OK`** ⇒ 一旦实现改成依赖分配（或改口返回 `XM_OOM`），
+     *   本段立刻转红。
+     * ★ **对照项（证明注入真的生效、不是空断言）**：同一分配器下
+     *   `XmPlatform_BufferCreate`（**确实**要分配）必须返回 `XM_OOM` ⇒ 注入是活的。
+     */
+    {
+        /* 输入必须在**默认分配器**下建好（注入失败分配器后连创建缓冲都会失败） */
+        XmBuffer* buffer = nullptr;
+        c.Status(XmPlatform_BufferCreate(64, &buffer), XM_OK, "缓冲OOM：默认分配器下创建缓冲");
+
+        const int64_t bufDims[2] = {2, 4};
+        XmBufferInfo info{};
+        info.structSize = static_cast<uint32_t>(sizeof(XmBufferInfo));
+
+        {
+            AllocPolicy policy{true, static_cast<size_t>(-1)};
+            AllocGuard guard(policy);
+
+            /* ── 对照项：注入确实生效（同一分配器下"要分配"的入口必须失败） ── */
+            XmBuffer* probe = nullptr;
+            FillSentinel(reinterpret_cast<uint8_t*>(&probe), sizeof probe);
+            unsigned char snap[sizeof(XmBuffer*)];
+            std::memcpy(snap, &probe, sizeof snap);
+            c.Status(XmPlatform_BufferCreate(64, &probe), XM_OOM,
+                     "缓冲OOM：分配失败时 BufferCreate 返回 XM_OOM（证明注入生效）");
+            c.Check(std::memcmp(snap, &probe, sizeof snap) == 0,
+                    "缓冲OOM：XM_OOM 时 BufferCreate 的出参逐字节未被改动");
+
+            /* ── 证伪器：`XM_OOM` 对 `XmPlatform_BufferView` 不可达 ── */
+            XmArrayView owned{};
+            c.Status(XmPlatform_BufferView(buffer, XM_DTYPE_F64, bufDims, 2, &owned), XM_OK,
+                     "缓冲OOM：分配失败时 BufferView 仍返回 XM_OK（XM_OOM 不可达）");
+            c.Check(owned.owner == buffer, "缓冲OOM：视图的 owner 仍指向缓冲句柄");
+            c.Check((owned.flags & XM_ARRAY_FLAG_OWNED) != 0U, "缓冲OOM：视图仍带 OWNED 标志");
+            c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK,
+                     "缓冲OOM：查询视图持有后的引用计数");
+            c.Check(info.refCount == 2, "缓冲OOM：视图仍持有缓冲的一份引用（引用计数 = 2）");
+            c.Status(XmPlatform_ArrayViewRelease(&owned), XM_OK, "缓冲OOM：归还视图的引用");
+            c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲OOM：归还后再查询");
+            c.Check(info.refCount == 1, "缓冲OOM：归还后引用计数回到 1");
+
+            /* ── 负路径也不许把失败码改口成 `XM_OOM` ── */
+            XmArrayView bad{};
+            c.Status(XmPlatform_BufferView(buffer, XM_DTYPE_F64, nullptr, 2, &bad), XM_BAD_PARAM,
+                     "缓冲OOM：分配失败时非法参数仍判 XM_BAD_PARAM（不是 XM_OOM）");
+        }
+
+        /* ── 还原分配器 ⇒ 行为复原（证明上面的 XM_OK 不是"恒失败"造成的假绿） ── */
+        XmArrayView again{};
+        c.Status(XmPlatform_BufferView(buffer, XM_DTYPE_F64, bufDims, 2, &again), XM_OK,
+                 "缓冲OOM：还原分配器后 BufferView 仍返回 XM_OK");
+        c.Status(XmPlatform_ArrayViewRelease(&again), XM_OK, "缓冲OOM：归还复原视图的引用");
+        XmPlatform_BufferRelease(buffer);   /* 还原分配器后才释放 ⇒ 释放走默认分配器 */
     }
     {
         /* 借用外部内存的视图：release 是空操作（本层不代管外部寿命） */

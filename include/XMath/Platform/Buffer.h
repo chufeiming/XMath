@@ -35,6 +35,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L11-T1：L11 数值平台——拥有型缓冲）
+ *      2026-10-23  rev2  撤回 `XM_OOM` 承诺（公共头与实现不一致 ⇒ 公共面在说谎）：
+ *                      `XmPlatform_BufferView` 是零拷贝接线、整函数无任何分配
+ *                      ⇒ 可返回码集 = {XM_BAD_PARAM, XM_OK}；失败码集为
+ *                      {XM_BAD_PARAM} ⇒ 删掉该 `@retval` 行并订正 `@note`
  *============================================================================*/
 #ifndef XMATH_PLATFORM_BUFFER_H
 #define XMATH_PLATFORM_BUFFER_H
@@ -125,10 +129,12 @@ XmStatus XmPlatform_BufferData(const XmBuffer* buffer, void** out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM buffer / dims / out 为空；dtype 不可用（仅接受 F32/F64/I32/I64/BOOL，`XM_DTYPE_INVALID` 亦不接受）；ndim 越界；
  *         维长为负；元素总字节数超过缓冲字节数。
- * @retval XM_OOM 无法为视图的引用计数接线分配内存。
  * @note 产出视图的 `owner` / `retain` / `release` 三元组已接线 ⇒ 视图持有
  *       缓冲的一份引用；**必须**由调用方调用 `XmPlatform_ArrayViewRelease()`
  *       归还（视图是 POD、无析构）。
+ * @note 本函数是**零拷贝接线**、**不分配任何内存**（引用计数直接在调用方的
+ *       缓冲上递增）⇒ **失败码集只有 `XM_BAD_PARAM`**（**没有** `XM_OOM`：
+ *       整条路径不经任何分配器）。
  * @warning 视图存活期间缓冲不得被释放到引用计数归零；视图自身的那一份引用
  *          正是为此而存在。
  * @see XmPlatform_ArrayViewRelease()
