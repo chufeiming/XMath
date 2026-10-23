@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   Formats.h
  *  模块:   sparse（L4 稀疏与图） / formats（稀疏格式与索引契约）
- *  职责:   CSR / CSC / COO 的内存布局契约、索引宽度判据与格式互转
+ *  职责:   CSR / CSC / COO / 带状 / 块稀疏的内存布局契约、索引宽度判据与格式互转
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -24,18 +24,33 @@
  *      **R4 本层不做任何默认重排**（08 篇 §4.4 前提 2）：转换路径**不改变编号**
  *      —— 转换前后的非零元位置逐位相同。库里若偷偷重排，调用方就无法固定输入，
  *      位级可复现承诺（03 篇 §6）随之失效。
+ *
+ *      **R5 带状 / 块稀疏用**独立结构**，不是 `XmSparseMatrix` 的新 kind**：08 篇
+ *      §2.2 明写"二者的索引语义与 CSR 不同"（带状是**对角线寻址**、块稀疏是**块级
+ *      rowPtr + colIdx + 稠密块**）⇒ 塞进 `XmSparseMatrix` 会让 `rowPtr` / `colIdx`
+ *      两个字段在不同 kind 下含义不同 ⇒ **纯新增公共类型 ⇒ 既有结构零 ABI 破坏**；
+ *      `XM_SPARSE_BAND` / `XM_SPARSE_BSR` 两个枚举值**只增不改**，且在
+ *      `XmSparseMatrix` 中**仍不支持**（请求返回 `XM_UNSUPPORTED`）。
+ *
+ *      **R6 带状的 `ld` 由库计算，不接受调用方给定**：元素寻址公式是
+ *      `data[(i - j + upper) * ld + j]`，其中列下标 `j` 最大到 `cols - 1` ⇒ 仅
+ *      `ld >= lower + upper + 1` **不足以**保证不越界（也不与下一条对角线重叠）
+ *      ⇒ 契约收紧为 `ld >= max(cols, lower + upper + 1)`（08 篇 §2.2 订正）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status
  *  导出:   XmIndexType、XmIndexArray、XmSparseKind、XmSparseMatrix、XmSparseCoo、
- *          XmSparse_IndexTypeFor、XmSparse_IndexArrayAlloc、XmSparse_IndexArrayFree、
- *          XmSparse_ConvertIndex、XmSparse_MatrixAlloc、XmSparse_MatrixAllocValues、
- *          XmSparse_MatrixFree、XmSparse_ValidateMatrix、XmSparse_ConvertAsk、
- *          XmSparse_Convert、XmSparse_CooAlloc、XmSparse_CooFree、
+ *          XmSparseBand、XmSparseBsr、XmSparse_IndexTypeFor、XmSparse_IndexArrayAlloc、
+ *          XmSparse_IndexArrayFree、XmSparse_ConvertIndex、XmSparse_MatrixAlloc、
+ *          XmSparse_MatrixAllocValues、XmSparse_MatrixFree、XmSparse_ValidateMatrix、
+ *          XmSparse_ConvertAsk、XmSparse_Convert、XmSparse_CooAlloc、XmSparse_CooFree、
  *          XmSparse_CooAllocValues、XmSparse_AssembleAsk、XmSparse_Assemble、
- *          XmSparse_CsrToCoo
+ *          XmSparse_CsrToCoo、XmSparse_BandAlloc、XmSparse_BandFree、XmSparse_BandGet、
+ *          XmSparse_BandSet、XmSparse_ValidateBand、XmSparse_BsrAlloc、XmSparse_BsrFree、
+ *          XmSparse_BsrGet、XmSparse_BsrSet、XmSparse_ValidateBsr
  *  不变量: ① 转换路径不改变编号（非零元位置逐位不变）；② 失败路径不写任何出参；
  *          ③ `XM_OVERFLOW` 路径必写需求数；④ I32 判据留一格（各项 ≤ INT32_MAX−1）；
- *          ⑤ 目标矩阵在成功前保持调用方原值（事务性）
+ *          ⑤ 目标矩阵在成功前保持调用方原值（事务性）；
+ *          ⑥ 带状 `ld >= max(cols, lower + upper + 1)`；⑦ 块稀疏块行内列索引严格升序
  *  线程:   immutable（纯函数；缓冲区由调用方提供）
  *------------------------------------------------------------------------------
  *  变更:
@@ -46,6 +61,13 @@
  *                             实现里**不存在**该失败路径 ⇒ 公共面不承诺该码
  *                             （**只改注释 ⇒ ABI 零漂移**）；并补 `@note` 写明
  *                             「零分配 ⇒ 无 `XM_OOM` 路径」
+ *      2026-10-23  rev3  W-D（R7 波次 L4 路权）：新增**带状**（`XmSparseBand`）与
+ *                             **块稀疏**（`XmSparseBsr`）两个独立结构与 10 个入口
+ *                             （读 / 写 / 校验 / 分配 / 释放）。**既有结构零字段改动
+ *                             ⇒ ABI 零漂移**；`XM_SPARSE_BAND` / `XM_SPARSE_BSR` 的
+ *                             枚举值**未动**（只增不改），仅把「本批未实现」的措辞
+ *                             改为如实措辞（有独立结构 ⇒ 在 `XmSparseMatrix` 中
+ *                             仍返回 `XM_UNSUPPORTED`）
  *============================================================================*/
 #ifndef XMATH_SPARSE_FORMATS_H
 #define XMATH_SPARSE_FORMATS_H
@@ -70,8 +92,10 @@ typedef enum XmSparseKind {
     XM_SPARSE_CSR = 0, ///< 压缩行存储（通用主力：按行访问）
     XM_SPARSE_CSC = 1, ///< 压缩列存储（按列访问：列主元 / 列切片）
     XM_SPARSE_COO = 2, ///< 坐标格式（装配中间态：允许重复项）
-    XM_SPARSE_BAND = 3, ///< 带状存储（**本批未实现** ⇒ 请求返回 XM_UNSUPPORTED）
-    XM_SPARSE_BSR = 4   ///< 块稀疏存储（**本批未实现** ⇒ 请求返回 XM_UNSUPPORTED）
+    XM_SPARSE_BAND = 3, ///< 带状存储（**有独立结构** `XmSparseBand` ⇒ 本枚举值在
+                       ///< `XmSparseMatrix` 中**仍不支持**：请求返回 `XM_UNSUPPORTED`）
+    XM_SPARSE_BSR = 4  ///< 块稀疏存储（**有独立结构** `XmSparseBsr` ⇒ 本枚举值在
+                      ///< `XmSparseMatrix` 中**仍不支持**：请求返回 `XM_UNSUPPORTED`）
 } XmSparseKind;
 
 /// 索引数组（宽度可变的索引容器）
@@ -109,6 +133,44 @@ typedef struct XmSparseCoo {
     uint8_t      valuesOwned; ///< 1 = 本层拥有 values
     uint8_t      reserved[7]; ///< 保留；必须置 0
 } XmSparseCoo;
+
+/// 带状存储（**独立结构**：对角线寻址，索引语义与 CSR 不同 ⇒ 不复用 XmSparseMatrix）
+/// @note 带内条件：`-(upper) <= i - j <= lower`（`lower` 条下带半宽、`upper` 条上带半宽）。
+/// @note 元素 `(i,j)` 的地址是 `data[(i - j + upper) * ld + j]`（08 篇 §2.2）。
+typedef struct XmSparseBand {
+    uint32_t structSize;  ///< 调用方必须填 sizeof(XmSparseBand)
+    int64_t  rows;        ///< 行数；>= 0
+    int64_t  cols;        ///< 列数；>= 0
+    int64_t  lower;       ///< 下带半宽；>= 0
+    int64_t  upper;       ///< 上带半宽；>= 0
+    int64_t  ld;          ///< 行跨度（leading dimension）；>= max(cols, lower + upper + 1)
+                          ///<（**输出**：由 `XmSparse_BandAlloc` 计算并回填；元素寻址公式
+                          ///< 的列下标最大到 `cols - 1` ⇒ 仅 `lower + upper + 1` 不足以
+                          ///< 保证不越界、不与下一条对角线重叠）
+    double*  data;        ///< 带状存储；元素 (i,j) 位于 data[(i - j + upper) * ld + j]
+    uint8_t  dataOwned;   ///< 1 = 本层拥有 data
+    uint8_t  reserved[7]; ///< 保留；必须置 0
+} XmSparseBand;
+
+/// 块稀疏存储（**独立结构**：块级 rowPtr + colIdx + 稠密块 ⇒ 不复用 XmSparseMatrix）
+/// @note 块行数 = `ceil(logicalRows / blockRows)`；块列数 = `ceil(logicalCols / blockCols)`。
+/// @note 块内 `(li,lj)` 的偏移是 `li * blockCols + lj`（**块内行主序**，矩形块亦成立）。
+typedef struct XmSparseBsr {
+    uint32_t     structSize;      ///< 调用方必须填 sizeof(XmSparseBsr)
+    int64_t      blockRows;       ///< 块行高；> 0
+    int64_t      blockCols;       ///< 块列宽；> 0
+    int64_t      logicalRows;     ///< 逻辑行数；>= 0
+    int64_t      logicalCols;     ///< 逻辑列数；>= 0
+    int64_t      nnzBlocks;       ///< 非零块个数；>= 0（分配后为**容量**）
+    XmIndexArray rowPtr;          ///< 块行指针；长度 = 块行数 + 1
+    XmIndexArray colIdx;          ///< 块列索引；**已用段长度** = nnzBlocks（数组本身是
+                                  ///< 容量缓冲，可长于已用段）；块行内**严格升序**
+    double*      blockValues;     ///< 块数据；长度 nnzBlocks * blockRows * blockCols
+                                  ///<（尾部残块按**完整**块尺寸分配，超出逻辑矩阵的
+                                  ///< 部分恒 0，是**填充**、不构成矩阵元素）
+    uint8_t      blockValuesOwned;///< 1 = 本层拥有 blockValues
+    uint8_t      reserved[7];     ///< 保留；必须置 0
+} XmSparseBsr;
 
 /**
  * @brief 按 08 篇 §2.1 的四条判据给出**建议索引宽度**。[STABLE]
@@ -180,7 +242,9 @@ XmStatus XmSparse_ConvertIndex(const XmIndexArray* src, XmIndexArray* dst, XmInd
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM out 为空、维度为负，或 kind 为 XM_SPARSE_COO
  *                    （COO 用 `XmSparse_CooAlloc`）。
- * @retval XM_UNSUPPORTED kind 为 XM_SPARSE_BAND / XM_SPARSE_BSR（本批未实现）。
+ * @retval XM_UNSUPPORTED kind 为 XM_SPARSE_BAND / XM_SPARSE_BSR（**有独立结构**
+ *                    `XmSparseBand` / `XmSparseBsr` ⇒ 本枚举值在 `XmSparseMatrix`
+ *                    中**仍不支持**）。
  * @retval XM_OOM       分配失败。
  * @note 成功后 `out->nnz == capacityNnz`（**是容量，不是实数**）—— 调用方
  *       填充内容后再自行改写；转换入口以入口处的 `nnz` 作为容量判据。
@@ -221,7 +285,8 @@ void XmSparse_MatrixFree(XmSparseMatrix* m);
  * @retval XM_BAD_PARAM 结构非法：`structSize` 不匹配、维度为负、行指针长度不符、
  *                    行指针非单调或首尾越界、索引越界、I32 结构里出现 > INT32_MAX−1
  *                    的索引、值含 NaN。
- * @retval XM_UNSUPPORTED kind 为 XM_SPARSE_COO / XM_SPARSE_BAND / XM_SPARSE_BSR。
+ * @retval XM_UNSUPPORTED kind 为 XM_SPARSE_COO / XM_SPARSE_BAND / XM_SPARSE_BSR
+ *                    （后两者**有独立结构** ⇒ 在 `XmSparseMatrix` 中**仍不支持**）。
  * @note 值含 **±Inf** 不判错（允许的极限值）；**NaN 判坏参数**（03 篇 §5.1：
  *       NaN 不携带信息，判成数值失效会让调用方分不清"数据脏"与"算法不稳"）。
  * @note 行指针长度：CSR 须为 `rows+1`，CSC 须为 `cols+1`（08 篇 §2.2）。
@@ -237,7 +302,9 @@ XmStatus XmSparse_ValidateMatrix(const XmSparseMatrix* m);
  * @param[out] requiredBytes 需求的索引 + 值字节数（可为 NULL；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM src 为空 / 非法，或 requiredNnz 为空。
- * @retval XM_UNSUPPORTED 源或目标格式本批未实现。
+ * @retval XM_UNSUPPORTED 源或目标格式在 `XmSparseMatrix` 中**不支持**（带状 / 块稀疏
+ *                    **有独立结构** `XmSparseBand` / `XmSparseBsr` ⇒ 本版**不做**
+ *                    格式转换）。
  * @note CSR ⇄ CSC ⇄ COO 的非零元个数**守恒**（转换不增不减元）⇒
  *       `requiredNnz == src->nnz`；本函数仍按查询语义给出，便于调用方统一处理。
  * @note `requiredBytes` 只计**目标侧**的索引与值缓冲（不含源）。
@@ -255,7 +322,8 @@ XmStatus XmSparse_ConvertAsk(const XmSparseMatrix* src, XmSparseKind target, int
  * @retval XM_BAD_PARAM src/dst 为空、src 非法、dst 格式与 src 相同、维度不匹配，
  *                    或**源与目标的"有值 / 仅结构"状态不一致**。
  * @retval XM_OVERFLOW dst 的容量 < 需求数 ⇒ **在 `written` 写需求数**，dst 不被写入。
- * @retval XM_UNSUPPORTED 格式本批未实现。
+ * @retval XM_UNSUPPORTED 格式在 `XmSparseMatrix` 中**不支持**（带状 / 块稀疏**有独立
+ *                    结构** ⇒ 本版**不做**格式转换）。
  * @note **失败不写出参**（22 篇 §3.1）：除 `XM_OVERFLOW` 写需求数外，其余失败
  *       一律不写 `written`、不改 `dst`（事务性，08 篇 §5）。
  * @note **"有值 / 仅结构"状态必须一致**：源 `values == NULL`（仅结构）时目标也
@@ -348,6 +416,152 @@ XmStatus XmSparse_Assemble(const XmSparseCoo* coo, int64_t rows, int64_t cols, X
  * @see XmSparse_ConvertAsk()
  */
 XmStatus XmSparse_CsrToCoo(const XmSparseMatrix* csr, XmSparseCoo* dst, int64_t* written);
+
+/**
+ * @brief 分配带状矩阵的稠密带缓冲（**行跨度由库计算**）。[STABLE]
+ * @param[out] out   待填充的带状结构（失败时不写）。
+ * @param[in]  rows  行数；须 >= 0。
+ * @param[in]  cols  列数；须 >= 0。
+ * @param[in]  lower 下带半宽；须 >= 0。
+ * @param[in]  upper 上带半宽；须 >= 0。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空，或任一维度 / 带宽为负。
+ * @retval XM_OOM       分配失败。
+ * @note 成功后 `out->ld == max(cols, lower + upper + 1)`（**输出**）：元素寻址公式
+ *       `data[(i - j + upper) * ld + j]` 的列下标最大到 `cols - 1` ⇒ 仅
+ *       `lower + upper + 1` 不足以保证不越界（08 篇 §2.2 订正）。
+ * @note 带缓冲**整块清零** ⇒ 带外元素读出恒为 0（结构性零）。
+ * @see XmSparse_BandFree()
+ */
+XmStatus XmSparse_BandAlloc(XmSparseBand* out, int64_t rows, int64_t cols, int64_t lower,
+                            int64_t upper);
+
+/**
+ * @brief 释放带状矩阵持有的缓冲并清零结构。[STABLE]
+ * @param[in,out] b 目标带状结构；可为 NULL（无操作）。
+ * @note 只释放 `dataOwned == 1` 的 `data`；释放后 `data` 置 NULL、`dataOwned` 置 0。
+ * @note **幂等**：重复释放安全（第二次是空操作）。
+ * @see XmSparse_BandAlloc()
+ */
+void XmSparse_BandFree(XmSparseBand* b);
+
+/**
+ * @brief 读取带状矩阵的一个元素。[STABLE]
+ * @param[in]  b   带状结构（只读）。
+ * @param[in]  i   行下标；须落在 [0, rows)。
+ * @param[in]  j   列下标；须落在 [0, cols)。
+ * @param[out] out 元素值（**带外元素写 0.0**；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b / out 为空，索引越界，或结构非法。
+ * @note **带外元素是结构性零**：读出 0.0 且返回 XM_OK（结构里没有这个元 ⇒ 值就是 0）。
+ * @note **索引越界不写 `out`**（22 篇 §3.1）：越界是**调用方**的错，不是"值为 0"。
+ * @see XmSparse_BandSet()
+ */
+XmStatus XmSparse_BandGet(const XmSparseBand* b, int64_t i, int64_t j, double* out);
+
+/**
+ * @brief 写入带状矩阵的一个元素。[STABLE]
+ * @param[in,out] b     带状结构。
+ * @param[in]     i     行下标；须落在 [0, rows)。
+ * @param[in]     j     列下标；须落在 [0, cols)。
+ * @param[in]     value 待写入的值；**不得为 NaN**（±Inf 允许）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b 为空、索引越界、元素在带外，或 value 为 NaN。
+ * @note **带外元素无处可写 ⇒ 报 XM_BAD_PARAM**（禁止静默丢弃：值会不声不响地丢失）。
+ * @note **NaN 判坏参数**（03 篇 §5.1）；**±Inf 允许**（允许的极限值）。
+ * @see XmSparse_BandGet()
+ */
+XmStatus XmSparse_BandSet(XmSparseBand* b, int64_t i, int64_t j, double value);
+
+/**
+ * @brief 校验带状矩阵的结构合法性。[STABLE]
+ * @param[in] b 待校验的带状结构（只读）。
+ * @return XmStatus 合法返回 XM_OK。
+ * @retval XM_BAD_PARAM 结构非法：`structSize` 不匹配、维度 / 带宽为负、`ld` 不足、
+ *                    `data` 与缓冲长度不匹配，或带内数据含 NaN。
+ * @note **±Inf 不判错**（允许的极限值）；**NaN 判坏参数**（03 篇 §5.1）。
+ * @note 缓冲长度 = `(rows > 0 && cols > 0) ? (lower + upper + 1) * ld : 0`。
+ * @see XmSparse_BandAlloc()
+ */
+XmStatus XmSparse_ValidateBand(const XmSparseBand* b);
+
+/**
+ * @brief 分配块稀疏矩阵的块级索引与稠密块缓冲（**容量语义**）。[STABLE]
+ * @param[out] out               待填充的块稀疏结构（失败时不写）。
+ * @param[in]  blockRows         块行高；须 > 0。
+ * @param[in]  blockCols         块列宽；须 > 0。
+ * @param[in]  logicalRows       逻辑行数；须 >= 0。
+ * @param[in]  logicalCols       逻辑列数；须 >= 0。
+ * @param[in]  capacityNnzBlocks 非零块**容量**；须 >= 0。
+ * @param[in]  type              索引宽度（I32 或 I64）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空、块尺寸非正、维度 / 容量为负，或索引宽度非法。
+ * @retval XM_OOM       分配失败。
+ * @note 成功后 `out->nnzBlocks == capacityNnzBlocks`（**是容量，不是实数**）——
+ *       调用方填好 `rowPtr` / `colIdx` 后再自行改写为实际块数。
+ * @note `rowPtr` 长度 = 块行数 + 1（块行数 = `ceil(logicalRows / blockRows)`）；
+ *       `colIdx` 长度 = 容量；`blockValues` 长度 = 容量 * blockRows * blockCols。
+ * @note **块数据整块清零** ⇒ 尾部残块的填充部分恒 0（**填充**、不构成矩阵元素）。
+ * @see XmSparse_BsrFree()
+ */
+XmStatus XmSparse_BsrAlloc(XmSparseBsr* out, int64_t blockRows, int64_t blockCols,
+                           int64_t logicalRows, int64_t logicalCols, int64_t capacityNnzBlocks,
+                           XmIndexType type);
+
+/**
+ * @brief 释放块稀疏矩阵持有的缓冲并清零结构。[STABLE]
+ * @param[in,out] b 目标块稀疏结构；可为 NULL（无操作）。
+ * @note 释放 `rowPtr` / `colIdx`（经 `XmSparse_IndexArrayFree`）与
+ *       `blockValuesOwned == 1` 的 `blockValues`。
+ * @note **幂等**：重复释放安全（第二次是空操作）。
+ * @see XmSparse_BsrAlloc()
+ */
+void XmSparse_BsrFree(XmSparseBsr* b);
+
+/**
+ * @brief 读取块稀疏矩阵的一个元素。[STABLE]
+ * @param[in]  b   块稀疏结构（只读）。
+ * @param[in]  i   逻辑行下标；须落在 [0, logicalRows)。
+ * @param[in]  j   逻辑列下标；须落在 [0, logicalCols)。
+ * @param[out] out 元素值（**所属块不存在时写 0.0**；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b / out 为空，索引越界，或结构非法。
+ * @note **块不存在是结构性零**：读出 0.0 且返回 XM_OK（结构里没有这个块 ⇒ 值就是 0）。
+ * @note 块内寻址：块 `(i / blockRows, j / blockCols)` 的局部坐标
+ *       `(i % blockRows, j % blockCols)`，块内偏移 = `li * blockCols + lj`。
+ * @note **索引越界不写 `out`**（22 篇 §3.1）。
+ * @see XmSparse_BsrSet()
+ */
+XmStatus XmSparse_BsrGet(const XmSparseBsr* b, int64_t i, int64_t j, double* out);
+
+/**
+ * @brief 写入块稀疏矩阵的一个元素。[STABLE]
+ * @param[in,out] b     块稀疏结构。
+ * @param[in]     i     逻辑行下标；须落在 [0, logicalRows)。
+ * @param[in]     j     逻辑列下标；须落在 [0, logicalCols)。
+ * @param[in]     value 待写入的值；**不得为 NaN**（±Inf 允许）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b 为空、索引越界、所属块不存在，或 value 为 NaN。
+ * @note **块不存在 ⇒ 无处可写 ⇒ 报 XM_BAD_PARAM**（禁止静默丢弃）。
+ * @note **NaN 判坏参数**（03 篇 §5.1）；**±Inf 允许**（允许的极限值）。
+ * @see XmSparse_BsrGet()
+ */
+XmStatus XmSparse_BsrSet(XmSparseBsr* b, int64_t i, int64_t j, double value);
+
+/**
+ * @brief 校验块稀疏矩阵的结构合法性。[STABLE]
+ * @param[in] b 待校验的块稀疏结构（只读）。
+ * @return XmStatus 合法返回 XM_OK。
+ * @retval XM_BAD_PARAM 结构非法：`structSize` 不匹配、块尺寸非正、维度 / 块数为负、
+ *                    块行指针长度不符 / 非单调 / 首项非 0 / 末项不等于块数、
+ *                    块列索引越界或块行内非严格升序、I32 结构里出现 > INT32_MAX−1
+ *                    的索引、`blockValues` 与块数不匹配，或块数据含 NaN。
+ * @note **±Inf 不判错**（允许的极限值）；**NaN 判坏参数**（03 篇 §5.1）。
+ * @note 块行数 = `ceil(logicalRows / blockRows)`；块列数 = `ceil(logicalCols / blockCols)`。
+ * @note `colIdx` 是**容量缓冲**：已用段长度 = `nnzBlocks`，只校验已用段。
+ * @see XmSparse_BsrAlloc()
+ */
+XmStatus XmSparse_ValidateBsr(const XmSparseBsr* b);
 
 #ifdef __cplusplus
 } /* extern "C" */

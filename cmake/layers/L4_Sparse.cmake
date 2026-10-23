@@ -13,6 +13,10 @@
 #                         恒不写出参；08 篇 §4.6 裁定最大匹配不在本版范围，
 #                         但按 AGENTS.md §2「骨架期未实现返回 XM_NOT_IMPLEMENTED」
 #                         留一个可调用的入口，避免"范围外"变成链接期错误）
+#          2026-10-23  rev4  登记 `src/Sparse/Storage/Band.cpp` 与
+#                         `src/Sparse/Storage/Bsr.cpp`（带状 / 块稀疏存储第一版：
+#                         分配 / 释放 / 逐元素读写 / 结构校验；08 篇 §2.2 订正 ——
+#                         带状 `ld` 由库计算，下界为 max(cols, lower+upper+1)）
 # ==============================================================================
 
 set(XM_SRC_L4_SPARSE
@@ -20,6 +24,8 @@ set(XM_SRC_L4_SPARSE
     src/Sparse/Storage/IndexArray.cpp
     src/Sparse/Storage/Matrix.cpp
     src/Sparse/Storage/Coo.cpp
+    src/Sparse/Storage/Band.cpp
+    src/Sparse/Storage/Bsr.cpp
     src/Sparse/Ordering/Ordering.cpp
     src/Sparse/Graph/Graph.cpp
     src/Sparse/Graph/GraphComponents.cpp
