@@ -9,7 +9,7 @@
 #          ② 构建目录口径由 CMakePresets.json 的 binaryDir 决定，脚本不得另立口径；
 #          ③ 核心七预设全绿是基线重生成的闸门（28 篇 D-37）
 #  线程:   单线程（构建脚本）
-# -----------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 #  说明:
 #      **本脚本的目录口径一律取自 CMakePresets.json**（唯一真值源），不再在脚本里
 #      硬编码「dev ⇒ build/」。理由（2026-10-22 负责人实测）：预设的 binaryDir 实际
@@ -59,6 +59,12 @@ if [ ! -f "${REPO_DIR}/CMakePresets.json" ]; then
     echo "    请显式设置 REPO_DIR" >&2
     exit 3
 fi
+# ★ **TMPDIR 落大盘**（A-037）：本机 /tmp 是被多个项目共用的 16G tmpfs ⇒ 一次实测被
+#   另一项目的 14G 磁盘镜像填满 ⇒ 编译器报 "No space left on device" ⇒ 构建/门禁
+#   **假红**（与被测代码无关）⇒ 本脚本一律把 TMPDIR 指向仓库内的大盘目录。
+#   **不得**清理不属于本项目的 /tmp 目录 —— 那是别人的在途工作。
+export TMPDIR="${REPO_DIR}/build/wave/tmp"
+mkdir -p "${TMPDIR}"
 PRESET="${PRESET:-dev}"
 ACTION="${1:-all}"
 XM_BUILD_BENCH="${XM_BUILD_BENCH:-OFF}"
