@@ -99,6 +99,7 @@ add_executable(xmath_tests
     Unit/Numeric/Extended/TestNumericTanhSinh.cpp
     Unit/Numeric/Extended/TestNumericSpline.cpp
     Unit/Linalg/Eigen/TestLinalgEigen.cpp
+    Unit/Sparse/TestSparseBandBsr.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用

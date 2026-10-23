@@ -130,6 +130,7 @@ extern "C" int XmTest_NumberTheoryField_Run(void);
 extern "C" int XmTest_NumericTanhSinh_Run(void);
 extern "C" int XmTest_NumericSpline_Run(void);
 extern "C" int XmTest_LinalgEigen_Run(void);
+extern "C" int XmTest_SparseBandBsr_Run(void);
 
 int main(int argc, char** argv)
 {
@@ -212,6 +213,7 @@ int main(int argc, char** argv)
         {"NumericTanhSinh", XmTest_NumericTanhSinh_Run},
         {"NumericSpline", XmTest_NumericSpline_Run},
         {"LinalgEigen", XmTest_LinalgEigen_Run},
+        {"SparseBandBsr", XmTest_SparseBandBsr_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);
