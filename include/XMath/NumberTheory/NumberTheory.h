@@ -20,7 +20,8 @@
  *      **本头不新增任何符号** ⇒ 不进 ABI 快照的符号表（但**进**头文件清单，
  *      ABI 快照按头逐个取布局）。
  *------------------------------------------------------------------------------
- *  依赖:   numtheory/bernoulli、numtheory/factor、numtheory/prime
+ *  依赖:   numtheory/bernoulli、numtheory/factor、numtheory/field、numtheory/poly、
+ *          numtheory/polyfactor、numtheory/prime
  *  导出:   本层全部公共类型与入口（见各子头的"导出"字段）
  *  不变量: 本头不新增任何符号
  *  线程:   immutable
@@ -33,6 +34,9 @@
 
 #include "XMath/NumberTheory/Bernoulli.h"
 #include "XMath/NumberTheory/Factor.h"
+#include "XMath/NumberTheory/Field.h"
+#include "XMath/NumberTheory/Poly.h"
+#include "XMath/NumberTheory/PolyFactor.h"
 #include "XMath/NumberTheory/Prime.h"
 
 #endif /* XMATH_NUMBERTHEORY_NUMBERTHEORY_H */

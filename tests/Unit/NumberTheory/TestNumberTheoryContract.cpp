@@ -74,6 +74,15 @@ const char* const kL1Sources[] = {
     "src/NumberTheory/Bernoulli/BernoulliF64.cpp",
     "src/NumberTheory/Prime/Primality.cpp",
     "src/NumberTheory/Prime/Factorization.cpp",
+    /* 第二批切片（2026-10-23，精确多项式与有限域）：逐个登记，不 glob */
+    "src/NumberTheory/Internal/PolyCore.cpp",
+    "src/NumberTheory/Poly/PolyOps.cpp",
+    "src/NumberTheory/Poly/Content.cpp",
+    "src/NumberTheory/Poly/Gcd.cpp",
+    "src/NumberTheory/Poly/Factor/SquareFree.cpp",
+    "src/NumberTheory/Field/Fp.cpp",
+    "src/NumberTheory/Field/FpPoly.cpp",
+    "src/NumberTheory/Field/Dlog.cpp",
 };
 
 /// L1 的公共头（逐个登记，不 glob）
@@ -82,6 +91,10 @@ const char* const kL1Headers[] = {
     "include/XMath/NumberTheory/Factor.h",
     "include/XMath/NumberTheory/Prime.h",
     "include/XMath/NumberTheory/NumberTheory.h",
+    /* 第二批切片（2026-10-23）：公共头纳入五件套机检覆盖 */
+    "include/XMath/NumberTheory/Poly.h",
+    "include/XMath/NumberTheory/PolyFactor.h",
+    "include/XMath/NumberTheory/Field.h",
 };
 
 /// 读文件全部内容（读不到返回 false）

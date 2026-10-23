@@ -25,15 +25,34 @@
 #    **下一批尚未落地**（05 篇 §3 的其余文件：Polynomial / FiniteField /
 #    Dirichlet 特征 / 线性同余 / FLINT-PARI 后端对接）**未落地 ⇒ 不登记**，
 #    以免"登记了却不存在"或"存在却没登记"两种偏置同时发生。
+#
+#    **rev3 的登记（R7-WA：L1 数论第二批切片）**：新增多项式与有限域两族。
+#      Internal/PolyCore.cpp —— 多项式的共享算术原语（有理系数加减乘除、
+#                        清分母、本原部分、带内容约除 Euclid 的 GCD）
+#      Poly/PolyOps.cpp     —— Poly.h 的公共入口（构造、算术、求导、幂、求值）
+#      Poly/Content.cpp     —— 内容 / 本原部分 / 符号归一
+#      Poly/Gcd.cpp         —— GCD / LCM / 结果式
+#      Poly/Factor/SquareFree.cpp —— 平方自由分解（Yun）与有理根
+#      Field/Fp.cpp         —— 域上下文、`F_p` 与 `F_{p^k}` 的算术、模逆、幂
+#      Field/Dlog.cpp       —— 受限离散对数（BSGS + 阶上界 2²⁰）
+#      Field/FpPoly.cpp     —— `F_p[x]` 的多项式算术与不可约性判定
 # ==============================================================================
 
 set(XM_SRC_L1_NUMBERTHEORY
     src/NumberTheory/Internal/BigInt.cpp
     src/NumberTheory/Internal/PrimeKernel.cpp
+    src/NumberTheory/Internal/PolyCore.cpp
     src/NumberTheory/Bernoulli/BernoulliExact.cpp
     src/NumberTheory/Bernoulli/BernoulliF64.cpp
     src/NumberTheory/Prime/Primality.cpp
     src/NumberTheory/Prime/Factorization.cpp
+    src/NumberTheory/Poly/PolyOps.cpp
+    src/NumberTheory/Poly/Content.cpp
+    src/NumberTheory/Poly/Gcd.cpp
+    src/NumberTheory/Poly/Factor/SquareFree.cpp
+    src/NumberTheory/Field/Fp.cpp
+    src/NumberTheory/Field/Dlog.cpp
+    src/NumberTheory/Field/FpPoly.cpp
     )
 
 target_sources(xmath_numtheory PRIVATE ${XM_SRC_L1_NUMBERTHEORY})
