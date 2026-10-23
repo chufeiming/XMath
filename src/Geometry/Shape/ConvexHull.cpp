@@ -23,10 +23,19 @@
  *      **退化是结论，不是错误**（14 篇 §4.6 / §5）：全重合 ⇒ `dimension = 0`；
  *      全共线 ⇒ `dimension = 1`；一般位置 ⇒ `dimension = 2`。空点集返回
  *      `dimension = -1` 与零顶点，**不得崩溃**。
+ *
+ *      **层内临时缓冲走 Core 的分配原语**（28 篇 D-45 ③；25 篇 §3）：Andrew 单调链
+ *      需要五块与**点数成正比**的索引缓冲（排序 / 去重 / 下凸壳 / 上凸壳 / 凸包）
+ *      ⇒ 分配量由**调用方**决定 ⇒ 无可证上界 ⇒ 不能走"有界分配"路线。本仓以
+ *      `-fno-exceptions` 构建 ⇒ `std::vector` 分配失败会 `std::terminate`
+ *      （**进程终止**）而不是返回 `XM_OOM` ⇒ 故改走 `XmMem_Alloc` 并**显式判
+ *      NULL** ⇒ 失败返回 `XM_OOM` 且**不写任何出参**（22 篇 §3.1）。
  *------------------------------------------------------------------------------
  *  依赖:   geometry/convexhull（公共契约面）、geometry/predicate（XmPoint2、
  *          XmGeometry_Orient2d）、geometry/internal/geometrycommon（指数守卫）、
- *          geometry/internal/pointorder（位型全序）
+ *          geometry/internal/pointorder（位型全序）、
+ *          geometry/internal/alloc（层内临时缓冲：经 Core 分配原语申请，
+ *          分配失败 ⇒ XM_OOM）
  *  导出:   XmGeometry_ConvexHullQuery、XmGeometry_ConvexHull
  *  不变量: ① 顶点索引指向**调用方点集**（零拷贝），调用方须保证点集寿命覆盖
  *          结果寿命；② 顶点顺序恒为逆时针（dimension == 2 时）；③ 失败路径不写
@@ -34,16 +43,20 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  动态内存归口：五块索引缓冲改走 Core 的分配原语
+ *                       （`XmMem_Alloc` + 判 NULL）⇒ 分配失败返回 XM_OOM，**不**
+ *                       进程终止（28 篇 D-45 ③；25 篇 §3）；指数守卫改走单坐标
+ *                       判定 ⇒ 守卫本身**零堆分配**
  *      2026-10-21  rev1  初版（L10-T1：L10 计算几何首批 —— 凸包）
  *============================================================================*/
 #include "XMath/Geometry/ConvexHull.h"
 
+#include "Geometry/Internal/XmI_Alloc.h"
 #include "Geometry/Internal/XmI_GeometryCommon.h"
 #include "Geometry/Internal/XmI_PointOrder.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <vector>
 
 namespace {
 
@@ -75,27 +88,28 @@ int Turn(const XmPoint2& a, const XmPoint2& b, const XmPoint2& c)
 }
 
 /// 全部坐标的指数是否落在谓词的安全范围内（越界 ⇒ 转角判定不可靠）
+/// @note **零堆分配**：逐坐标判定（`ExponentInRange`）⇒ 不需要"先收集再批量检查"
+///       的中间缓冲 ⇒ 指数守卫（**精度**闸门）不会叠上**内存**闸门。
 bool ExponentsInRange2(const XmPoint2* points, int64_t count)
 {
-    std::vector<double> buf;
-    buf.reserve(static_cast<size_t>(2 * count));
     for (int64_t i = 0; i < count; ++i) {
-        buf.push_back(points[i].x);
-        buf.push_back(points[i].y);
+        if (!xm::geom::ExponentInRange(points[i].x) || !xm::geom::ExponentInRange(points[i].y)) {
+            return false;
+        }
     }
-    return xm::geom::ExponentsInRange(buf.data(), static_cast<int>(buf.size()));
+    return true;
 }
 
 /// 是否全部共线（以首两个不同点为基准）
 /// @return 0 = 共线；1 = 不共线；2 = 不可判定
-int AllCollinear(const XmPoint2* points, const std::vector<int64_t>& uniq)
+int AllCollinear(const XmPoint2* points, const xm::geom::GeomBuf<int64_t>& uniq)
 {
-    if (uniq.size() < 3) {
+    if (uniq.Size() < 3) {
         return 0;
     }
     const XmPoint2& p0 = points[uniq[0]];
     const XmPoint2& p1 = points[uniq[1]];
-    for (size_t i = 2; i < uniq.size(); ++i) {
+    for (int64_t i = 2; i < uniq.Size(); ++i) {
         const int t = Turn(p0, p1, points[uniq[i]]);
         if (t == kTurnUnknown) {
             return 2;
@@ -141,31 +155,48 @@ XmStatus XmGeometry_ConvexHull(const XmPoint2* points, int64_t pointCount, int64
         return XM_PRECISION;
     }
 
-    /* ② 按位型全序排序 + 位型去重 */
-    std::vector<int64_t> sorted;
-    sorted.reserve(static_cast<size_t>(pointCount));
-    for (int64_t i = 0; i < pointCount; ++i) {
-        sorted.push_back(i);
+    /* ② 按位型全序排序 + 位型去重（层内缓冲走 Core 分配原语 ⇒ 分配失败 ⇒ XM_OOM，
+     *    且**不写任何出参**，22 篇 §3.1） */
+    xm::geom::GeomBuf<int64_t> sorted;
+    xm::geom::GeomBuf<int64_t> uniq;
+    XmStatus st = sorted.Reserve(pointCount);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
     }
-    std::sort(sorted.begin(), sorted.end(),
-              [points](int64_t a, int64_t b) { return xm::geom::Point2Less(points[a], points[b]); });
+    for (int64_t i = 0; i < pointCount; ++i) {
+        st = sorted.PushBack(i);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    xm::geom::SortBuf(sorted, [points](int64_t a, int64_t b) {
+        return xm::geom::Point2Less(points[a], points[b]);
+    });
 
-    std::vector<int64_t> uniq;
-    uniq.reserve(sorted.size());
-    for (size_t i = 0; i < sorted.size(); ++i) {
+    st = uniq.Reserve(sorted.Size());
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    for (int64_t i = 0; i < sorted.Size(); ++i) {
         if ((i == 0) || !xm::geom::Point2Same(points[sorted[i]], points[sorted[i - 1]])) {
-            uniq.push_back(sorted[i]);
+            st = uniq.PushBack(sorted[i]);
+            if (!XM_SUCCEEDED(st)) {
+                return st;
+            }
         }
     }
 
     /* ③ 退化形态判定 */
     int32_t dimension = -1;
-    std::vector<int64_t> hull;
-    if (uniq.empty()) {
+    xm::geom::GeomBuf<int64_t> hull;
+    if (uniq.Size() == 0) {
         dimension = -1;
-    } else if (uniq.size() == 1) {
+    } else if (uniq.Size() == 1) {
         dimension = 0;
-        hull.push_back(uniq[0]);
+        st = hull.PushBack(uniq[0]);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
     } else {
         const int coll = AllCollinear(points, uniq);
         if (coll == 2) {
@@ -176,38 +207,29 @@ XmStatus XmGeometry_ConvexHull(const XmPoint2* points, int64_t pointCount, int64
             dimension = 1;
             if (includeCollinear != 0u) {
                 /* 共线点全收：排序后的次序即**线上的次序**（纵向线段按 y 排） */
-                hull = uniq;
+                st = hull.AssignFrom(uniq);
             } else {
-                hull.push_back(uniq.front());
-                hull.push_back(uniq.back());
+                st = hull.PushBack(uniq[0]);
+                if (XM_SUCCEEDED(st)) {
+                    st = hull.PushBack(uniq[uniq.Size() - 1]);
+                }
+            }
+            if (!XM_SUCCEEDED(st)) {
+                return st;
             }
         } else {
             dimension = 2;
             /* ④ Andrew monotone chain：下凸壳 + 上凸壳 */
-            std::vector<int64_t> lower;
-            lower.reserve(uniq.size());
-            for (size_t i = 0; i < uniq.size(); ++i) {
-                while (lower.size() >= 2) {
-                    const int t = Turn(points[lower[lower.size() - 2]],
-                                       points[lower[lower.size() - 1]], points[uniq[i]]);
-                    if (t == kTurnUnknown) {
-                        return XM_PRECISION;
-                    }
-                    const bool keep = (t == kTurnLeft) ||
-                                      ((t == kTurnCollinear) && (includeCollinear != 0u));
-                    if (keep) {
-                        break;
-                    }
-                    lower.pop_back();
-                }
-                lower.push_back(uniq[i]);
+            xm::geom::GeomBuf<int64_t> lower;
+            xm::geom::GeomBuf<int64_t> upper;
+            st = lower.Reserve(uniq.Size());
+            if (!XM_SUCCEEDED(st)) {
+                return st;
             }
-            std::vector<int64_t> upper;
-            upper.reserve(uniq.size());
-            for (size_t i = uniq.size(); i-- > 0;) {
-                while (upper.size() >= 2) {
-                    const int t = Turn(points[upper[upper.size() - 2]],
-                                       points[upper[upper.size() - 1]], points[uniq[i]]);
+            for (int64_t i = 0; i < uniq.Size(); ++i) {
+                while (lower.Size() >= 2) {
+                    const int t = Turn(points[lower[lower.Size() - 2]],
+                                       points[lower[lower.Size() - 1]], points[uniq[i]]);
                     if (t == kTurnUnknown) {
                         return XM_PRECISION;
                     }
@@ -216,29 +238,64 @@ XmStatus XmGeometry_ConvexHull(const XmPoint2* points, int64_t pointCount, int64
                     if (keep) {
                         break;
                     }
-                    upper.pop_back();
+                    lower.PopBack();
                 }
-                upper.push_back(uniq[i]);
+                st = lower.PushBack(uniq[i]);
+                if (!XM_SUCCEEDED(st)) {
+                    return st;
+                }
+            }
+            st = upper.Reserve(uniq.Size());
+            if (!XM_SUCCEEDED(st)) {
+                return st;
+            }
+            for (int64_t i = uniq.Size(); i-- > 0;) {
+                while (upper.Size() >= 2) {
+                    const int t = Turn(points[upper[upper.Size() - 2]],
+                                       points[upper[upper.Size() - 1]], points[uniq[i]]);
+                    if (t == kTurnUnknown) {
+                        return XM_PRECISION;
+                    }
+                    const bool keep = (t == kTurnLeft) ||
+                                      ((t == kTurnCollinear) && (includeCollinear != 0u));
+                    if (keep) {
+                        break;
+                    }
+                    upper.PopBack();
+                }
+                st = upper.PushBack(uniq[i]);
+                if (!XM_SUCCEEDED(st)) {
+                    return st;
+                }
             }
             /* 两壳的首尾是同一个点 ⇒ 各去掉一个，避免重复 */
-            hull.reserve(lower.size() + upper.size());
-            for (size_t i = 0; (i + 1) < lower.size(); ++i) {
-                hull.push_back(lower[i]);
+            st = hull.Reserve(lower.Size() + upper.Size());
+            if (!XM_SUCCEEDED(st)) {
+                return st;
             }
-            for (size_t i = 0; (i + 1) < upper.size(); ++i) {
-                hull.push_back(upper[i]);
+            for (int64_t i = 0; (i + 1) < lower.Size(); ++i) {
+                st = hull.PushBack(lower[i]);
+                if (!XM_SUCCEEDED(st)) {
+                    return st;
+                }
+            }
+            for (int64_t i = 0; (i + 1) < upper.Size(); ++i) {
+                st = hull.PushBack(upper[i]);
+                if (!XM_SUCCEEDED(st)) {
+                    return st;
+                }
             }
         }
     }
 
     /* ⑤ 容量检查（失败不写出参；仅 XM_OVERFLOW 写需求数） */
-    const int64_t need = static_cast<int64_t>(hull.size());
+    const int64_t need = hull.Size();
     if (capacity < need) {
         out->vertexCount = need;
         return XM_OVERFLOW;
     }
 
-    for (size_t i = 0; i < hull.size(); ++i) {
+    for (int64_t i = 0; i < need; ++i) {
         indices[i] = hull[i];
     }
     out->vertexCount = need;

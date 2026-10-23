@@ -16,9 +16,18 @@
  *      **容差只用于顶点合并，不参与"是否在窗内"的判定**（14 篇 §4.5）：后者是
  *      谓词路径（精确）；容差只用来把落在窗口角点附近的裁剪点并入角点，避免生
  *      成重复顶点。**容差必须有出处**（`XmTolerance.source` 非空且非空串）。
+ *
+ *      **层内临时缓冲走 Core 的分配原语**（28 篇 D-45 ③；25 篇 §3）：Sutherland–
+ *      Hodgman 裁剪需要两块与**顶点数成正比**的顶点缓冲 ⇒ 分配量由**调用方**
+ *      决定 ⇒ 无可证上界 ⇒ 不能走"有界分配"路线。本仓以 `-fno-exceptions` 构建
+ *      ⇒ `std::vector` 分配失败会 `std::terminate`（**进程终止**）而不是返回
+ *      `XM_OOM` ⇒ 故改走 `XmMem_Alloc` 并**显式判 NULL** ⇒ 失败返回 `XM_OOM`
+ *      且**不写任何出参**（22 篇 §3.1）。
  *------------------------------------------------------------------------------
  *  依赖:   geometry/polygon（公共契约面）、geometry/predicate（XmPoint2、
- *          XmGeometry_Orient2d）、geometry/internal/geometrycommon（展开算术）
+ *          XmGeometry_Orient2d）、geometry/internal/geometrycommon（展开算术）、
+ *          geometry/internal/alloc（层内临时缓冲：经 Core 分配原语申请，
+ *          分配失败 ⇒ XM_OOM）
  *  导出:   XmGeometry_PolygonArea、XmGeometry_PolygonOrientation、
  *          XmGeometry_PolygonClip
  *  不变量: ① 失败路径不写出参（22 篇 §3.1）；② XmTolerance.source 非空 ⇒ 才允许
@@ -26,15 +35,18 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  动态内存归口：裁剪的两块顶点缓冲改走 Core 的分配原语
+ *                       （`XmMem_Alloc` + 判 NULL）⇒ 分配失败返回 XM_OOM，**不**
+ *                       进程终止（28 篇 D-45 ③；25 篇 §3）
  *      2026-10-21  rev1  初版（L10-T1：L10 计算几何首批 —— 多边形）
  *============================================================================*/
 #include "XMath/Geometry/Polygon.h"
 
+#include "Geometry/Internal/XmI_Alloc.h"
 #include "Geometry/Internal/XmI_GeometryCommon.h"
 
 #include <cmath>
 #include <cstdint>
-#include <vector>
 
 namespace {
 
@@ -226,26 +238,37 @@ XmStatus XmGeometry_PolygonClip(const XmPolygonView* subject, const XmPolygonVie
         }
     }
 
-    /* ① 初始列表 = 被裁多边形的顶点 */
-    std::vector<XmPoint2> poly;
-    poly.reserve(static_cast<size_t>(subject->vertexCount));
+    /* ① 初始列表 = 被裁多边形的顶点（层内临时缓冲走 Core 分配原语 ⇒ 分配失败
+     *    返回 XM_OOM，**不**进程终止；失败路径**不写任何出参**，22 篇 §3.1） */
+    xm::geom::GeomBuf<XmPoint2> poly;
+    xm::geom::GeomBuf<XmPoint2> next;
+    XmStatus st = poly.ResizeNoInit(subject->vertexCount);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    /* 追加一个裁剪结果点：层内缓冲扩容失败 ⇒ XM_OOM（25 篇 §3）；失败路径
+     * **不写任何出参**（22 篇 §3.1）⇒ 调用方读到的仍是上一次的缓冲。 */
+    const auto appendPoint = [&next](const XmPoint2& p) -> XmStatus { return next.PushBack(p); };
     for (int64_t k = 0; k < subject->vertexCount; ++k) {
-        poly.push_back(subject->vertices[k]);
+        poly[k] = subject->vertices[k];
     }
 
     /* ② 逐条窗口边做 Sutherland–Hodgman 裁剪（窗口逆时针 ⇒ 内部在边左侧） */
     const double scale = std::fmax(CoordScale(window), CoordScale(subject));
     const double mergeTol = tol->absTol + (tol->relTol * scale);
     const int64_t wn = window->vertexCount;
-    for (int64_t e = 0; (e < wn) && (!poly.empty()); ++e) {
+    for (int64_t e = 0; (e < wn) && (poly.Size() > 0); ++e) {
         const XmPoint2& a = window->vertices[e];
         const XmPoint2& b = window->vertices[(e + 1) % wn];
-        std::vector<XmPoint2> next;
-        next.reserve(poly.size() + 1);
-        const int64_t n = static_cast<int64_t>(poly.size());
+        next.Clear();
+        st = next.Reserve(poly.Size() + 1);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
+        const int64_t n = poly.Size();
         for (int64_t m = 0; m < n; ++m) {
-            const XmPoint2& cur = poly[static_cast<size_t>(m)];
-            const XmPoint2& prev = poly[static_cast<size_t>((m + n - 1) % n)];
+            const XmPoint2& cur = poly[m];
+            const XmPoint2& prev = poly[(m + n - 1) % n];
             const int sc = SideOf(a, b, cur);
             const int sp = SideOf(a, b, prev);
             if ((sc == kUnknown) || (sp == kUnknown)) {
@@ -274,10 +297,16 @@ XmStatus XmGeometry_PolygonClip(const XmPolygonView* subject, const XmPolygonVie
                         } else if (db <= mergeTol) {
                             ip = b;
                         }
-                        next.push_back(ip);
+                        st = appendPoint(ip);
+                        if (!XM_SUCCEEDED(st)) {
+                            return st;
+                        }
                     }
                 }
-                next.push_back(cur);
+                st = appendPoint(cur);
+                if (!XM_SUCCEEDED(st)) {
+                    return st;
+                }
             } else if (prevIn) {
                 /* 离开窗口 ⇒ 与窗口边求交 */
                 const double ex = cur.x - prev.x;
@@ -297,15 +326,18 @@ XmStatus XmGeometry_PolygonClip(const XmPolygonView* subject, const XmPolygonVie
                     } else if (db <= mergeTol) {
                         ip = b;
                     }
-                    next.push_back(ip);
+                    st = appendPoint(ip);
+                    if (!XM_SUCCEEDED(st)) {
+                        return st;
+                    }
                 }
             }
         }
-        poly.swap(next);
+        poly.Swap(next);
     }
 
     /* ③ 容量检查（失败不写出参；仅 XM_OVERFLOW 写需求数） */
-    const int64_t need = static_cast<int64_t>(poly.size());
+    const int64_t need = poly.Size();
     if (out->capacity < need) {
         out->vertexCount = need;
         return XM_OVERFLOW;
@@ -313,7 +345,7 @@ XmStatus XmGeometry_PolygonClip(const XmPolygonView* subject, const XmPolygonVie
 
     /* ④ 写出结果（坐标为**近似值**；判定已在谓词路径完成 ⇒ 构造无认证） */
     for (int64_t p = 0; p < need; ++p) {
-        out->vertices[p] = poly[static_cast<size_t>(p)];
+        out->vertices[p] = poly[p];
     }
     out->vertexCount = need;
     out->err.abs = 16.0 * kUnit * (scale + 1.0);

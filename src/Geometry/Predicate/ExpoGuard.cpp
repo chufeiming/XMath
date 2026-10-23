@@ -53,8 +53,7 @@ int BinaryExponent(double x)
 bool ExponentsInRange(const double* values, int count)
 {
     for (int i = 0; i < count; ++i) {
-        const int e = BinaryExponent(values[i]);
-        if ((e < kExpoMin) || (e > kExpoMax)) {
+        if (!ExponentInRange(values[i])) {
             return false;
         }
     }

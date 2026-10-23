@@ -25,9 +25,10 @@
  *  依赖:   geometry/predicate（XmPredicateResult、XmPoint2）、core/precision、
  *          core/status、geometry/internal/expansion
  *  导出:   kExpoMin、kExpoMax、Approx、ApproxAdd、ApproxSub、ApproxMul、
- *          DiffApprox、BinaryExponent、ExponentsInRange、CheckPredicateArgs、
- *          ReportExpoOutOfRange、ExactPredicateFn、RunPredicateStages、MakeDiff、
- *          SetSingleExpansion、ExactCrossSign、ExactCompare
+ *          DiffApprox、BinaryExponent、ExponentInRange、ExponentsInRange、
+ *          CheckPredicateArgs、ReportExpoOutOfRange、ExactPredicateFn、
+ *          RunPredicateStages、MakeDiff、SetSingleExpansion、ExactCrossSign、
+ *          ExactCompare
  *  不变量: ① Approx.e 恒为 |真值 - v| 的上界且非负；
  *          ② RunPredicateStages 返回时 cert == XM_CERT_INCONCLUSIVE ⇒ sign 恒为
  *          XM_GEOM_SIGN_UNKNOWN；③ 失败路径不写 out
@@ -110,6 +111,21 @@ int BinaryExponent(double x);
 
 /// 全部坐标的指数是否落在安全范围 [kExpoMin, kExpoMax] 内
 bool ExponentsInRange(const double* values, int count);
+
+/**
+ * @brief 单个坐标的指数是否落在安全范围 [kExpoMin, kExpoMax] 内。[INTERNAL]
+ * @note **与 `ExponentsInRange` 是同一判据**（唯一实现点在这里）⇒ 逐坐标检查与
+ *       批量检查的结论**恒一致**。
+ * @note **为什么要单坐标版**：批量版要求"先把坐标收集成一个数组"⇒ 需要一块
+ *       **与点数成正比**的堆缓冲 ⇒ 指数守卫本身就会因分配失败而失败（14 篇 §4.3
+ *       的守卫是**精度**闸门，不该再叠一个**内存**闸门）。单坐标版让凸包 /
+ *       Delaunay 的指数守卫**零堆分配**。
+ */
+inline bool ExponentInRange(double v)
+{
+    const int e = BinaryExponent(v);
+    return ((e >= kExpoMin) && (e <= kExpoMax));
+}
 
 /// 谓词入参校验：指针、structSize、坐标有限性
 /// @note NaN 与 ±Inf 一律判 XM_BAD_PARAM（14 篇 §5：NaN 是"调用方的数据坏了"；

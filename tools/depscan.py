@@ -227,7 +227,14 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
     CrossLayerEntry(
         "allow", "Geometry", "Core",
         "L10 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
-        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+        "不调用 Core 的任何**算法**函数），并为让**凸包 / Delaunay / 包围球 / 裁剪**"
+        "四处工作区的分配失败可报告为 XM_OOM 而调用 Core 的**分配原语** "
+        "XmMem_Realloc / XmMem_Free（实测 src/Geometry/** 共 1 个 TU = **直接调用点**，"
+        "代码口径：src/Geometry/Internal/XmI_Alloc.h；**不调用** XmMem_Alloc（首分配也走 "
+        "XmMem_Realloc）；另有 4 个 TU 经层内 GeomBuf 助手**传递**经 Core 分配 ⇒ "
+        "登记口径取直接调用点，与 Sparse 7 / Numeric 2 / Linalg 1 / Optim 1 / "
+        "Autodiff 3 / Stats 1 同口径；28 篇 D-45 ④）"
+        "⇒（28 篇 D-45 ④：原文本「不调用 Core 的任何函数」**与事实不符**，已订正）"),
     CrossLayerEntry(
         "allow", "Geometry", "Special",
         "28 篇 D-25 裁定的 L10 → L7 向下依赖：Delaunay 的最小内角量改调 "

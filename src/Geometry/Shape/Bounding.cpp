@@ -24,25 +24,36 @@
  *      **OBB 的特征分解自建（Jacobi）**：Linalg 的 `SymEigen` 本轮仍是未实现桩
  *      （`include/XMath/Linalg/Eigen.h`）⇒ 本层自建 3×3 对称阵的 Jacobi 迭代，
  *      **只用四则与 sqrt**（不引入超越函数），且**逐位确定**（同一输入同一结果）。
+ *
+ *      **层内临时缓冲走 Core 的分配原语**（28 篇 D-45 ③；25 篇 §3）：最小包围球的
+ *      支撑集搜索需要一块**与点数成正比**的工作副本（Welzl 的置换输入）⇒ 分配量
+ *      由**调用方**决定 ⇒ 无可证上界 ⇒ 不能走"有界分配"路线。本仓以
+ *      `-fno-exceptions` 构建 ⇒ `std::vector` 分配失败会 `std::terminate`
+ *      （**进程终止**）而不是返回 `XM_OOM` ⇒ 故改走 `XmMem_Alloc` 并**显式判
+ *      NULL** ⇒ 失败返回 `XM_OOM` 且**不写任何出参**（22 篇 §3.1）。
  *------------------------------------------------------------------------------
  *  依赖:   geometry/bounding（公共契约面）、geometry/predicate（XmPoint3）、
- *          geometry/internal/expansion（单位舍入）
+ *          geometry/internal/expansion（单位舍入）、geometry/internal/alloc
+ *          （层内临时缓冲：经 Core 分配原语申请，分配失败 ⇒ XM_OOM）
  *  导出:   XmGeometry_Aabb、XmGeometry_MinEnclosingSphere、XmGeometry_Obb
  *  不变量: ① 失败路径不写出参（22 篇 §3.1）；② 成功路径 err 恒被写入；
  *          ③ 最小包围球的半径恒 >= 0；④ OBB 的 axes 恒为正交行向量（行主序 3x3）
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  动态内存归口：Welzl 的工作副本改走 Core 的分配原语
+ *                       （`XmMem_Alloc` + 判 NULL）⇒ 分配失败返回 XM_OOM，**不**
+ *                       进程终止（28 篇 D-45 ③；25 篇 §3）
  *      2026-10-21  rev1  初版（L10-T1：L10 计算几何首批 —— 包围体）
  *============================================================================*/
 #include "XMath/Geometry/Bounding.h"
 
+#include "Geometry/Internal/XmI_Alloc.h"
 #include "Geometry/Internal/XmI_Expansion.h"
 
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <vector>
 
 namespace {
 
@@ -442,14 +453,19 @@ XmStatus XmGeometry_MinEnclosingSphere(const XmPoint3* points, int64_t pointCoun
         err->rel = 0.0;
         return XM_OK;
     }
-    std::vector<XmPoint3> work;
-    work.reserve(static_cast<size_t>(pointCount));
-    for (int64_t i = 0; i < pointCount; ++i) {
-        work.push_back(points[i]);
+    xm::geom::GeomBuf<XmPoint3> work;
+    XmStatus st = work.ResizeNoInit(pointCount);
+    if (!XM_SUCCEEDED(st)) {
+        /* 分配失败必须被处理（25 篇 §3）：报 XM_OOM，**不**让进程终止；
+         * 失败路径**不写任何出参**（22 篇 §3.1）。 */
+        return st;
     }
-    DeterministicShuffle(work.data(), static_cast<int64_t>(work.size()));
+    for (int64_t i = 0; i < pointCount; ++i) {
+        work[i] = points[i];
+    }
+    DeterministicShuffle(work.Data(), static_cast<int64_t>(work.Size()));
     XmPoint3 support[4] = {};
-    const Ball b = WelzlRec(work.data(), static_cast<int>(work.size()), 0, support, 0);
+    const Ball b = WelzlRec(work.Data(), static_cast<int>(work.Size()), 0, support, 0);
     const double radius = std::sqrt(b.r2);
     out->center[0] = b.c.x;
     out->center[1] = b.c.y;

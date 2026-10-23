@@ -78,6 +78,7 @@ int XmTest_NumericBounds_Run(void);
 int XmTest_GeometryPredicate_Run(void);
 int XmTest_GeometryShape_Run(void);
 int XmTest_GeometryConstruction_Run(void);
+int XmTest_GeometryAllocFailure_Run(void);
 int XmTest_NumberTheoryContract_Run(void);
 int XmTest_NumberTheoryBernoulli_Run(void);
 int XmTest_NumberTheoryPrimality_Run(void);
@@ -160,6 +161,7 @@ int main(int argc, char** argv)
         {"GeometryPredicate", XmTest_GeometryPredicate_Run},
         {"GeometryShape", XmTest_GeometryShape_Run},
         {"GeometryConstruction", XmTest_GeometryConstruction_Run},
+        {"GeometryAllocFailure", XmTest_GeometryAllocFailure_Run},
         {"NumberTheoryContract", XmTest_NumberTheoryContract_Run},
         {"NumberTheoryBernoulli", XmTest_NumberTheoryBernoulli_Run},
         {"NumberTheoryPrimality", XmTest_NumberTheoryPrimality_Run},

@@ -54,6 +54,7 @@ add_executable(xmath_tests
     Unit/Geometry/TestGeometryPredicate.cpp
     Unit/Geometry/TestGeometryShape.cpp
     Unit/Geometry/TestGeometryConstruction.cpp
+    Unit/Geometry/TestGeometryAllocFailure.cpp
     Unit/NumberTheory/TestNumberTheoryContract.cpp
     Unit/NumberTheory/TestNumberTheoryBernoulli.cpp
     Unit/NumberTheory/TestNumberTheoryPrimality.cpp
