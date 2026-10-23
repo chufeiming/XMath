@@ -100,6 +100,9 @@ add_executable(xmath_tests
     Unit/Numeric/Extended/TestNumericSpline.cpp
     Unit/Linalg/Eigen/TestLinalgEigen.cpp
     Unit/Sparse/TestSparseBandBsr.cpp
+    # ── R7 波次第五路预登记槽位（L2 符号代数；机制同上）──────────────────────
+    Unit/Symbolic/TestSymbolic.cpp
+    Unit/Symbolic/TestSymbolicDecide.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用
@@ -128,6 +131,11 @@ target_link_libraries(xmath_tests PRIVATE xmath_numtheory)
 
 # L4-稀疏与图套件（契约 / 存储 / 图 / 排序）要链接稀疏与图层
 target_link_libraries(xmath_tests PRIVATE xmath_sparse)
+
+# L2-符号代数套件（构造 / XSX 交换格式 / 能力路由 / 可判定号通道）要链接符号代数层。
+# ⚠ 本层源文件由层负责人登记（cmake/layers/L2_Symbolic.cmake）；本行只是**链接**，
+#   与「谁实现该层」无关 ⇒ 属负责人共享点，不构成路权越界。
+target_link_libraries(xmath_tests PRIVATE xmath_symbolic)
 
 # L8-随机数与统计套件（契约 / PRNG / 流分离 / 分布）要链接随机数与统计层
 target_link_libraries(xmath_tests PRIVATE xmath_stats)
