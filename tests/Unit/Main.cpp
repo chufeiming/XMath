@@ -112,6 +112,7 @@ extern "C" int XmTest_VerifyInterval_Run(void);
 extern "C" int XmTest_VerifyCertify_Run(void);
 extern "C" int XmTest_StatsDescriptive_Run(void);
 extern "C" int XmTest_StatsStatTest_Run(void);
+extern "C" int XmTest_StatsAllocFailure_Run(void);
 extern "C" int XmTest_ArithBigIntWide_Run(void);
 extern "C" int XmTest_ArithBigIntProps_Run(void);
 /* 第三批预登记：L0-Core 的行 ↔ 列主序重排原语（W15 交卷）。
@@ -187,6 +188,7 @@ int main(int argc, char** argv)
         {"VerifyCertify", XmTest_VerifyCertify_Run},
         {"StatsDescriptive", XmTest_StatsDescriptive_Run},
         {"StatsStatTest", XmTest_StatsStatTest_Run},
+        {"StatsAllocFailure", XmTest_StatsAllocFailure_Run},
         {"ArithBigIntWide", XmTest_ArithBigIntWide_Run},
         {"ArithBigIntProps", XmTest_ArithBigIntProps_Run},
         {"CoreLayout", XmTest_CoreLayout_Run},

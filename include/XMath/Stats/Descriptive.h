@@ -166,6 +166,7 @@ XmStatus XmStats_Describe(const XmStatsSampleView* sample, XmStatsSummary* out, 
  * @retval XM_BAD_PARAM   sample / out / err 为空指针、structSize 不匹配、
  *                         count <= 0、q 为 NaN、或样本含 NaN。
  * @retval XM_DOMAIN      q < 0 或 q > 1、样本含 ±Inf。
+ * @retval XM_OOM         **排序副本**（样本长度的 double 缓冲）分配失败。
  * @note **插值方式 = 类型 7**：`h = (n−1)·q`，取 `lo = floor(h)`、
  *       `frac = h − lo`，结果 `= x[lo] + frac·(x[lo+1] − x[lo])`（`lo+1 >= n`
  *       时取 `x[n−1]`）⇒ 换实现可能差一个尾数，调用方不得假设别的插值约定。

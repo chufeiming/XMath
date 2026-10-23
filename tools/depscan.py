@@ -163,11 +163,15 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
         "L8 的统计检验用 Γ/erf（24 篇 §3；负责人裁定新增 2026-10-20）："
         "KS 检验的 p 值需正则化不完全 Γ、正态 CDF 需 erf ⇒ L8 实际依赖 L7 "
         "⇒ 依赖方向向下（层号大 = 依赖小，8 > 7），合法"),
-    # ── 基座类型依赖（各层 → Core）：只取**类型与错误码宏**，不调用 Core 的任何函数。
+    # ── 基座类型依赖（各层 → Core）：只取**类型与错误码宏**，不调用 Core 的**算法**函数。
     #    登记理由（负责人裁定 2026-10-22）：各层公共头 include `XMath/Core/Status.h`
     #    （`XmStatus` 与错误码宏）与 `Core/Precision.h`（精度常量）⇒ 这是**基座类型
-    #    依赖**而非能力依赖。实测：L8 的 `src/Stats/**` 对 `XmMem_*` / `XmArena_*` /
-    #    `XmStatus_Text` / `XmVersion_*` 命中 0 ⇒ 未调用 Core 的任何函数。
+    #    依赖**而非能力依赖。
+    #    ★ **2026-10-23 订正**：本块原写「实测：L8 的 `src/Stats/**` 对 `XmMem_*` /
+    #    `XmArena_*` / `XmStatus_Text` / `XmVersion_*` 命中 0 ⇒ 未调用 Core 的任何函数」
+    #    ⇒ **该句已陈旧**（L8 rev2 起两处排序副本走 `XmMem_Alloc` ⇒ 命中 **1** 个 TU）
+    #    ⇒ ⇒ 各层的**分配原语调用一律在下方各条 `（层） → Core` 条目里单独登记**，
+    #    **不**由这条泛化登记覆盖。
     #    **若将来某层开始调用 Core 的函数** ⇒ 该调用须**单独登记**（并触发 D-13
     #    的单一实现点审查），不得借这条泛化登记蒙混。
     CrossLayerEntry(
@@ -212,7 +216,14 @@ CROSS_LAYER_REGISTER: Tuple[CrossLayerEntry, ...] = (
     CrossLayerEntry(
         "allow", "Stats", "Core",
         "L8 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"
-        "不调用 Core 的任何函数；负责人裁定 2026-10-22 登记）"),
+        "不调用 Core 的任何**算法**函数），并为让**样本排序副本**的分配失败可报告为 "
+        "XM_OOM 而调用 Core 的**分配原语** XmMem_Alloc / XmMem_Free（实测 "
+        "src/Stats/** 共 **1 个 TU = 直接调用点**（代码口径）："
+        "src/Stats/Internal/XmI_SampleBuf.hpp；另有 **2 个 TU** 经层内自有的 "
+        "SampleBuf 助手**传递**经 Core 分配：src/Stats/Description/Quantile.cpp / "
+        "src/Stats/Test/KsOneSample.cpp ⇒ 登记口径取直接调用点，与 Sparse 7 / "
+        "Numeric 2 / Linalg 1 / Optim 1 同口径，传递口径另列以免被读成直接依赖）"
+        "⇒（28 篇 D-45 ④：原文本「不调用 Core 的任何函数」**与事实不符**，已订正）"),
     CrossLayerEntry(
         "allow", "Geometry", "Core",
         "L10 公共头取 Core 的 XmStatus / 错误码宏 / 精度常量（**类型与宏依赖**，"

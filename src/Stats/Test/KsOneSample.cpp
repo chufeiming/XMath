@@ -22,12 +22,21 @@
  *
  *      **排序在内部副本上做**：调用方的数组是**只读**的 ⇒ 本入口不修改它。
  *
+ *      **排序副本的长度由调用方给定 ⇒ 无可证上界 ⇒ 只能走 ③**（28 篇 D-45）：
+ *      副本长度 = 样本长度 = **调用方控制** ⇒ 路线 ①「有界分配」（收窄公共面上界）
+ *      在语义上不可能（收窄样本长度上限就是收窄本层的功能面）⇒ 改走 Core 的分配
+ *      原语 `XmMem_Alloc` 并**显式判 NULL** ⇒ 分配失败返回 `XM_OOM` 且**不写任何
+ *      出参**（22 篇 §3.1）⇒ 而不是让进程终止（`std::vector` + `-fno-exceptions`
+ *      ⇒ `std::terminate`）。缓冲由 `Stats/Internal/XmI_SampleBuf.hpp` 持有。
+ *      ⇒ 本层的逐处归类、实测读数与未覆盖范围见 12 篇 §7.11。
+ *
  *      **小样本 ⇒ 判定不充分**：KS 的渐近 p 值在小样本下不可靠（12 篇 §4.8）⇒
  *      `count < 20` 时给 `XM_CERT_INCONCLUSIVE` 且**不给决策**（而不是拿一个
  *      不可信的 p 值去拒绝或不拒绝）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/precision、stats/test、stats/internal/xmi_sum、
- *          stats/internal/xmi_refdist
+ *  依赖:   core/status、core/precision、core/mem、stats/test、
+ *          stats/internal/xmi_sum、stats/internal/xmi_refdist、
+ *          stats/internal/xmi_samplebuf
  *  导出:   XmStats_KsOneSample
  *  不变量: ① 失败路径不写任何出参（22 篇 §3.1）；
  *          ② 同一输入两次调用逐位相同；③ pValue ∈ [0,1]；dof >= 1
@@ -35,17 +44,22 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W13-L8c：L8 统计检验的单样本 KS）
+ *      2026-10-23  rev2  **排序副本改走 Core 的分配原语**（28 篇 D-45 ③）：原实现用
+ *                        `std::vector` ⇒ 分配失败走 `std::terminate`（进程终止）；
+ *                        改用 `XmMem_Alloc` 并显式判 NULL ⇒ 分配失败返回 `XM_OOM`
+ *                        且不写出参。**计算路径与读数不变**（同一排序、同一比较器、
+ *                        同一统计量与 p 值公式）⇒ 逐位相同。
  *============================================================================*/
 #include "XMath/Stats/Test.h"
 
 #include "Stats/Internal/XmI_RefDist.hpp"
+#include "Stats/Internal/XmI_SampleBuf.hpp"
 #include "Stats/Internal/XmI_Sum.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <vector>
 
 namespace xm {
 namespace stats {
@@ -125,8 +139,14 @@ XmStatus XmStats_KsOneSample(const XmStatsKsSpec* spec, XmStatsTestResult* out, 
     const XmStatsRefDist refDist = spec->refDist;
 
     /* ── 内部副本 + 升序排序（调用方的数组只读） ─────────────────────────── */
-    std::vector<double> v;
-    v.reserve(static_cast<size_t>(n));
+    /* 副本长度 = 样本长度 = 调用方控制 ⇒ 无可证上界 ⇒ 走 ③：经 Core 的分配原语
+     * 申请并显式判 NULL ⇒ 分配失败返回 XM_OOM（失败不写任何出参，22 篇 §3.1）。 */
+    xm::stats::SampleBuf buf;
+    const XmStatus allocStatus = buf.Alloc(n);
+    if (!XM_SUCCEEDED(allocStatus)) {
+        return allocStatus;  ///< XM_OOM：分配失败（或申请量不可表示）
+    }
+    double* v = buf.Data();
     for (int64_t i = 0; i < n; ++i) {
         const double t = spec->values[i];
         if (Xm_IsNaN(t)) {
@@ -135,9 +155,9 @@ XmStatus XmStats_KsOneSample(const XmStatsKsSpec* spec, XmStatsTestResult* out, 
         if (Xm_IsInf(t)) {
             return XM_DOMAIN;
         }
-        v.push_back(t);
+        v[i] = t;
     }
-    std::sort(v.begin(), v.end(), xm::stats::TotalLess);
+    std::sort(v, v + static_cast<size_t>(n), xm::stats::TotalLess);
 
     /* ── 双侧 KS 统计量 ───────────────────────────────────────────────────── */
     const double dn = static_cast<double>(n);

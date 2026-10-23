@@ -170,6 +170,7 @@ XmStatus XmStats_ChiSquareGof(const XmStatsChiSquareSpec* spec, XmStatsTestResul
  * @retval XM_DOMAIN      **检验前提不满足**：样本数 < 5；或 refDist 不是内置的
  *                         三种之一；或样本含 ±Inf。
  * @retval XM_NUMERIC     内部出现非有限值（统计量或 p 值溢出）。
+ * @retval XM_OOM         **排序副本**（样本长度的 double 缓冲）分配失败。
  * @note **统计量**：`D = max(D⁺, D⁻)`，其中 `D⁺ = max_i (i/n − F(x_(i)))`、
  *       `D⁻ = max_i (F(x_(i)) − (i−1)/n)`，`x_(i)` 是**升序**样本，`F` 是参考
  *       分布的 CDF ⇒ 这是**双侧** KS 统计量的标准形式。

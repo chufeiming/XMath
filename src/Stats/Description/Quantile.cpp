@@ -11,6 +11,14 @@
  *      是**只读**的（`XmStatsSampleView::values` 是 `const double*`）⇒ 任何就地
  *      排序都是违约（调用方的数据顺序是它自己的语义）。
  *
+ *      **排序副本的长度由调用方给定 ⇒ 无可证上界 ⇒ 只能走 ③**（28 篇 D-45）：
+ *      副本长度 = 样本长度 = **调用方控制** ⇒ 路线 ①「有界分配」（收窄公共面上界）
+ *      在语义上不可能（收窄样本长度上限就是收窄本层的功能面）⇒ 改走 Core 的分配
+ *      原语 `XmMem_Alloc` 并**显式判 NULL** ⇒ 分配失败返回 `XM_OOM` 且**不写任何
+ *      出参**（22 篇 §3.1）⇒ 而不是让进程终止（`std::vector` + `-fno-exceptions`
+ *      ⇒ `std::terminate`）。缓冲由 `Stats/Internal/XmI_SampleBuf.hpp` 持有。
+ *      ⇒ 本层的逐处归类、实测读数与未覆盖范围见 12 篇 §7.11。
+ *
  *      **比较器用 IEEE-754 位型的全序，不用浮点 `<`**：浮点 `<` 把 `-0.0` 与
  *      `+0.0` 视作等价 ⇒ 排序结果**依赖输入顺序** ⇒ 同一组数据的不同排列会给出
  *      不同的分位数（逐位不同）⇒ 破坏"同一组数据 ⇒ 同一结果"的契约。位型全序
@@ -24,7 +32,8 @@
  *      误差）；排序本身是**精确**的（无舍入）；`h` 的舍入最多让**下标**差一格，
  *      而类型 7 在结点处连续（`frac → 1` 时结果趋于 `x[lo+1]`）⇒ 值不跳变。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/precision、stats/descriptive、stats/internal/xmi_sum
+ *  依赖:   core/status、core/precision、core/mem、stats/descriptive、
+ *          stats/internal/xmi_sum、stats/internal/xmi_samplebuf
  *  导出:   XmStats_Quantile
  *  不变量: ① 失败路径不写任何出参（22 篇 §3.1）；
  *          ② 同一输入两次调用逐位相同；③ 调用方的数组不被修改
@@ -32,16 +41,21 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W13-L8c：L8 描述统计的分位数入口）
+ *      2026-10-23  rev2  **排序副本改走 Core 的分配原语**（28 篇 D-45 ③）：原实现用
+ *                        `std::vector` ⇒ 分配失败走 `std::terminate`（进程终止）；
+ *                        改用 `XmMem_Alloc` 并显式判 NULL ⇒ 分配失败返回 `XM_OOM`
+ *                        且不写出参。**计算路径与读数不变**（同一排序、同一比较器、
+ *                        同一插值）⇒ 逐位相同。
  *============================================================================*/
 #include "XMath/Stats/Descriptive.h"
 
+#include "Stats/Internal/XmI_SampleBuf.hpp"
 #include "Stats/Internal/XmI_Sum.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <vector>
 
 namespace xm {
 namespace stats {
@@ -88,8 +102,14 @@ XmStatus XmStats_Quantile(const XmStatsSampleView* sample, double q, double* out
     }
 
     /* ── 守卫 + 内部副本（调用方的数组只读） ─────────────────────────────── */
-    std::vector<double> v;
-    v.reserve(static_cast<size_t>(n));
+    /* 副本长度 = 样本长度 = 调用方控制 ⇒ 无可证上界 ⇒ 走 ③：经 Core 的分配原语
+     * 申请并显式判 NULL ⇒ 分配失败返回 XM_OOM（失败不写任何出参，22 篇 §3.1）。 */
+    xm::stats::SampleBuf buf;
+    const XmStatus allocStatus = buf.Alloc(n);
+    if (!XM_SUCCEEDED(allocStatus)) {
+        return allocStatus;  ///< XM_OOM：分配失败（或申请量不可表示）
+    }
+    double* v = buf.Data();
     for (int64_t i = 0; i < n; ++i) {
         const double t = sample->values[i];
         if (Xm_IsNaN(t)) {
@@ -98,9 +118,9 @@ XmStatus XmStats_Quantile(const XmStatsSampleView* sample, double q, double* out
         if (Xm_IsInf(t)) {
             return XM_DOMAIN;
         }
-        v.push_back(t);
+        v[i] = t;
     }
-    std::sort(v.begin(), v.end(), xm::stats::TotalLess);
+    std::sort(v, v + static_cast<size_t>(n), xm::stats::TotalLess);
 
     /* ── 类型 7 插值：h = (n−1)·q，lo = floor(h)，frac = h − lo ─────────── */
     const double h = (static_cast<double>(n) - 1.0) * q;
