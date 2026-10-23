@@ -20,14 +20,23 @@
  *      增长因子与正交性损失会放大 E2。本层对 rcond 等诊断量的口径按"**对平衡后
  *      矩阵**的估计"登记（副作用必须登记）。
  *------------------------------------------------------------------------------
+ *      **R4 符号约定与置换语义钉死**（07 篇 §4.2）：`R` 的对角元**恒非负**
+ *      （`R_ii >= 0`）⇒ 分解唯一、可逐元素断言；列主元路径的 `colPivot[j]` =
+ *      **原矩阵中成为置换后第 j 列的来源列下标** ⇒ `(A·P)[:, j] = A[:, colPivot[j]]`。
+ *      两条都只改注释即写进公共面（本文件 rev2 未动任何签名与结构体布局）。
+ *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts、linalg/status
  *  导出:   XmLinalgQrResult、XmLinalg_QrQuery、XmLinalg_QrFactor、
  *          XmLinalg_QrPivotQuery、XmLinalg_QrPivotFactor
  *  不变量: 成功时 result->q 为 m×n、result->r 为 n×n（m >= n）；
- *          列主元路径 result->colPivot 长度 = n 且为列的一个排列
+ *          列主元路径 result->colPivot 长度 = n 且为列的一个排列；
+ *          **R 的对角元非负（R_ii >= 0）**
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  写死符号约定（R_ii >= 0）与列主元的置换语义
+ *                      （colPivot[j] = 置换后第 j 列的来源列下标）；**只改注释**，
+ *                      结构体布局与三条入口签名一字未动（ABI 零漂移）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_QR_H
@@ -48,6 +57,11 @@ extern "C" {
  * @brief QR 分解结果（Q / R / 列主元 / 诊断量）。[STABLE]
  * @note 因子布局：`Q` 为 m×n 瘦正交阵（列正交），`R` 为 n×n 上三角阵，满足
  *       `A = Q·R`（列主元路径为 `A·P = Q·R`，`P` 由 `colPivot` 给出）。
+ * @note **R 的对角元符号约定**：**`R_ii >= 0`**（秩亏时 `R_ii = 0`）——数据无关的
+ *       恒等式 ⇒ (R, P) 唯一确定 Q（07 篇 §4.2）。
+ * @note **列主元的置换语义**：`colPivot[j]` = **原矩阵中成为置换后第 j 列的来源列
+ *       下标** ⇒ `(A·P)[:, j] = A[:, colPivot[j]]`，且 `colPivot` 恒为 0..n−1 的排列
+ *       （07 篇 §4.2）。
  */
 typedef struct XmLinalgQrResult {
     XmMatrixView q;        ///< 瘦 Q（m×n）；列主元路径下为空视图（不生成 Q）
@@ -82,6 +96,12 @@ XmStatus XmLinalg_QrQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLin
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC 运算中产生 NaN / ±Inf。
  * @note **误差界口径**：`err.abs` 是 `‖computed − exact‖₂` 的上界；`err.rel` 是相对上界。
+ * @note **符号约定**：`R` 的对角元**恒非负**（`R_ii >= 0`；秩亏时 `R_ii = 0`）——
+ *       Householder 反射的稳定符号约定会让对角元符号随数据变号 ⇒ 实现因此在分解
+ *       完成后做符号规范化：设 `D = diag(±1)`，对 `R_ii < 0` 的 i 取 `d_i = -1`，
+ *       令 `Q' = Q·D`（取反 `Q` 的第 i 列）且 `R' = D·R`（取反 `R` 的**第 i 行**，
+ *       含对角元）⇒ `Q'·R' = Q·D·D·R = Q·R = A` ⇒ `A = Q·R` 逐位不变（只改符号、
+ *       不引入新的舍入）⇒ 该约定数据无关、可逐元素断言（07 篇 §4.2）。
  * @note **秩亏不判失败**：输入秩亏（`R` 的对角元出现 0 或数量级上为零）时分解
  *       **依然成立**，只是 `rcond` 记为 0（判为奇异）；本入口不返回奇异类的失败码。
  * @see XmLinalg_QrQuery
@@ -98,6 +118,9 @@ XmStatus XmLinalg_QrFactor(const XmMatrixView* a, const XmLinalgOpts* opts, void
  * @retval XM_BAD_PARAM a 或 q 为空，视图非法，rows < cols，或 opts 不合规。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @note 本入口**不生成 Q**（预筛用途只需要 R 与列主元排列）。
+ * @note **置换语义**：`colPivot[j]` = **原矩阵中成为置换后第 j 列的来源列下标**
+ *       ⇒ `(A·P)[:, j] = A[:, colPivot[j]]`，`A·P = Q·R`；`colPivot` 恒为 0..n−1 的
+ *       排列（07 篇 §4.2）。
  * @see XmLinalg_QrPivotFactor
  */
 XmStatus XmLinalg_QrPivotQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLinalgQuery* q);
@@ -112,6 +135,11 @@ XmStatus XmLinalg_QrPivotQuery(const XmMatrixView* a, const XmLinalgOpts* opts, 
  * @retval XM_BAD_PARAM a / result 为空，视图非法，rows < cols，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC 运算中产生 NaN / ±Inf。
+ * @note **符号约定**：与 `XmLinalg_QrFactor` 同 —— `R` 的对角元**恒非负**
+ *       （`R_ii >= 0`）⇒ (R, P) 唯一确定 Q（07 篇 §4.2）。
+ * @note **置换语义**：`colPivot[j]` = **原矩阵中成为置换后第 j 列的来源列下标**
+ *       ⇒ `(A·P)[:, j] = A[:, colPivot[j]]`，`A·P = Q·R`；`colPivot` 恒为 0..n−1 的
+ *       排列（07 篇 §4.2）。本入口**不生成 Q** ⇒ `result->q` 保持调用方的原值。
  * @warning **列主元排列不是奇异值排名**：本结果**不得**用作秩判定依据；
  *          秩判定必须走奇异值（见 `XmLinalg_RankFactor`）。
  * @see XmLinalg_RankFactor

@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   TestLinalgQr.cpp
  *  模块:   tests/Unit/Linalg（分解正确性）
- *  职责:   Householder QR 的验收锚点 5，以及列主元路径的置换语义与秩亏语义
+ *  职责:   Householder QR 的验收锚点 5，符号约定与置换语义（07 篇 §4.2），以及
+ *          列主元路径的置换语义与秩亏语义
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -15,14 +16,35 @@
  *      （恒等排列也合法）⇒ 另取一列范数悬殊的样本，断言主元把大列放到首位。
  *
  *      **秩亏不判失败**：秩亏矩阵的 QR 仍然成立，只是 `rcond = 0`（见 QR.h）。
+ *
+ *      **符号约定必须被"咬住"（07 篇 §4.2）**：R 的对角元恒非负是数据无关的
+ *      恒等式 ⇒ 只断言「R_ii >= 0」会被「什么都不做」骗过 ⇒ 另取一个**在
+ *      Householder 稳定符号约定下必然产出负对角元**的 2×2 样本（首列首元素为正
+ *      ⇒ beta = −sign(alpha)·‖x‖ < 0）⇒ 同时断言 `A = Q·R` 仍成立、且 R 的**整行**
+ *      一起翻转（R_01 = q₀ᵀ·a₁）⇒ 「只取反对角元」的错误实现必被打红。
+ *
+ *      **参照必须与被测走不同算法路径**（21 篇 §3.1：没有参照等于没有断言）：
+ *      ① **独立 Cholesky**（测试侧自写）作用在 `AᵀA` 上 —— A = QR ⇒ AᵀA = RᵀR，
+ *      而 R 上三角且对角非负 ⇒ R 恰是 AᵀA 的 Cholesky 因子之转置 ⇒ R_ii = L_ii
+ *      （**符号同时被验证**）；② **独立 MGS**（修正 Gram–Schmidt）—— |R_ii| = 第 i
+ *      列正交化后的残差范数；③ **独立 Jacobi**（对称特征值）—— 给出 AᵀA 的谱，
+ *      由此估计 κ̂ 供**按条件数定阈**（MGS 的误差是 O(eps·κ)，AᵀA 的 Cholesky
+ *      路径是 O(eps·κ²)）。三条路径与被测的 Householder QR **不共用任何一步算术**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Case.h、Unit/Linalg/LinalgTestUtil.h、
  *          Linalg 公共头
  *  导出:   XmTest_LinalgQr_Run
- *  不变量: 本套件全绿 ⇒ A = Q·R 成立、Q 列正交、R 为上三角、列主元选列正确
+ *  不变量: 本套件全绿 ⇒ A = Q·R 成立、Q 列正交、R 为上三角且对角元非负、列主元
+ *          选列正确且置换语义被钉死、R 的对角元与两条异路参照一致
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  补符号约定与异路参照（07 篇 §4.2）：① 必产负对角元的 2×2
+ *                      样本上断言「R_ii >= 0」**且**「A = Q·R 仍成立」「R 整行翻转」
+ *                      （咬住规范化逻辑）；② 异路参照：独立 Cholesky(AᵀA) 核对
+ *                      R_ii、独立 MGS 核对 |R_ii|、独立 Jacobi 给 κ̂ 并定阈；
+ *                      ③ 列主元：置换语义（R_pivot 与 R_plain(A·P) 逐位相同）、
+ *                      A·P = Q·R 逐元素核对、主元取最大模列、|R_ii| 非增
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -32,6 +54,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 #include "Framework/Assert.h"
 #include "Framework/Case.h"
@@ -48,6 +71,170 @@ void FillIdentity(double* a, int64_t n)
     for (int64_t i = 0; i < n; ++i) {
         a[(i * n) + i] = 1.0;
     }
+}
+
+/// 各列的 2-范数（测试侧自算；与库内的主元选择**不同路径**：库内用均衡后的
+/// 平方列范数，这里用原矩阵的 2-范数，量级相同、仅差一个平方）
+void ColumnNorms2(const double* a, int64_t m, int64_t n, double* norms)
+{
+    for (int64_t c = 0; c < n; ++c) {
+        double sum = 0.0;
+        for (int64_t i = 0; i < m; ++i) {
+            const double v = a[(i * n) + c];
+            sum += v * v;
+        }
+        norms[c] = std::sqrt(sum);
+    }
+}
+
+/// 独立 Cholesky：G = L·Lᵀ 的下三角因子（**测试侧自写**，与被测的 Householder
+/// 路径无任何共用代码）
+/// @param[in]  gram 对称正定的 n×n 行主序矩阵（测试侧自算的 AᵀA）
+/// @param[out] l    下三角因子（n×n 行主序；严格上三角写 0）
+/// @return true = 分解成功；false = 某步余量非正（矩阵非正定）
+bool IndependentCholesky(const double* gram, int64_t n, double* l)
+{
+    for (int64_t i = 0; i < n * n; ++i) {
+        l[i] = 0.0;
+    }
+    for (int64_t j = 0; j < n; ++j) {
+        double sum = gram[(j * n) + j];
+        for (int64_t k = 0; k < j; ++k) {
+            sum -= l[(j * n) + k] * l[(j * n) + k];
+        }
+        if (!(sum > 0.0)) {
+            return false;
+        }
+        const double d = std::sqrt(sum);
+        l[(j * n) + j] = d;
+        for (int64_t i = j + 1; i < n; ++i) {
+            double s = gram[(i * n) + j];
+            for (int64_t k = 0; k < j; ++k) {
+                s -= l[(i * n) + k] * l[(j * n) + k];
+            }
+            l[(i * n) + j] = s / d;
+        }
+    }
+    return true;
+}
+
+/// 独立修正 Gram–Schmidt（MGS）：给出 |R_ii| = 第 i 列正交化后的残差范数
+/// @param[in]  a     输入矩阵（m×n 行主序）
+/// @param[out] diag  各列残差范数（长度 n；即 MGS 分解的 R 对角元）
+/// @param[out] qbuf  正交化工作缓冲（m×n）
+/// @note **与被测路径的独立性**：被测走 Householder 反射（一次性消掉整列下方），
+///       本函数走 MGS（逐列顺序正交化）—— 两者**不共用任何一步算术**，误差模式
+///       也不同（Householder 正交性损失 O(eps)，MGS 的损失是 O(eps·κ)）。
+void IndependentMgsDiagonal(const double* a, int64_t m, int64_t n, double* diag, double* qbuf)
+{
+    for (int64_t j = 0; j < n; ++j) {
+        for (int64_t i = 0; i < m; ++i) {
+            qbuf[(i * n) + j] = a[(i * n) + j];
+        }
+        /* 修正 Gram–Schmidt：投影用**已更新**的 q（每次投影后立即更新残差） */
+        for (int64_t k = 0; k < j; ++k) {
+            double dot = 0.0;
+            for (int64_t i = 0; i < m; ++i) {
+                dot += qbuf[(i * n) + k] * qbuf[(i * n) + j];
+            }
+            for (int64_t i = 0; i < m; ++i) {
+                qbuf[(i * n) + j] -= dot * qbuf[(i * n) + k];
+            }
+        }
+        double sum = 0.0;
+        for (int64_t i = 0; i < m; ++i) {
+            const double v = qbuf[(i * n) + j];
+            sum += v * v;
+        }
+        const double nrm = std::sqrt(sum);
+        diag[j] = nrm;
+        if (nrm > 0.0) {
+            for (int64_t i = 0; i < m; ++i) {
+                qbuf[(i * n) + j] /= nrm;
+            }
+        }
+    }
+}
+
+/// 独立对称 Jacobi 特征值求解（测试侧自写）
+/// @param[in]  a    对称矩阵（n×n 行主序）
+/// @param[out] vals 特征值（长度 n；升序）
+/// @param[out] work 工作缓冲（长度 >= n*n；内部用作矩阵副本）
+/// @return true = 收敛（对角化完成）
+/// @note **与被测路径的独立性**：被测的实对称特征值走「Householder 三对角化 +
+///       隐式移位 QL」（07 篇 §4.5.1），本函数走**循环 Jacobi**（反复做平面旋转
+///       消去非对角元）⇒ 两条路径**不共用任何一步算术**，误差模式完全不同
+///       （QL 是一次 O(n³) 的三对角化 + 移位迭代；Jacobi 是 O(n³) 的旋转序列）。
+/// @note 用途：为 AᵀA 的特征值给出一条**异路**读数 ⇒ 由此估计 2-范数条件数
+///       κ(A) = √(λ_max(AᵀA) / λ_min(AᵀA))，供**按条件数定阈**使用
+///       （MGS 的误差是 O(eps·κ)，AᵀA 的 Cholesky 路径是 O(eps·κ²)）。
+bool IndependentJacobiEigen(const double* a, int64_t n, double* vals, double* work)
+{
+    double* m = work;
+    for (int64_t i = 0; i < n * n; ++i) {
+        m[i] = a[i];
+    }
+    for (int64_t sweep = 0; sweep < 100; ++sweep) {
+        /* 选最大的非对角元（最大元法 ⇒ 收敛快） */
+        double maxOff = 0.0;
+        int64_t p = 0;
+        int64_t q = 0;
+        for (int64_t i = 0; i < n; ++i) {
+            for (int64_t j = i + 1; j < n; ++j) {
+                const double v = std::fabs(m[(i * n) + j]);
+                if (v > maxOff) {
+                    maxOff = v;
+                    p = i;
+                    q = j;
+                }
+            }
+        }
+        if (!(maxOff > 0.0)) {
+            break; /* 已对角化 */
+        }
+        const double app = m[(p * n) + p];
+        const double aqq = m[(q * n) + q];
+        const double apq = m[(p * n) + q];
+        const double theta = (aqq - app) / (2.0 * apq);
+        const double t = ((theta >= 0.0) ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt((theta * theta) + 1.0));
+        const double c = 1.0 / std::sqrt((t * t) + 1.0);
+        const double s = t * c;
+        /* 旋转：m ← Jᵀ·m·J（J 在 (p, q) 上为 [[c, s], [−s, c]]） */
+        for (int64_t k = 0; k < n; ++k) {
+            if ((k != p) && (k != q)) {
+                const double mkp = m[(k * n) + p];
+                const double mkq = m[(k * n) + q];
+                const double np = (c * mkp) - (s * mkq);
+                const double nq = (s * mkp) + (c * mkq);
+                m[(k * n) + p] = np;
+                m[(p * n) + k] = np;
+                m[(k * n) + q] = nq;
+                m[(q * n) + k] = nq;
+            }
+        }
+        m[(p * n) + p] = ((c * c) * app) - ((2.0 * c * s) * apq) + ((s * s) * aqq);
+        m[(q * n) + q] = ((s * s) * app) + ((2.0 * c * s) * apq) + ((c * c) * aqq);
+        m[(p * n) + q] = 0.0;
+        m[(q * n) + p] = 0.0;
+    }
+    for (int64_t i = 0; i < n; ++i) {
+        vals[i] = m[(i * n) + i];
+    }
+    /* 升序（简单选择排序：规模小、顺序固定 ⇒ 位级可复现） */
+    for (int64_t i = 0; i + 1 < n; ++i) {
+        int64_t best = i;
+        for (int64_t j = i + 1; j < n; ++j) {
+            if (vals[j] < vals[best]) {
+                best = j;
+            }
+        }
+        if (best != i) {
+            const double t = vals[i];
+            vals[i] = vals[best];
+            vals[best] = t;
+        }
+    }
+    return true;
 }
 
 } /* namespace */
@@ -200,7 +387,7 @@ int XmTest_LinalgQr_Run(void)
         resP.colPivot = pivP;
         double workP[4096];
         const XmStatus stP = XmLinalg_QrFactor(&spv, &opts, workP, &resP);
-        c.Status(stP, XM_OK, "列主元 QR 分解");
+        c.Status(stP, XM_OK, "非列主元路径（对照组）：同一矩阵的普通 QR 分解");
 
         int64_t pivP2[4];        XmLinalgQrResult resP2 = {};
         resP2.q = qView;
@@ -221,6 +408,15 @@ int XmTest_LinalgQr_Run(void)
             }
         }
         c.Check(valid, "列主元：colPivot 是 0..n-1 的合法排列");
+
+        /* 非列主元路径**不做**置换 ⇒ colPivot 恒为恒等排列（两条路径的分野） */
+        bool identity = true;
+        for (int64_t i = 0; i < m; ++i) {
+            if (pivP[i] != i) {
+                identity = false;
+            }
+        }
+        c.Check(identity, "非列主元路径：colPivot 恒为恒等排列（不发生置换）");
     }
 
     /* ── 秩亏输入：分解仍成立，rcond 记 0 ── */
@@ -241,6 +437,275 @@ int XmTest_LinalgQr_Run(void)
         const XmStatus stR = XmLinalg_QrFactor(&rdv, &opts, workR, &resR);
         c.Status(stR, XM_OK, "秩亏矩阵的 QR 分解不判失败");
         c.Check(resR.rcond <= 1.0e-12, "秩亏矩阵：rcond 记为 0（或数量级上为零）");
+    }
+
+    /* ══ 符号约定（07 篇 §4.2）+ 异路参照 ══ */
+    {
+        /* ── 样本 A：2×2，首列首元素为正 ⇒ 原始 R_00 **必为负**（Householder 的
+         *    稳定符号约定 beta = −sign(alpha)·‖x‖，alpha = 2 > 0 ⇒ beta = −√5 < 0）
+         *    ⇒ 规范化必然被触发 ⇒ 这是**能咬住规范化逻辑**的样本：只断言
+         *    「R_ii >= 0」会被「什么都不做」骗过 ⇒ 必须同时断言 A = Q·R 仍成立。 ── */
+        const int64_t m2 = 2;
+        double sa[4] = {2.0, 3.0, 1.0, 4.0};
+        XmMatrixView sav;
+        XmLinalg_MakeRowMajorView(sa, m2, m2, &sav);
+        double sqBuf[4];
+        double srBuf[4];
+        XmMatrixView sqView;
+        XmMatrixView srView;
+        XmLinalg_MakeRowMajorView(sqBuf, m2, m2, &sqView);
+        XmLinalg_MakeRowMajorView(srBuf, m2, m2, &srView);
+        int64_t spiv[2];
+        XmLinalgQrResult sres = {};
+        sres.q = sqView;
+        sres.r = srView;
+        sres.colPivot = spiv;
+        double swork[4096];
+        c.Status(XmLinalg_QrFactor(&sav, &opts, swork, &sres), XM_OK, "符号约定样本：2×2 分解成功");
+
+        /* 规范化被触发 ⇒ 对角元非负（精确判：约定是恒等式，不是近似） */
+        c.Check(srBuf[0] >= 0.0, "符号约定：会产出负对角元的样本上 R_00 >= 0（规范化已触发）");
+
+        /* 规范化不得破坏 A = Q·R（这一条才咬得住「只取反对角元」的错误实现） */
+        double sqr[4];
+        lt::Mul(sqBuf, m2, m2, srBuf, m2, sqr);
+        double resid = 0.0;
+        for (int64_t i = 0; i < m2 * m2; ++i) {
+            const double d = sa[i] - sqr[i];
+            resid += d * d;
+        }
+        resid = std::sqrt(resid);
+        const double normSa = lt::NormFrob(sa, m2, m2);
+        c.Near("符号约定：规范化后 A = Q·R 仍成立（Frobenius 残差）", resid, 0.0,
+               64.0 * XM_REAL_EPSILON * normSa,
+               "64·eps·‖A‖_F（Householder QR 的后向稳定界 ‖A−QR‖ ≤ c·n·eps·‖A‖ 的保守取用；n = 2 ⇒ c = 32）");
+
+        /* **整行**翻转的证据：R_01 = q₀ᵀ·a₁（由 A = Q·R 与 q₀ ⊥ q₁ 推得）⇒
+         * 若规范化只翻转了对角元而漏掉 R_01，则 R_01 与 q₀ᵀ·a₁ 异号 ⇒ 本条打红 */
+        double q0a1 = 0.0;
+        for (int64_t i = 0; i < m2; ++i) {
+            q0a1 += sqBuf[(i * m2) + 0] * sa[(i * m2) + 1];
+        }
+        c.Near("符号约定：R 的第 0 行整体翻转（R_01 = q₀ᵀ·a₁）", srBuf[1], q0a1,
+               64.0 * XM_REAL_EPSILON * normSa,
+               "64·eps·‖A‖_F（内积的舍入界；‖a₁‖ ≤ ‖A‖_F）");
+    }
+
+    /* ══ 参照基准：本组自建缓冲重新分解一次 ══
+     * **为什么必须重新分解**：前面的套件块（列主元路径 / 秩亏）**复用了** qBuf 作为
+     * 它们的 Q 输出缓冲 ⇒ 此刻 qBuf 里已不是本组要判的那个 6×6 的 Q ⇒ 本组若直接
+     * 读 qBuf，量到的是别的矩阵的 Q（实测会得到 O(1) 的偏差）。 */
+    double qRef[36];
+    double rRef[36];
+    XmMatrixView qRefView;
+    XmMatrixView rRefView;
+    XmLinalg_MakeRowMajorView(qRef, n, n, &qRefView);
+    XmLinalg_MakeRowMajorView(rRef, n, n, &rRefView);
+    int64_t pivRef[6];
+    XmLinalgQrResult resRef = {};
+    resRef.q = qRefView;
+    resRef.r = rRefView;
+    resRef.colPivot = pivRef;
+    double workRef[4096];
+    c.Status(XmLinalg_QrFactor(&av, &opts, workRef, &resRef), XM_OK, "参照基准：重新分解一次（独立缓冲）");
+
+    /* ══ Q 的正交性：最大逐元素偏差（Frobenius 口径之外再给逐元素口径） ══ */
+    {
+        double maxOrth = 0.0;
+        for (int64_t i = 0; i < n; ++i) {
+            for (int64_t j = 0; j < n; ++j) {
+                double sum = 0.0;
+                for (int64_t t = 0; t < n; ++t) {
+                    sum += qRef[(t * n) + i] * qRef[(t * n) + j];
+                }
+                const double d = std::fabs(sum - ((i == j) ? 1.0 : 0.0));
+                if (d > maxOrth) {
+                    maxOrth = d;
+                }
+            }
+        }
+        c.Near("Q 的正交性：max|(QᵀQ − I)_ij| 在界内", maxOrth, 0.0, 64.0 * XM_REAL_EPSILON * n,
+               "64·eps·n（正交性损失界：n 次 Householder 反射各贡献 O(eps)）");
+    }
+
+    /* ══ 异路参照：R 的对角元（量级与符号） ══ */
+    {
+        /* 参照①：AᵀA 的**独立 Cholesky**（测试侧自写）——A = QR ⇒ AᵀA = RᵀR，而 R 上三角
+         *   且对角非负 ⇒ R 恰是 AᵀA 的 Cholesky 因子的转置 ⇒ R_ii = L_ii（**符号同时
+         *   被验证**：Cholesky 的对角恒正）。
+         * 参照②：**独立 MGS**（修正 Gram–Schmidt）——|R_ii| = 第 i 列正交化后的残差范数。
+         * 两条参照都**不与被测的 Householder 路径共用任何一步算术**。 */
+        const int64_t m = n;
+        /* AᵀA（测试侧自写矩阵乘） */
+        double gram[36];
+        for (int64_t i = 0; i < m; ++i) {
+            for (int64_t j = 0; j < m; ++j) {
+                double sum = 0.0;
+                for (int64_t t = 0; t < m; ++t) {
+                    sum += a[(t * m) + i] * a[(t * m) + j];
+                }
+                gram[(i * m) + j] = sum;
+            }
+        }
+        /* 条件数估计（异路：独立 Jacobi 求 AᵀA 的谱）⇒ 阈值按 κ 给 */
+        double jacVals[6];
+        double jacWork[36];
+        IndependentJacobiEigen(gram, m, jacVals, jacWork);
+        const double lamMax = jacVals[m - 1];
+        const double lamMin = jacVals[0];
+        const double condEst = (lamMin > 0.0) ? std::sqrt(lamMax / lamMin) : 1.0e+300;
+        const double normA = lt::NormFrob(a, m, m);
+        const double eps = XM_REAL_EPSILON;
+
+        /* 参照①：独立 Cholesky(AᵀA) ⇒ R_ii = L_ii */
+        double cholL[36];
+        const bool cholOk = IndependentCholesky(gram, m, cholL);
+        c.Check(cholOk, "异路参照：独立 Cholesky（AᵀA）分解成功");
+        double worstChol = 0.0;
+        for (int64_t i = 0; i < m; ++i) {
+            const double d = std::fabs(rRef[(i * m) + i] - cholL[(i * m) + i]);
+            if (d > worstChol) {
+                worstChol = d;
+            }
+        }
+        c.Near("异路参照①：R_ii 与独立 Cholesky(AᵀA) 的 L_ii 一致（最大逐元素偏差）", worstChol, 0.0,
+               64.0 * eps * condEst * condEst * normA,
+               "64·eps·κ̂²·‖A‖_F（形成 AᵀA 把条件数**平方**放大 ⇒ 该路径的误差是 O(eps·κ²)；"
+               "κ̂ 由测试侧独立 Jacobi 路径估计（n = 6））");
+
+        /* 参照②：独立 MGS ⇒ |R_ii| = MGS 残差范数 */
+        double mgsDiag[6];
+        double mgsBuf[36];
+        IndependentMgsDiagonal(a, m, m, mgsDiag, mgsBuf);
+        double worstMgs = 0.0;
+        for (int64_t i = 0; i < m; ++i) {
+            const double scale = (mgsDiag[i] > 0.0) ? mgsDiag[i] : 1.0;
+            const double d = std::fabs(rRef[(i * m) + i] - mgsDiag[i]) / scale;
+            if (d > worstMgs) {
+                worstMgs = d;
+            }
+        }
+        c.Near("异路参照②：|R_ii| 与独立 MGS 的残差范数一致（最大相对偏差）", worstMgs, 0.0,
+               64.0 * eps * condEst,
+               "64·eps·κ̂（MGS 的正交性损失是 O(eps·κ)（07 篇 §4.2 记录 classical MGS 的"
+               "已知陷阱）⇒ 参照路径自身的误差按 κ 放大；κ̂ 由独立 Jacobi 路径估计）");
+
+        /* 参照③（Jacobi 路径本身）：|R_ii|² ≤ λ_max(AᵀA)（R 对角元的平方是 AᵀA 的
+         * 一个主子式 ⇒ 必不超过其最大特征值） */
+        double worstBound = 0.0;
+        for (int64_t i = 0; i < m; ++i) {
+            const double v = (rRef[(i * m) + i] * rRef[(i * m) + i]) / lamMax;
+            if (v > worstBound) {
+                worstBound = v;
+            }
+        }
+        c.Check(worstBound <= 1.0 + 64.0 * eps * condEst,
+                "异路参照③：|R_ii|² ≤ λ_max(AᵀA)（独立 Jacobi 路径的特征值上界）");
+    }
+
+    /* ══ 列主元路径：置换语义与主元性质 ══ */
+    {
+        const int64_t m = n;
+        double rPiv[36];
+        XmMatrixView rPivView;
+        XmLinalg_MakeRowMajorView(rPiv, m, m, &rPivView);
+        int64_t piv[6];
+        XmLinalgQrResult resPiv = {};
+        resPiv.q = qView; /* 列主元路径不生成 Q：缓冲区仍须合法 */
+        resPiv.r = rPivView;
+        resPiv.colPivot = piv;
+        double workP[4096];
+        c.Status(XmLinalg_QrPivotFactor(&av, &opts, workP, &resPiv), XM_OK, "列主元路径：分解成功");
+
+        /* 置换语义：colPivot[j] = **置换后第 j 列的来源列下标**
+         * ⇒ (A·P)[:, j] = A[:, colPivot[j]] */
+        double ap[36];
+        for (int64_t j = 0; j < m; ++j) {
+            for (int64_t i = 0; i < m; ++i) {
+                ap[(i * m) + j] = a[(i * m) + piv[j]];
+            }
+        }
+        /* 对 A·P 走**非**列主元路径 ⇒ 得到同一分解的 Q（规范下唯一） */
+        XmMatrixView apView;
+        XmLinalg_MakeRowMajorView(ap, m, m, &apView);
+        double qAp[36];
+        double rAp[36];
+        XmMatrixView qApView;
+        XmMatrixView rApView;
+        XmLinalg_MakeRowMajorView(qAp, m, m, &qApView);
+        XmLinalg_MakeRowMajorView(rAp, m, m, &rApView);
+        int64_t pivAp[6];
+        XmLinalgQrResult resAp = {};
+        resAp.q = qApView;
+        resAp.r = rApView;
+        resAp.colPivot = pivAp;
+        c.Status(XmLinalg_QrFactor(&apView, &opts, workP, &resAp), XM_OK,
+                 "列主元路径：对 A·P 的非列主元分解成功");
+
+        /* R_pivot 与 R_plain(A·P) 逐位相同 ⇒ **钉死置换语义**
+         * （若 colPivot 的含义是别的排列，这里必然打红） */
+        c.Check(std::memcmp(rPiv, rAp, sizeof rPiv) == 0,
+                "列主元：R_pivot 与 R_plain(A·P) 逐位相同（memcmp ⇒ 置换语义被钉死）");
+
+        /* A·P = Q·R 逐元素核对（Q 取自对 A·P 的非列主元分解）
+         * 注：(Q·R)[i][j] = Σ_t Q[i][t]·R[t][j] ⇒ Q 取的是**行 i、列 t**（不是行 t） */
+        double maxDev = 0.0;
+        for (int64_t i = 0; i < m; ++i) {
+            for (int64_t j = 0; j < m; ++j) {
+                double sum = 0.0;
+                for (int64_t t = 0; t < m; ++t) {
+                    sum += qAp[(i * m) + t] * rPiv[(t * m) + j];
+                }
+                const double d = std::fabs(ap[(i * m) + j] - sum);
+                if (d > maxDev) {
+                    maxDev = d;
+                }
+            }
+        }
+        c.Near("列主元：A·P = Q·R 逐元素核对（最大逐元素偏差）", maxDev, 0.0,
+               64.0 * XM_REAL_EPSILON * lt::NormFrob(a, m, m),
+               "64·eps·‖A‖_F（Householder QR 的后向稳定界；置换不改变 Frobenius 范数）");
+
+        /* 列主元路径的 R：严格下三角恒 0 且对角元非负（与普通路径同约定） */
+        bool pivStructOk = true;
+        bool pivNonNeg = true;
+        for (int64_t i = 0; i < m; ++i) {
+            for (int64_t j = 0; j < i; ++j) {
+                if (rPiv[(i * m) + j] != 0.0) {
+                    pivStructOk = false;
+                }
+            }
+            if (rPiv[(i * m) + i] < 0.0) {
+                pivNonNeg = false;
+            }
+        }
+        c.Check(pivStructOk, "列主元：R 的严格下三角全为 0（上三角结构）");
+        c.Check(pivNonNeg, "列主元：R 的对角元恒非负（与普通路径同符号约定）");
+
+        /* 「主元确实选到更大模列」：第 0 个主元取的是**原矩阵**列 2-范数最大的列
+         * （首轮主元比较的正是原始列范数） */
+        double colNorms[6];
+        ColumnNorms2(a, m, m, colNorms);
+        double pivotNorm = colNorms[piv[0]];
+        bool pivotIsMax = true;
+        for (int64_t col = 0; col < m; ++col) {
+            if (colNorms[col] > pivotNorm + (64.0 * XM_REAL_EPSILON * lt::NormFrob(a, m, m))) {
+                pivotIsMax = false;
+            }
+        }
+        c.Check(pivotIsMax, "列主元：首个主元取的是原矩阵列 2-范数最大的列");
+
+        /* CPQR 的结构性质：|R_ii| 沿对角**非增**（每轮主元取剩余列中残差范数
+         * 最大者 ⇒ 后面的对角元不会更大） */
+        bool diagNonIncreasing = true;
+        for (int64_t i = 0; i + 1 < m; ++i) {
+            const double hi = std::fabs(rPiv[(i * m) + i]);
+            const double lo = std::fabs(rPiv[((i + 1) * m) + (i + 1)]);
+            if (lo > hi + (64.0 * XM_REAL_EPSILON * lt::NormFrob(a, m, m))) {
+                diagNonIncreasing = false;
+            }
+        }
+        c.Check(diagNonIncreasing, "列主元：|R_ii| 沿对角非增（主元确实选了更大模列）");
     }
 
     return c.Report("LinalgQr");

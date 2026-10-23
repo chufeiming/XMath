@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   XmI_Linalg.h
  *  模块:   linalg（L3 稠密线性代数） / internal（层内私有辅助）
- *  职责:   层内共享的行主序工作副本、工作区分配器、范数与块内核辅助、秩判定规则
+ *  职责:   层内共享的行主序工作副本、工作区分配器、范数与块内核辅助、秩判定规则、
+ *          实对称特征值的层内私有入口（迭代预算可注入）
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -17,14 +18,25 @@
  *      **R3 工作区只有两个来源**：调用方缓冲（两段式契约：调用方拥有）或内部
  *      `XmMem` 分配（调用方不想管容量时）。两条路径都不走裸 `new/delete`
  *      （22 篇 §5）。
+ *
+ *      **R4 未收敛路径必须能被确定性触发**：D-71 裁定「QL 迭代未完全收敛 ⇒ 入口返回
+ *      `XM_CONVERGENCE` 且不写出参」（03 篇 §5.1.1：迭代类 API 在预算耗尽时必须
+ *      返回 `XM_CONVERGENCE`，否则调用方无从察觉它其实没收敛）⇒ 该分支必须
+ *      **可测**；但"迭代预算"属公共面语义，公共面**不新增**可配置项 ⇒ 改为层内私有
+ *      入口 `SymEigenImpl`（预算作形参）⇒ 白盒测试用本入口注入极小预算，确定性触发
+ *      该路径；公共入口 `XmLinalg_SymEigen` = 本入口 + 层内默认预算。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、core/mem、linalg/matrix、linalg/opts、
  *          linalg/rank
- *  导出:   xm::linalg 命名空间下的 Workspace、Dense 与数值辅助、DecideRank
+ *  导出:   xm::linalg 命名空间下的 Workspace、Dense 与数值辅助、DecideRank、
+ *          SymEigenImpl（实对称特征值的层内私有入口）
  *  不变量: Dense 的 data 恒为行主序连续缓冲；Workspace 的 Alloc 恒返回不重叠的块
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev3  增补实对称特征值的层内私有入口 SymEigenImpl（迭代预算可注入）：
+ *                      D-71 裁定要求「未收敛 ⇒ XM_CONVERGENCE 且不写出参」可被确定性
+ *                      触发 ⇒ 预算做成层内私有形参，公共面不动（ABI 零漂移）
  *      2026-10-21  rev2  块内核契约补全：GemmNN 增 alpha（尾块更新要"减"不能只"加"）、
  *                      TRSM 增 ldb（B/X 是主缓冲的跨步切片，行距不是列数）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
@@ -37,6 +49,7 @@
 #include "XMath/Core/Mem.h"
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
+#include "XMath/Linalg/Eigen.h"
 #include "XMath/Linalg/Matrix.h"
 #include "XMath/Linalg/Opts.h"
 #include "XMath/Linalg/Rank.h"
@@ -250,6 +263,20 @@ XmCert CertForBackwardError();
 /// @note 层内**唯一**的判定实现：秩判定入口与随机化 SVD 的 `rankDecision` 开关
 ///       共用它 ⇒ 两个入口的判定结果必然一致。
 void DecideRank(const double* sigma, int64_t count, int64_t maxDim, XmLinalgRankResult* out);
+
+/// 实对称特征值分解（层内私有入口：迭代预算可注入）
+/// @param[in]  a                输入方阵视图（只读；要求实对称）
+/// @param[in]  work             工作区缓冲（至少容纳 `XmLinalg_EigenQuery` 报告的
+///                             字数；可为 NULL ⇒ 由实现内部分配）
+/// @param[out] result           结果结构（**失败时一个字段都不写**）
+/// @param[in]  maxStepsPerValue 每个特征值的 QL 步数上限（< 0 视作 0）
+/// @return XmStatus 成功返回 XM_OK；未完全收敛返回 XM_CONVERGENCE（不写出参）
+/// @note **为什么留这个层内入口**：公共面不暴露"迭代预算"（公共面变更须负责人裁定），
+///       但「未收敛 ⇒ XM_CONVERGENCE 且不写出参」这条契约必须能被**确定性**触发
+///       （D-71）⇒ 白盒测试用本入口注入极小预算；公共入口 `XmLinalg_SymEigen`
+///       = 本入口 + 层内默认预算（公共面因此零变化）。
+XmStatus SymEigenImpl(const XmMatrixView* a, void* work, XmLinalgEigenResult* result,
+                       int64_t maxStepsPerValue);
 
 } /* namespace linalg */
 } /* namespace xm */
