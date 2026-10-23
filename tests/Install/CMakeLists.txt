@@ -1,10 +1,10 @@
 # ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  XMath — 下游消费样例工程（M4-④ 验收物）                                    ║
-# ║  文件:   tests/Install/CMakeLists.txt                                      ║
-# ║  职责:   以**外部工程**身份 find_package(XMath CONFIG) 并链接导入目标      ║
-# ║  说明:   **本工程与主构建无关**：不被主 CMakeLists.txt include，           ║
-# ║            只由 tools/gates/installcheck.py 在临时目录里独立 configure      ║
-# ║  变更:   2026-10-23  rev1  初版（M4-④「安装导出可被下游消费」的验收物）   ║
+# ║  XMath — 下游消费样例工程（M4-④ 验收物）                                 ║
+# ║  文件:   tests/Install/CMakeLists.txt                                    ║
+# ║  职责:   以**外部工程**身份 find_package(XMath CONFIG) 并链接导入目标    ║
+# ║  说明:   **本工程与主构建无关**：不被主 CMakeLists.txt include，         ║
+# ║            只由 tools/gates/installcheck.py 在临时目录里独立 configure   ║
+# ║  变更:   2026-10-23  rev1  初版（M4-④「安装导出可被下游消费」的验收物）  ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 cmake_minimum_required(VERSION 3.20)
 
