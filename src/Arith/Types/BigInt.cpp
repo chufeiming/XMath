@@ -28,15 +28,29 @@
  *      无限的长算。先按 `|base| >= 2` 的位数下界判定（结果位数的下界），
  *      注定溢出即立刻返回 XM_NUMERIC（不浪费调用方的等待）；估计只给**下界**，
  *      真正的越界判定在结果返回前再做一次（上下界夹逼才不漏判）。
+ *
+ *      **R5 精确值 → double 的转换底座走「整数位运算」而非「十进制文本」**：
+ *      `XmBigInt_ToDouble` 要给的是**正确舍入**（round-to-nearest-even）的
+ *      double ⇒ 必须直接读尾数的二进制位（取最高 53 位 + sticky 位 + 中点取偶）。
+ *      ⚠ **两条被否掉的路径**（理由写在这里，免得日后有人"顺手简化"回去）：
+ *      ① `std::strtod(XmBigInt_ToStr(...))` —— 十进制有无限长尾数 ⇒
+ *      「十进制 → 二进制」与「二进制 → 十进制」两次舍入**可能差 1 ulp** ⇒
+ *      **不保证**等于该整数的正确舍入；② 先转 `long double` 再降精度 ——
+ *      x86-64 的 `long double` 是 80 位扩展精度、AArch64 上是 128 位 ⇒
+ *      同一份代码在不同平台给出不同结果 ⇒ **违反 03 篇 §6 的位级可复现**；
+ *      且扩展精度的中间值在某些平台上会被优化掉 ⇒ 结果不可预期。
+ *      故本文件只用 `uint64_t` 位运算 + `std::bit_cast` 组装位模式 ⇒
+ *      **零分配、零浮点中间量、跨平台逐位一致**。
  *------------------------------------------------------------------------------
  *  依赖:   arith/bigint、core/mem、core/status、arith/internal/types、
  *          arith/internal/checkedint
  *  导出:   XmBigInt_Release、XmBigInt_Copy、XmBigInt_FromI64、XmBigInt_FromU64、
  *          XmBigInt_FromStr、XmBigInt_Sign、XmBigInt_IsZero、XmBigInt_BitLength、
- *          XmBigInt_ToI64、XmBigInt_ToU64、XmBigInt_Add、XmBigInt_Sub、
- *          XmBigInt_Mul、XmBigInt_Div、XmBigInt_Mod、XmBigInt_Neg、XmBigInt_Abs、
- *          XmBigInt_Pow、XmBigInt_Cmp、XmBigInt_ToStr、XmBigInt_MaxBits、
- *          XmArith_AddI64、XmArith_SubI64、XmArith_MulI64、XmArith_DivI64
+ *          XmBigInt_ToI64、XmBigInt_ToU64、XmBigInt_ToDouble、XmBigInt_Add、
+ *          XmBigInt_Sub、XmBigInt_Mul、XmBigInt_Div、XmBigInt_Mod、XmBigInt_Neg、
+ *          XmBigInt_Abs、XmBigInt_Pow、XmBigInt_Cmp、XmBigInt_ToStr、
+ *          XmBigInt_MaxBits、XmArith_AddI64、XmArith_SubI64、XmArith_MulI64、
+ *          XmArith_DivI64
  *  不变量: 产出的 Rep 恒满足 sign==0 ⇒ nlimbs==0、nlimbs>0 ⇒ 最高字非零；
  *          失败路径不改写任何出参；XM_OVERFLOW 路径写入需求长度
  *  线程:   confined（无全局可变状态；句柄由调用方独占）
@@ -45,12 +59,16 @@
  *      2026-10-20  rev1  初版（W2-O201：L0-Arith 任意精度整数公共 API）
  *      2026-10-22  rev2  多字内核（台账 A-049）：幅值上界 64 位 → 65536 位；
  *                    解析/格式化下沉到内核的分块文本化底座
+ *      2026-10-23  rev3  新增 `XmBigInt_ToDouble`：**正确舍入**（round-to-nearest-even）
+ *                    的整数 → double 转换底座（最高 53 位 + sticky 位 + 中点取偶）；
+ *                    **零分配**（只读尾数 ⇒ 无 XM_OOM 路径）
  *============================================================================*/
 
 #include "XMath/Arith/BigInt.h"
 
 #include <stddef.h>
 #include <stdint.h>
+#include <bit>
 #include <cstring>
 
 #include "XMath/Core/Mem.h"
@@ -98,6 +116,37 @@ XmStatus Publish(XmBigIntRep* tmp, XmBigInt* out)
 /// 字符转数字值（返回 -1 表示非法）
 /// @note 数字字符的判定与进制解析已下沉到 `XmI_BigIntParseMagnitude`
 ///       （`src/Arith/Backend/BigIntDecimal.cpp`）⇒ 本文件不再私持一份。
+
+/// 取幅值的第 idx 位（0 = 最低位）；调用方保证 idx 落在 [0, 位长) 内
+/// @note 只读尾数 ⇒ 零分配（转换底座不得分配任何内存）。
+bool BitAt(const XmBigIntRep* rep, int32_t idx)
+{
+    const uint64_t word = rep->limbs[idx / 64];
+    return ((word >> (idx % 64)) & 1ULL) != 0ULL;
+}
+
+/// 幅值的低位区间 [0, count-1] 内是否有任一位非零（count ≤ 0 ⇒ false）
+/// @note 区间上界按**字**取整后再用掩码裁掉多余的高位 ⇒ 不会读到区间外的位。
+bool AnyLowBit(const XmBigIntRep* rep, int32_t count)
+{
+    if (count <= 0) {
+        return false;
+    }
+    const int32_t words = (count + 63) / 64;
+    for (int32_t i = 0; i < words; ++i) {
+        uint64_t word = rep->limbs[i];
+        if (i == (words - 1)) {
+            const int32_t rest = count % 64;
+            if (rest != 0) {
+                word &= (1ULL << rest) - 1ULL; /* 只看区间内的位 */
+            }
+        }
+        if (word != 0ULL) {
+            return true;
+        }
+    }
+    return false;
+}
 
 } /* namespace */
 
@@ -251,6 +300,64 @@ XmStatus XmBigInt_ToU64(const XmBigInt v, uint64_t* out)
         return XM_NUMERIC;
     }
     *out = (rep.nlimbs == 0) ? 0ULL : rep.limbs[0];
+    return XM_OK;
+}
+
+/* ── 转换：正确舍入到 double（round-to-nearest-even）────────────────────── */
+
+XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out)
+{
+    if ((v == nullptr) || (out == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    const XmBigIntRep& rep = v->rep;
+    if (rep.nlimbs == 0) {
+        *out = 0.0; /* 零 ⇒ +0.0（**正零**；本层的零没有 -0 形态） */
+        return XM_OK;
+    }
+    const int32_t bits = xm::arith::XmI_BigIntBitLength(&rep);
+    if (bits > 1024) {
+        return XM_DOMAIN; /* 幅值超出 double 可表示范围（值域外，03 篇 §5.1） */
+    }
+    if (bits <= 53) {
+        /* 幅值 ≤ 2^53-1 ⇒ **精确可表示**（无舍入）；此时尾数必为单字 */
+        const double mag = static_cast<double>(rep.limbs[0]);
+        *out = (rep.sign < 0) ? -mag : mag;
+        return XM_OK;
+    }
+    /* 取**最高 53 位**作尾数，被丢弃的低 shift 位折成一个 sticky 位 */
+    int32_t shift = bits - 53;
+    uint64_t mant = 0ULL;
+    for (int32_t k = 52; k >= 0; --k) {
+        const int32_t idx = shift + k;
+        const uint64_t word = rep.limbs[idx / 64];
+        mant = (mant << 1) | ((word >> (idx % 64)) & 1ULL);
+    }
+    /* 就近舍入到偶：半 ulp 位 = 被丢弃部分的最高位（bit shift-1）；
+       其下任一位非零 ⇒ **超过**半 ulp ⇒ 进位；恰在半 ulp ⇒ **中点取偶** */
+    const bool halfBit = BitAt(&rep, shift - 1);
+    const bool belowHalf = AnyLowBit(&rep, shift - 1);
+    bool roundUp = false;
+    if (halfBit) {
+        roundUp = belowHalf || ((mant & 1ULL) != 0ULL);
+    }
+    if (roundUp) {
+        ++mant;
+        if (mant == (1ULL << 53)) {
+            mant >>= 1; /* 尾数进位 ⇒ 规格化右移一位（指数 +1） */
+            ++shift;
+        }
+    }
+    const int32_t expo = shift + 52; /* 无偏指数 E：值 = 1.f × 2^E */
+    if (expo > 1023) {
+        return XM_DOMAIN; /* 舍入后仍超出 DBL_MAX（值域外） */
+    }
+    const uint64_t biased = static_cast<uint64_t>(expo + 1023);
+    uint64_t outBits = (biased << 52) | (mant - (1ULL << 52));
+    if (rep.sign < 0) {
+        outBits |= 0x8000000000000000ULL;
+    }
+    *out = std::bit_cast<double>(outBits);
     return XM_OK;
 }
 

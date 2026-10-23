@@ -44,13 +44,24 @@
  *      两次 ⇒ LeakSanitizer 报 96 字节泄漏（6 次分配）。对照探针实测：该泄漏在
  *      **基线 HEAD 同样复现**（基线与现树均为 48 字节 / 3 次分配，同一分配栈），
  *      **不是本轮多字改动引入**；本条只把此前未言明的契约写进公共头，不改行为。
+ *
+ *      **R6 精确值 → double 是本层的职责，不是消费方的活**：`XmBigInt_ToDouble`
+ *      与 `XmRational_ToDouble` 把「精确值 → f64」这条路径**一次性**补在**定义方**
+ *      （02 篇 §4.1：跨路权的能力缺口必须在定义方的路权内改完）。理由是本层是
+ *      精确值的**唯一真值源** —— 若让各消费层各自实现一遍转换，同一数学量会在
+ *      多处出现**不同**的 f64 值，且漂移不可察。
+ *      两条契约**刻意不同**：`XmBigInt_ToDouble` 给**正确舍入**（整数的正确舍入
+ *      可判定、可逐位验证）；`XmRational_ToDouble` 给**误差上界**（有理数的正确
+ *      舍入需要精确商舍入，实现与证明成本都远高于整数 ⇒ 改承诺一个**可证明、
+ *      可实测**的相对误差上界）。整数是特殊的有理数 ⇒ 前者的正确舍入**强于**后者
+ *      的上界 ⇒ 两条契约并存不冲突。
  *------------------------------------------------------------------------------
  *  依赖:   core/status
  *  导出:   XmBigInt、XmBigInt_Release、XmBigInt_Copy、XmBigInt_FromI64、
  *          XmBigInt_FromU64、XmBigInt_FromStr、XmBigInt_Sign、XmBigInt_IsZero、
- *          XmBigInt_BitLength、XmBigInt_ToI64、XmBigInt_ToU64、XmBigInt_Add、
- *          XmBigInt_Sub、XmBigInt_Mul、XmBigInt_Div、XmBigInt_Mod、XmBigInt_Neg、
- *          XmBigInt_Abs、XmBigInt_Pow、XmBigInt_Cmp、XmBigInt_ToStr、
+ *          XmBigInt_BitLength、XmBigInt_ToI64、XmBigInt_ToU64、XmBigInt_ToDouble、
+ *          XmBigInt_Add、XmBigInt_Sub、XmBigInt_Mul、XmBigInt_Div、XmBigInt_Mod、
+ *          XmBigInt_Neg、XmBigInt_Abs、XmBigInt_Pow、XmBigInt_Cmp、XmBigInt_ToStr、
  *          XmBigInt_MaxBits、XmArith_AddI64、XmArith_SubI64、XmArith_MulI64、
  *          XmArith_DivI64
  *  不变量: XmBigInt_Release 对空句柄无操作；失败路径不改写任何出参；
@@ -63,6 +74,9 @@
  *      2026-10-22  rev2  多字内核（台账 A-049）：幅值能力边界 64 位 → 65536 位
  *                    （签名与布局零变更，只改能力边界与失败语义）
  *                    ＋ 出参所有权契约补登（R5：出参为新建句柄，本层不释放旧句柄）
+ *      2026-10-23  rev3  新增 `XmBigInt_ToDouble`（精确值 → f64 的公共入口）：
+ *                    契约 = **正确舍入**（round-to-nearest-even）；溢出 ⇒ XM_DOMAIN；
+ *                    **零分配** ⇒ 公共面不承诺 XM_OOM（签名与布局零变更）
  *============================================================================*/
 #ifndef XMATH_ARITH_BIGINT_H
 #define XMATH_ARITH_BIGINT_H
@@ -204,6 +218,31 @@ XmStatus XmBigInt_ToI64(const XmBigInt v, int64_t* out);
  * @see XmBigInt_ToI64()
  */
 XmStatus XmBigInt_ToU64(const XmBigInt v, uint64_t* out);
+
+/**
+ * @brief 大整数转 double（**正确舍入**：round-to-nearest-even）。[STABLE]
+ * @param[in]  v   整数句柄。
+ * @param[out] out 转换结果（失败时不写；成功时是 `v` 的正确舍入 double）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 out 为空。
+ * @retval XM_DOMAIN    幅值超出 double 可表示范围（`|v| > DBL_MAX`，**含舍入后溢出**）。
+ * @note **可判定的契约**：`v == 0` ⇒ `*out == 0.0`（**正零**，位模式
+ *       `0x0000000000000000`；本层的零没有 `-0` 形态）；否则 `*out` 是 `v` 的
+ *       **正确舍入**（round-to-nearest-even）double —— 恰在半 ulp 上时**中点取偶**。
+ * @note **能力边界**（以位长 `L = XmBigInt_BitLength` 表述）：`L ≤ 53` ⇒ 值
+ *       **精确可表示**（无舍入）；`L > 1024` ⇒ 必然溢出 ⇒ `XM_DOMAIN`；
+ *       `L == 1024` ⇒ 按**舍入后**的尾数判定 —— `DBL_MAX + 1` 舍入到 `DBL_MAX`
+ *       ⇒ **不溢出**（返回 `DBL_MAX`），而 `2^1024 − 1` 舍入到 `2^1024` ⇒
+ *       **溢出** ⇒ `XM_DOMAIN`。
+ * @note **零分配**：本入口**不分配任何内存**（只读尾数 ⇒ 无 `XM_OOM` 路径 ⇒
+ *       公共面因此**不承诺** `XM_OOM`）。
+ * @note **正确舍入的独立参照**：Python `fractions.Fraction` 的 `float()`（正确舍入）
+ *       离线生成的黄金表（位模式逐条比对），见
+ *       `tests/Unit/Arith/TestArithBigIntProps.cpp` 的盒式头（含复算命令）。
+ * @warning 失败时不写 out（调用方可据此断言出参为哨兵值；22 篇 §3.1）。
+ * @see XmBigInt_ToI64(), XmBigInt_BitLength()
+ */
+XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out);
 
 /**
  * @brief 整数加法（精确）。[STABLE]

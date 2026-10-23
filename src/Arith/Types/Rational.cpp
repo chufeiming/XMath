@@ -30,13 +30,23 @@
  *      分子/分母仍限 64 位（`kXmIRationalMaxBits`），且构造入口的**输入**幅值
  *      限两个 64 位字（`kXmIRationalMaxInputLimbs`）。把两者写成同一个常量就是
  *      谎称能力（04 篇 §4.3 纪律 6）。
+ *
+ *      **R6 有理数 → double 走「精确缩放的长除法」，不走 `double(num)/double(den)`**：
+ *      朴素做法把分子分母**各自**舍入到 double 再相除 ⇒ **两次舍入** ⇒ 结果可能
+ *      与正确舍入差 1 ulp（实测：`1/(2^53+1)` 朴素给 `0x3CA0000000000000`，正确
+ *      舍入给 `0x3C9FFFFFFFFFFFFF`）。且朴素做法在分母极大时会**溢出成 inf** ⇒
+ *      商变成 0 或 NaN ⇒ 结果完全错误。故本实现把分子分母**各自规格化**（左移到
+ *      bit 63）后做**精确的二进制长除法**，用**精确余数**与分母比较来判定「超过
+ *      半 ulp / 恰在半 ulp / 不到半 ulp」⇒ 就近取偶 ⇒ 结果是**正确舍入**的
+ *      double。全程只用 `uint64_t` ⇒ **零分配、零浮点中间量**（03 篇 §6 位级可复现）。
  *------------------------------------------------------------------------------
  *  依赖:   arith/rational、arith/bigint、core/mem、core/status、arith/internal/types
  *  导出:   XmRational_Release、XmRational_Copy、XmRational_FromInts、
  *          XmRational_FromBigInts、XmRational_NumDen、XmRational_Sign、
  *          XmRational_IsZero、XmRational_Add、XmRational_Sub、XmRational_Mul、
  *          XmRational_Div、XmRational_Neg、XmRational_Abs、XmRational_Cmp、
- *          XmRational_ToStr、XmRational_FromStr、XmRational_MaxBits
+ *          XmRational_ToStr、XmRational_FromStr、XmRational_MaxBits、
+ *          XmRational_ToDouble
  *  不变量: 产出的有理数恒满足 gcd(|分子|, 分母) == 1、分母 > 0；
  *          零的分子为 0、分母为 1；失败路径不改写任何出参
  *  线程:   confined（无全局可变状态；句柄由调用方独占）
@@ -45,12 +55,16 @@
  *      2026-10-20  rev1  初版（W2-O203：L0-Arith 有理数公共 API）
  *      2026-10-22  rev2  能力边界与整数解耦（台账 A-049）：分子/分母仍限 64 位，
  *                    但改由专用常量承载，并加构造入口的输入侧工作量上界
+ *      2026-10-23  rev3  新增 `XmRational_ToDouble`：精确缩放的二进制长除法
+ *                    （分子分母各自规格化 + 精确余数比较 + 就近取偶）⇒ **正确舍入**；
+ *                    **零分配**（只读分子分母 ⇒ 无 XM_OOM 路径）
  *============================================================================*/
 
 #include "XMath/Arith/Rational.h"
 
 #include <stddef.h>
 #include <stdint.h>
+#include <bit>
 #include <cstring>
 
 #include "XMath/Core/Mem.h"
@@ -68,6 +82,7 @@ struct XmRationalOpaque {
 namespace {
 
 using xm::arith::XmBigIntRep;
+using xm::arith::XmRationalRep;
 
 /// 分配一个归零的有理数句柄（失败返回 NULL）
 XmRationalOpaque* AllocHandle()
@@ -248,6 +263,35 @@ XmStatus BinaryOp(const XmRationalOpaque* a, const XmRationalOpaque* b, int32_t 
         return st;
     }
     return Publish(&num, &den, out);
+}
+
+/* ── 转换底座：64 位无符号整数上的二进制长除法（正确舍入的商）──────────── */
+
+/**
+ * 二进制长除法的一步：把余数左移一位并吃进一个位，吐出**一位**商。
+ * @param[in]  rem     当前余数（**不变量**：恒 < divisor）
+ * @param[in]  bit     吃进的位（0 或 1）
+ * @param[in]  divisor 除数（恒 > 0）
+ * @param[out] outRem  新的余数（恒 < divisor）
+ * @return 商的这一位（0 或 1）
+ * @note **为什么不用 `rem*2 + bit` 直接算**：`rem` 可能接近 2^64 ⇒ `rem*2` 溢出。
+ *       故把溢出位单独取出（`carry`）：真实值是 `carry·2^64 + low`。
+ *       因为 `rem < divisor` ⇒ `carry·2^64 + low < 2·divisor` ⇒ 减去 divisor 后
+ *       **仍 < divisor < 2^64** ⇒ 模 2^64 的减法给出的就是正确的新余数。
+ * @note 全程只用 `uint64_t` ⇒ **零分配、零浮点中间量**（03 篇 §6 位级可复现）。
+ */
+uint64_t DivStep(uint64_t rem, uint64_t bit, uint64_t divisor, uint64_t* outRem)
+{
+    const uint64_t carry = (rem >> 63) & 1ULL; /* rem*2 的溢出位 */
+    const uint64_t low = (rem << 1) | bit;     /* rem*2+bit 的低 64 位 */
+    uint64_t qbit = 0ULL;
+    uint64_t next = low;
+    if ((carry != 0ULL) || (low >= divisor)) {
+        qbit = 1ULL;
+        next -= divisor; /* 模 2^64 的减法；由上面的不变量保证结果 < divisor */
+    }
+    *outRem = next;
+    return qbit;
 }
 
 } /* namespace */
@@ -693,4 +737,91 @@ XmStatus XmRational_FromStr(const char* s, XmRational* out)
     XmBigInt_Release(numHandle);
     XmBigInt_Release(denHandle);
     return st;
+}
+
+/* ── 转换：精确有理数 → double（精确缩放 + 就近取偶）──────────────────── */
+
+XmStatus XmRational_ToDouble(const XmRational v, double* out)
+{
+    if ((v == nullptr) || (out == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    const XmRationalRep& rep = v->rep;
+    if (rep.num.sign == 0) {
+        *out = 0.0; /* 零 ⇒ +0.0（**正零**；零的规范形是 0/1） */
+        return XM_OK;
+    }
+    /* 本入口的**工作窗口** = 本层的有理数幅值边界（分子/分母各 ≤ 64 位，
+       `XmRational_MaxBits`）⇒ 超出即表示能力边界（构造点已强制，不可达） */
+    if ((rep.num.nlimbs > 1) || (rep.den.nlimbs > 1)) {
+        return XM_UNSUPPORTED;
+    }
+    if (rep.den.nlimbs == 0) {
+        return XM_DOMAIN; /* 分母为零（值域外）；不可达：分母恒正（04 篇 §2.1） */
+    }
+    const uint64_t numMag = rep.num.limbs[0]; /* 分子幅值 */
+    const uint64_t denMag = rep.den.limbs[0]; /* 分母（恒 > 0） */
+    /* ── 1. 规格化：分子与分母各自左移，使最高位落在 bit 63 ── */
+    const int32_t numBits = 64 - static_cast<int32_t>(std::countl_zero(numMag));
+    const int32_t denBits = 64 - static_cast<int32_t>(std::countl_zero(denMag));
+    const uint64_t numNorm = numMag << (64 - numBits);
+    const uint64_t denNorm = denMag << (64 - denBits);
+    /* 真值 = (numNorm/denNorm)·2^k，且 numNorm/denNorm ∈ [1/2, 2) */
+    const int32_t k = numBits - denBits;
+    /* numNorm ≥ denNorm ⟺ 真值 ≥ 2^k ⟺ 无偏指数取 k；否则取 k−1 */
+    int32_t expo = (numNorm >= denNorm) ? k : (k - 1);
+    /* ── 2. 精确长除法：整数部分 + 53 位尾数 + 精确余数 ── */
+    uint64_t rem = 0ULL;
+    uint64_t intPart = 0ULL;
+    for (int32_t i = 63; i >= 0; --i) {
+        uint64_t next = 0ULL;
+        const uint64_t qbit = DivStep(rem, (numNorm >> i) & 1ULL, denNorm, &next);
+        rem = next;
+        intPart = (intPart << 1) | qbit;
+    }
+    /* intPart ∈ {0,1}（numNorm/denNorm < 2）；rem = numNorm mod denNorm */
+    uint64_t mant = 0ULL;
+    int32_t fracBits = 0;
+    if (intPart != 0ULL) {
+        mant = 1ULL; /* 整数部分为 1 ⇒ 尾数最高位已定（再移 52 位落在 bit 52） */
+        fracBits = 52;
+    } else {
+        mant = 0ULL;
+        fracBits = 53;
+    }
+    for (int32_t j = 0; j < fracBits; ++j) {
+        uint64_t next = 0ULL;
+        const uint64_t qbit = DivStep(rem, 0ULL, denNorm, &next);
+        rem = next;
+        mant = (mant << 1) | qbit;
+    }
+    /* ── 3. 就近舍入到偶（用精确余数与分母比较 ⇒ 避开 2·rem 的溢出）── */
+    const uint64_t mirror = denNorm - rem; /* rem < denNorm ⇒ 无下溢 */
+    bool roundUp = false;
+    if (rem > mirror) {
+        roundUp = true; /* 2·rem > denNorm ⇒ 超过半 ulp ⇒ 进位 */
+    } else if (rem == mirror) {
+        roundUp = (mant & 1ULL) != 0ULL; /* 2·rem == denNorm ⇒ 恰在半 ulp ⇒ 中点取偶 */
+    }
+    if (roundUp) {
+        ++mant;
+        if (mant == (1ULL << 53)) {
+            mant >>= 1; /* 尾数进位 ⇒ 规格化右移一位（指数 +1） */
+            ++expo;
+        }
+    }
+    /* ── 4. 值域判定与位模式组装 ── */
+    if (expo > 1023) {
+        return XM_DOMAIN; /* 上溢：舍入后超出 DBL_MAX（值域外，03 篇 §5.1） */
+    }
+    if (expo < -1022) {
+        return XM_DOMAIN; /* 下溢：真值落在次正规区间（含"舍入后为 0"） */
+    }
+    const uint64_t biased = static_cast<uint64_t>(expo + 1023);
+    uint64_t outBits = (biased << 52) | (mant - (1ULL << 52));
+    if (rep.num.sign < 0) {
+        outBits |= 0x8000000000000000ULL;
+    }
+    *out = std::bit_cast<double>(outBits);
+    return XM_OK;
 }

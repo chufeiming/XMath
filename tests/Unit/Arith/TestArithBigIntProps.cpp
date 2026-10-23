@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   TestArithBigIntProps.cpp
  *  模块:   tests/Unit/Arith（L0 精确算术） / 大整数不变量套件
- *  职责:   多字大整数的代数不变量（结合律 / 分配律 / 规范化 / 符号对称）断言
+ *  职责:   多字大整数的代数不变量（结合律 / 分配律 / 规范化 / 符号对称）断言，
+ *          以及「精确值 → double」转换底座的正确舍入判据（黄金表逐位对照）
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -23,8 +24,25 @@
  *      **五条不同的路径**——它们共用同一个尾数底座，但底座的一处错误未必同时
  *      打穿五条（04 篇 §6 锚点 24 的同款考量：共享基底一旦有错，多条路径会
  *      同时错 ⇒ 互校失去意义）。故本文件刻意让五条断言各自独立成条。
+ *
+ *      **§12 段的「精确值 → double」用**独立参照**判正确舍入**：黄金表由
+ *      **Python `fractions.Fraction` 的 `float()`**（CPython 对有理数 → double 用
+ *      精确整数除法 + **正确舍入**）离线生成 ⇒ 参照的算法路径（有理数除法）与
+ *      被测实现（整数取最高 53 位 + sticky 位 + 中点取偶）**完全不同** ⇒ 不是
+ *      自证。复算命令（单条，落在 `build/wave/tmp/gen_golden.py` 的同一口径）：
+ *          python3 -c "from fractions import Fraction; print(float(Fraction(2**53+1, 3)).hex())"
+ *      黄金表里的输入写成**十六进制**串（喂 `XmBigInt_FromStr(s, 16, &v)`）⇒ 长串
+ *      不越 120 列；期望值写成**十六进制位模式**⇒ 比的是**位**，不是浮点相等。
+ *
+ *      **§12 段的三条"反自证"设计**（为什么这几条断言有判别力）：① 黄金表里**故意
+ *      放进朴素做法 `double(num)/double(den)` 与正确舍入**逐位不同**的行（1/(2^53+1)
+ *      与一个 64 位分母的样例）⇒ 若实现偷懒走朴素路径，这两行当场红；② 相对误差
+ *      用**纯整数判据**（把结果拆成 ±m·2^k 后比较 |A|·2^51 ≤ B）⇒ 没有浮点判据
+ *      误差，也不复用被测的转换路径；③ 「零分配」用**注入失败分配器**实测 ⇒ 若转换
+ *      路径偷偷分配过内存，它会返回 XM_OOM ⇒ 断言当场红。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Case.h、XMath/Arith/BigInt.h
+ *  依赖:   Framework/Assert.h、Framework/Case.h、XMath/Arith/BigInt.h、
+ *          XMath/Arith/Rational.h、XMath/Core/Mem.h
  *  导出:   XmTest_ArithBigIntProps_Run
  *  不变量: 套件返回 0 ⇒ 全部断言通过；返回非 0 ⇒ 至少一条断言失败
  *  线程:   单线程（单元层）
@@ -33,11 +51,20 @@
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-22  rev2  填充真实断言（台账 A-049 验收锚：多字规模上的代数律、
  *                    符号对称、整除往返、文本往返）
+ *      2026-10-23  rev3  追加 §12 段「精确值 → double」断言：黄金表（Python
+ *                    `fractions` 正确舍入）逐位对照 41 项 + 溢出与失败守值 +
+ *                    零分配注入 + 判别力用例 + 相对误差整数判据
  *============================================================================*/
 #include "XMath/Arith/BigInt.h"
+#include "XMath/Arith/Rational.h"
+#include "XMath/Core/Mem.h"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -208,6 +235,356 @@ bool Equal(const XmBigInt a, const XmBigInt b)
         return false;
     }
     return sign == 0;
+}
+
+/* ── 精确值 → double：位模式判据、哨兵与注入分配器 ────────────────────────── */
+
+/// double 的位模式（黄金表逐位比对用；**不做浮点相等比较**）
+uint64_t BitsOf(double v)
+{
+    return std::bit_cast<uint64_t>(v);
+}
+
+/// 出参的哨兵字节模式：`0xA5` ⇒ 与"全 0"可区分（能分辨"写了 0"与"根本没写"）
+const unsigned char kSentinelByte = 0xA5u;
+
+/// 哨兵 double 的位模式（8 个字节全填 0xA5）
+constexpr uint64_t kSentinelBits = 0xA5A5A5A5A5A5A5A5ULL;
+
+/// 2^-60（相对误差 × 2^60 的整数口径 ⇒ 换算回相对误差的标度）
+constexpr double kTwoPowMinus60 = 8.673617379884035472e-19;
+
+/// 2^-51（本层对有理数 → double 的相对误差契约上界）
+constexpr double kTwoPowMinus51 = 4.4408920985006262e-16;
+
+/// 把一块内存**逐字节**填成哨兵模式
+void FillSentinel(void* dst, size_t bytes)
+{
+    std::memset(dst, static_cast<int>(kSentinelByte), bytes);
+}
+
+/// 伪随机 64 位数（xorshift64；与既有 MakeDec 同一状态机风格）
+uint64_t NextU64(uint64_t& state)
+{
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state;
+}
+
+/// 最大公约数（欧几里得；判据侧自算，不问被测实现）
+uint64_t GcdU64(uint64_t a, uint64_t b)
+{
+    while (b != 0ULL) {
+        const uint64_t t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+/* ── 注入分配器（造"任何分配都失败"的唯一手段）─────────────────────────────
+ * Core 的分配器**可注入**（`XmMem_SetAllocator`）⇒ 注入一个"任何分配都失败"的
+ * 分配器即可把"零分配"这条断言变成**可执行**的：若转换路径偷偷分配过内存，它
+ * 就会返回 XM_OOM ⇒ 断言当场红。
+ * ⚠ **分配器是进程级写**（Core 盒式头：切换前须保证无存活内存）⇒ 必须用 RAII
+ *   守卫还原（不用裸 `if` ⇒ 断言失败时也不把失败分配器留在全局）。
+ * ⚠ 策略开关放在**调用方的栈上**、经 `user` 传给分配器 ⇒ **无文件作用域可变状态**。
+ */
+
+/// 注入分配器的行为策略（只服务"任何分配都失败"这一种）
+struct F64AllocPolicy {
+    bool failAll; ///< true = 任何分配都失败
+};
+
+/// 注入的分配器：释放路径（size == 0）**照常放行**，分配路径一律失败
+/// @note 释放必须放行：否则失败路径上"释放已分配的块"会变成泄漏（ASan 当场判红）。
+void* F64TestAlloc(void* ptr, size_t size, void* user)
+{
+    const F64AllocPolicy* pol = static_cast<const F64AllocPolicy*>(user);
+    if (size == 0u) {
+        std::free(ptr);
+        return nullptr;
+    }
+    if ((pol != nullptr) && pol->failAll) {
+        return nullptr;
+    }
+    if (ptr != nullptr) {
+        return std::realloc(ptr, size);
+    }
+    return std::malloc(size);
+}
+
+/// 分配器守卫：RAII ⇒ 离开作用域必还原（`XmMem_SetAllocator` 是进程级写）
+class F64AllocGuard {
+public:
+    explicit F64AllocGuard(F64AllocPolicy& policy) : policy_(&policy)
+    {
+        XmMem_SetAllocator(&F64TestAlloc, policy_);
+    }
+    ~F64AllocGuard()
+    {
+        XmMem_SetAllocator(nullptr, nullptr); /* 还原默认分配器（并清掉 user 上下文） */
+    }
+    F64AllocGuard(const F64AllocGuard&) = delete;
+    F64AllocGuard& operator=(F64AllocGuard&) = delete;
+
+private:
+    F64AllocPolicy* policy_;
+};
+
+/// 构造有理数（分子幅值 / 分母 / 符号）；失败返回 nullptr
+XmRational MakeRat(uint64_t numMag, uint64_t den, bool neg)
+{
+    XmBigInt n = nullptr;
+    XmBigInt d = nullptr;
+    if (!XM_SUCCEEDED(XmBigInt_FromU64(numMag, &n))) {
+        return nullptr;
+    }
+    if (!XM_SUCCEEDED(XmBigInt_FromU64(den, &d))) {
+        XmBigInt_Release(n);
+        return nullptr;
+    }
+    if (neg) {
+        XmBigInt negN = nullptr;
+        if (!XM_SUCCEEDED(XmBigInt_Neg(n, &negN))) {
+            XmBigInt_Release(d);
+            XmBigInt_Release(n);
+            return nullptr;
+        }
+        XmBigInt_Release(n);
+        n = negN;
+    }
+    XmRational r = nullptr;
+    const XmStatus st = XmRational_FromBigInts(n, d, &r);
+    XmBigInt_Release(d);
+    XmBigInt_Release(n);
+    return XM_SUCCEEDED(st) ? r : nullptr;
+}
+
+/* ── 黄金表（**正确舍入**；由 Python `fractions` 离线生成，见盒式头）───────── */
+
+/// 大整数 → double 的黄金表项（输入是**十六进制**串）
+struct GoldenBigInt {
+    const char* hex;  ///< 十六进制输入（喂 `XmBigInt_FromStr(s, 16, &v)`）
+    uint64_t bits;    ///< 期望的 double 位模式（正确舍入）
+    const char* what; ///< 用例说明
+};
+
+/// 有理数 → double 的黄金表项
+struct GoldenRational {
+    uint64_t numMag;  ///< 分子幅值
+    uint64_t den;     ///< 分母（恒 > 0）
+    bool neg;         ///< 分子是否为负
+    uint64_t bits;    ///< 期望的 double 位模式（正确舍入）
+    uint64_t naive;   ///< **朴素做法** `double(num)/double(den)` 的位模式（判别力对照）
+    const char* what; ///< 用例说明
+};
+
+/* 黄金表 ①：大整数 → double（正确舍入）。输入是**十六进制**串（喂 FromStr(s, 16)）。 */
+const GoldenBigInt kGoldenBigInt[] = {
+    {"0", 0x0000000000000000, "零 ⇒ +0.0（正零；位模式全 0，非 -0）"},
+    {"1", 0x3FF0000000000000, "1"},
+    {"-1", 0xBFF0000000000000, "-1"},
+    {"2", 0x4000000000000000, "2"},
+    {"3", 0x4008000000000000, "3"},
+    {"a", 0x4024000000000000, "10"},
+    {"-2", 0xC000000000000000, "-2"},
+    {"-3", 0xC008000000000000, "-3"},
+    {"-a", 0xC024000000000000, "-10"},
+    {"20000000000000", 0x4340000000000000, "2^53（尾数恰 53 位 ⇒ 精确可表示）"},
+    {"20000000000001", 0x4340000000000000, "2^53+1（恰在半 ulp 上 ⇒ 中点取偶 ⇒ 落到 2^53）"},
+    {"20000000000002", 0x4340000000000001, "2^53+2（超过半 ulp ⇒ 进位）"},
+    {"8000000000000000", 0x43E0000000000000, "2^63"},
+    {"10000000000000000", 0x43F0000000000000, "2^64"},
+    {"10000000000000000000000000", 0x4630000000000000, "2^100（跨 limb）"},
+    {"10000000000000000000000001", 0x4630000000000000, "2^100+1（余数远小于半 ulp ⇒ 不进位）"},
+    {"40000000000004", 0x4350000000000001, "2^54+4（ulp = 2 ⇒ 精确可表示）"},
+    {"40000000000005", 0x4350000000000001, "2^54+5（半 ulp 之下 ⇒ 不进位）"},
+    {"40000000000006", 0x4350000000000002, "2^54+6（恰在半 ulp 上且尾数为奇 ⇒ 中点取偶 ⇒ 进位）"},
+    {"40000000000007", 0x4350000000000002, "2^54+7（超过半 ulp ⇒ 进位）"},
+    {"-20000000000000", 0xC340000000000000, "-2^53"},
+    {"-20000000000001", 0xC340000000000000, "-(2^53+1)（中点取偶 ⇒ 落到 -2^53）"},
+    {"-40000000000006", 0xC350000000000002, "-(2^54+6)（负数的中点取偶 ⇒ 进位）"},
+    {"-40000000000005", 0xC350000000000001, "-(2^54+5)（不进位）"},
+    {
+        "1000000000000000000000000000000000000000000000000000000000000000"
+        "00000000000000000000000000000000000000000000000000000000000001",
+        0x5F30000000000000, "2^500+1（多 limb 的大尾数）"},
+    {
+        "1000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "000000000000000000000000000000000000000000000000000075bcd15",
+        0x7E70000000000000, "2^1000+123456789（多 limb 大尾数）"},
+    {
+        "8000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        0x7FE0000000000000, "2^1023（E = 1023 ⇒ 规格化上界附近）"},
+    {
+        "fffffffffffff800000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        0x7FEFFFFFFFFFFFFF, "DBL_MAX 本身（= (2^53-1)·2^971）"},
+    {
+        "fffffffffffff800000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        0x7FEFFFFFFFFFFFFF, "DBL_MAX+1（超过半 ulp ⇒ 舍入到 DBL_MAX，不溢出）"},
+};
+
+/* 溢出用例：正确舍入后不是有限 double ⇒ XM_DOMAIN 且不写出参。 */
+const GoldenBigInt kGoldenOverflow[] = {
+    {
+        "1000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        "0",
+        0ULL, "2^1024（超出 DBL_MAX ⇒ 溢出 ⇒ XM_DOMAIN）"},
+    {
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        0ULL, "2^1024-1（舍入到 2^1024 ⇒ 溢出 ⇒ XM_DOMAIN）"},
+};
+
+/* 黄金表 ②：有理数 → double（正确舍入）。naive 列是 `double(num)/double(den)` 的结果。 */
+const GoldenRational kGoldenRational[] = {
+    {0ULL, 1ULL, false, 0x0000000000000000, 0x0000000000000000, "零 ⇒ +0.0（正零）"},
+    {1ULL, 1ULL, false, 0x3FF0000000000000, 0x3FF0000000000000, "1（精确）"},
+    {1ULL, 2ULL, false, 0x3FE0000000000000, 0x3FE0000000000000, "1/2（精确）"},
+    {1ULL, 3ULL, false, 0x3FD5555555555555, 0x3FD5555555555555, "1/3"},
+    {2ULL, 7ULL, false, 0x3FD2492492492492, 0x3FD2492492492492, "2/7"},
+    {1ULL, 3ULL, true, 0xBFD5555555555555, 0xBFD5555555555555, "-1/3"},
+    {7ULL, 5ULL, true, 0xBFF6666666666666, 0xBFF6666666666666, "-7/5"},
+    {1ULL, 9007199254740993ULL, false, 0x3C9FFFFFFFFFFFFF, 0x3CA0000000000000,
+     "1/(2^53+1)【判别力】朴素做法给 0x3CA0000000000000，正确舍入给 0x3C9FFFFFFFFFFFFF"},
+    {1ULL, 18446744073709551615ULL, false, 0x3BF0000000000000, 0x3BF0000000000000,
+     "1/(2^64-1)：分母取到本层幅值边界"},
+    {18446744073709551615ULL, 9223372036854775809ULL, false, 0x4000000000000000, 0x4000000000000000,
+     "(2^64-1)/(2^63+1)"},
+    {10574288274960901979ULL, 6507664784821727613ULL, false, 0x3FF9FF9486D20937, 0x3FF9FF9486D20938,
+     "【判别力·64 位分母】朴素做法给 0x3FF9FF9486D20938，正确舍入给 0x3FF9FF9486D20937"},
+    {9007199254740993ULL, 1ULL, false, 0x4340000000000000, 0x4340000000000000,
+     "2^53+1（分子越过 53 位 ⇒ 中点取偶 ⇒ 落到 2^53）"},
+};
+
+/**
+ * 精确相对误差的**整数判据**：rel ≤ 2^-51 ⟺ |A|·2^51 ≤ B
+ * @param[in]  pMag  分子幅值（正）
+ * @param[in]  den   分母（正）
+ * @param[in]  out   被测结果
+ * @param[out] relQ60 相对误差 × 2^60 的整数部分（报告用；可为 nullptr）
+ * @return true = 相对误差 ≤ 2^-51
+ * @note `out` 被拆成 ±m·2^k（**精确**，来自位模式）⇒ |out·den − p| 的精确分数是
+ *       |A|/B（k ≥ 0 时 A = m·den·2^k − p、B = p；k < 0 时 A = m·den − p·2^(−k)、
+ *       B = p·2^(−k)）⇒ 判据是**纯整数比较** ⇒ 无浮点判据误差。
+ * @note 算术用**库自己的精确整数运算**（Mul/Sub/Pow/Cmp/Div）⇒ **不复用**被测的
+ *       转换路径（不是自证）；主判据仍是 Python `fractions` 生成的黄金表。
+ */
+bool RelErrLe2Pow51(uint64_t pMag, uint64_t den, double out, uint64_t* relQ60)
+{
+    const uint64_t u = BitsOf(out);
+    const uint64_t expoField = (u >> 52) & 0x7FFULL;
+    if ((expoField == 0ULL) || (expoField == 0x7FFULL)) {
+        return false; /* 次正规 / 非有限：不在本判据的适用域内（另有断言覆盖） */
+    }
+    const uint64_t mant = (u & 0xFFFFFFFFFFFFFULL) | (1ULL << 52);
+    const int32_t k = static_cast<int32_t>(expoField) - 1023 - 52;
+    XmBigInt m = nullptr;
+    XmBigInt q = nullptr;
+    XmBigInt p = nullptr;
+    XmBigInt two = nullptr;
+    XmBigInt twoBase = nullptr;
+    XmBigInt mq = nullptr;
+    XmBigInt scaled = nullptr;
+    XmBigInt a = nullptr;
+    XmBigInt absA = nullptr;
+    XmBigInt lhs = nullptr;
+    XmBigInt rhs = nullptr;
+    XmBigInt two51 = nullptr;
+    XmBigInt two60 = nullptr;
+    XmBigInt quot = nullptr;
+    /* 统一清理：每条失败路径都走这里（不漏释放 ⇒ ASan 干净） */
+    const auto cleanup = [&]() {
+        XmBigInt_Release(quot);
+        XmBigInt_Release(two60);
+        XmBigInt_Release(two51);
+        XmBigInt_Release(lhs);
+        XmBigInt_Release(rhs);
+        XmBigInt_Release(absA);
+        XmBigInt_Release(a);
+        XmBigInt_Release(scaled);
+        XmBigInt_Release(mq);
+        XmBigInt_Release(two);
+        XmBigInt_Release(twoBase);
+        XmBigInt_Release(p);
+        XmBigInt_Release(q);
+        XmBigInt_Release(m);
+    };
+    bool ok = false;
+    if (!XM_SUCCEEDED(XmBigInt_FromU64(mant, &m)) ||
+        !XM_SUCCEEDED(XmBigInt_FromU64(den, &q)) ||
+        !XM_SUCCEEDED(XmBigInt_FromU64(pMag, &p)) ||
+        !XM_SUCCEEDED(XmBigInt_FromU64(2ULL, &twoBase)) ||
+        !XM_SUCCEEDED(XmBigInt_Pow(twoBase, (k >= 0) ? static_cast<uint32_t>(k)
+                                                     : static_cast<uint32_t>(-k), &two))) {
+        cleanup();
+        return false;
+    }
+    if (!XM_SUCCEEDED(XmBigInt_Mul(m, q, &mq))) {
+        cleanup();
+        return false;
+    }
+    if (k >= 0) {
+        if (!XM_SUCCEEDED(XmBigInt_Mul(mq, two, &scaled)) ||
+            !XM_SUCCEEDED(XmBigInt_Sub(scaled, p, &a)) ||
+            !XM_SUCCEEDED(XmBigInt_Copy(p, &rhs))) {
+            cleanup();
+            return false;
+        }
+    } else {
+        if (!XM_SUCCEEDED(XmBigInt_Mul(p, two, &scaled)) ||
+            !XM_SUCCEEDED(XmBigInt_Sub(mq, scaled, &a)) ||
+            !XM_SUCCEEDED(XmBigInt_Copy(scaled, &rhs))) {
+            cleanup();
+            return false;
+        }
+    }
+    if (!XM_SUCCEEDED(XmBigInt_Abs(a, &absA)) ||
+        !XM_SUCCEEDED(XmBigInt_Pow(twoBase, 51u, &two51)) ||
+        !XM_SUCCEEDED(XmBigInt_Mul(absA, two51, &lhs))) {
+        cleanup();
+        return false;
+    }
+    {
+        int32_t cmp = 1;
+        if (!XM_SUCCEEDED(XmBigInt_Cmp(lhs, rhs, &cmp))) {
+            cleanup();
+            return false;
+        }
+        ok = (cmp <= 0);
+    }
+    if (relQ60 != nullptr) {
+        uint64_t q60 = 0ULL;
+        XmBigInt lhs60 = nullptr;
+        if (XM_SUCCEEDED(XmBigInt_Pow(twoBase, 60u, &two60)) &&
+            XM_SUCCEEDED(XmBigInt_Mul(absA, two60, &lhs60)) &&
+            XM_SUCCEEDED(XmBigInt_Div(lhs60, rhs, &quot))) {
+            if (XM_SUCCEEDED(XmBigInt_ToU64(quot, &q60))) {
+                *relQ60 = q60;
+            }
+        }
+        XmBigInt_Release(lhs60); /* 出参是新建句柄 ⇒ 本层不释放旧句柄 ⇒ 这里必须自己释放 */
+    }
+    cleanup();
+    return ok;
 }
 
 } /* namespace */
@@ -723,6 +1100,248 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
             XmBigInt_Release(a);
         }
         c.Check(copyViolations == 0, "多字副本与原值相等且互不影响（20 组）");
+    }
+
+    /* ══ 12. 精确值 → double：正确舍入（黄金表逐位对照）══════════════════ */
+    /* 12.1 大整数：黄金表逐项**逐位**比对（参照 = Python `fractions` 的正确舍入） */
+    {
+        char msg[256];
+        for (const GoldenBigInt& g : kGoldenBigInt) {
+            XmBigInt v = MakeInt(g.hex, 16);
+            double out = 0.0;
+            bool ok = false;
+            if (v != nullptr) {
+                const XmStatus st = XmBigInt_ToDouble(v, &out);
+                ok = XM_SUCCEEDED(st) && (BitsOf(out) == g.bits);
+                XmBigInt_Release(v);
+            }
+            std::snprintf(msg, sizeof msg, "大整数 0x%s → double 与黄金表**逐位相同**（%s）", g.hex,
+                          g.what);
+            c.Check(ok, msg);
+        }
+    }
+
+    /* 12.2 溢出：正确舍入后不是有限 double ⇒ XM_DOMAIN，且**不写出参** */
+    {
+        char msg[256];
+        for (const GoldenBigInt& g : kGoldenOverflow) {
+            XmBigInt v = MakeInt(g.hex, 16);
+            double out = 0.0;
+            FillSentinel(&out, sizeof out);
+            XmStatus st = XM_BAD_PARAM;
+            if (v != nullptr) {
+                st = XmBigInt_ToDouble(v, &out);
+                XmBigInt_Release(v);
+            }
+            std::snprintf(msg, sizeof msg, "大整数 0x%s 溢出 ⇒ XM_DOMAIN（%s）", g.hex, g.what);
+            c.Status(st, XM_DOMAIN, msg);
+            std::snprintf(msg, sizeof msg, "大整数 0x%s 溢出时**不写出参**（哨兵位模式不变）", g.hex);
+            c.Check(BitsOf(out) == kSentinelBits, msg);
+        }
+    }
+
+    /* 12.3 非法入参 ⇒ XM_BAD_PARAM，且**不写出参**（字节级守值） */
+    {
+        XmBigInt v = MakeInt("a", 16);
+        double out = 0.0;
+        FillSentinel(&out, sizeof out);
+        c.Status(XmBigInt_ToDouble(nullptr, &out), XM_BAD_PARAM, "空句柄 ⇒ XM_BAD_PARAM");
+        c.Check(BitsOf(out) == kSentinelBits, "空句柄时**不写出参**（哨兵位模式不变）");
+        FillSentinel(&out, sizeof out);
+        c.Status(XmBigInt_ToDouble(v, nullptr), XM_BAD_PARAM, "空出参 ⇒ XM_BAD_PARAM");
+        c.Check(BitsOf(out) == kSentinelBits, "空出参时**不写出参**（哨兵位模式不变）");
+        XmBigInt_Release(v);
+    }
+
+    /* 12.4 交叉一致性：int64 精确可表示时，(double)ToI64 与 ToDouble 必须**逐位相同** */
+    {
+        const char* const kI64Cases[] = {"0",     "1",           "-1",
+                                         "7",     "-7",          "3b9aca00",
+                                         "1fffffffffffff", "20000000000000", "1b69b4bacd05f15"};
+        char msg[192];
+        for (const char* h : kI64Cases) {
+            XmBigInt v = MakeInt(h, 16);
+            int64_t i64 = 0;
+            double out = 0.0;
+            bool ok = false;
+            if ((v != nullptr) && XM_SUCCEEDED(XmBigInt_ToI64(v, &i64)) &&
+                XM_SUCCEEDED(XmBigInt_ToDouble(v, &out))) {
+                ok = (BitsOf(out) == BitsOf(static_cast<double>(i64)));
+            }
+            std::snprintf(msg, sizeof msg,
+                          "ToI64 与 ToDouble 在 0x%s 上**逐位相同**（两侧都是同一整数的**正确舍入** ⇒ "
+                          "必须相等；超过 2^53 时相对差为 0 ≤ 2^-52）",
+                          h);
+            c.Check(ok, msg);
+            XmBigInt_Release(v);
+        }
+    }
+
+    /* 12.5 确定性：同一输入连续两次调用 ⇒ 位模式完全相同（03 篇 §6） */
+    {
+        XmBigInt v = MakeInt("40000000000006", 16);
+        double a = 0.0;
+        double b = 0.0;
+        const XmStatus stA = XmBigInt_ToDouble(v, &a);
+        const XmStatus stB = XmBigInt_ToDouble(v, &b);
+        c.Check(XM_SUCCEEDED(stA) && XM_SUCCEEDED(stB) && (BitsOf(a) == BitsOf(b)),
+                "ToDouble 连续两次调用位模式**完全相同**（03 篇 §6 确定性）");
+        XmBigInt_Release(v);
+    }
+
+    /* 12.6 零分配：注入"任何分配都失败"的分配器 ⇒ 转换仍必须成功 */
+    {
+        XmBigInt v = MakeInt("20000000000001", 16);
+        XmRational r = MakeRat(1ULL, 3ULL, false);
+        F64AllocPolicy policy;
+        policy.failAll = true;
+        double out = 0.0;
+        XmStatus stBig = XM_BAD_PARAM;
+        XmStatus stRat = XM_BAD_PARAM;
+        {
+            const F64AllocGuard guard(policy);
+            stBig = XmBigInt_ToDouble(v, &out);
+            stRat = XmRational_ToDouble(r, &out);
+        }
+        c.Status(stBig, XM_OK,
+                 "注入失败分配器后 ToDouble 仍返回 XM_OK ⇒ **零分配**（公共面因此不承诺 XM_OOM）");
+        c.Status(stRat, XM_OK,
+                 "注入失败分配器后 Rational_ToDouble 仍返回 XM_OK ⇒ **零分配**（无 XM_OOM 路径）");
+        XmBigInt_Release(v);
+        XmRational_Release(r);
+    }
+
+    /* 12.7 有理数：黄金表逐项**逐位**比对（参照 = Python `fractions` 的正确舍入） */
+    {
+        char msg[256];
+        for (const GoldenRational& g : kGoldenRational) {
+            XmRational r = MakeRat(g.numMag, g.den, g.neg);
+            double out = 0.0;
+            bool ok = false;
+            if (r != nullptr) {
+                const XmStatus st = XmRational_ToDouble(r, &out);
+                ok = XM_SUCCEEDED(st) && (BitsOf(out) == g.bits);
+                XmRational_Release(r);
+            }
+            std::snprintf(msg, sizeof msg, "有理数 %s%llu/%llu → double 与黄金表**逐位相同**（%s）",
+                          g.neg ? "-" : "", static_cast<unsigned long long>(g.numMag),
+                          static_cast<unsigned long long>(g.den), g.what);
+            c.Check(ok, msg);
+        }
+    }
+
+    /* 12.8 判别力：朴素做法与正确舍入**逐位不同**的用例必须在册且必须走对 */
+    {
+        int32_t discriminating = 0;
+        for (const GoldenRational& g : kGoldenRational) {
+            if (g.naive != g.bits) {
+                ++discriminating;
+            }
+        }
+        c.Check(discriminating >= 2, "黄金表里至少 2 行**朴素做法与正确舍入逐位不同**（判别力在册）");
+        /* 64 位分母的判别力用例：朴素做法给 0x3FF9FF9486D20938，正确舍入给 0x3FF9FF9486D20937 */
+        XmRational r = MakeRat(10574288274960901979ULL, 6507664784821727613ULL, false);
+        double out = 0.0;
+        bool ok = false;
+        if (r != nullptr) {
+            const XmStatus st = XmRational_ToDouble(r, &out);
+            ok = XM_SUCCEEDED(st) && (BitsOf(out) == 0x3FF9FF9486D20937ULL) &&
+                 (BitsOf(out) != 0x3FF9FF9486D20938ULL);
+            XmRational_Release(r);
+        }
+        c.Check(ok,
+                 "64 位分母的判别力用例：实现给**正确舍入** 0x3FF9FF9486D20937（朴素做法给 "
+                 "0x3FF9FF9486D20938）");
+    }
+
+    /* 12.9 有理数的实测相对误差（**整数判据**，覆盖 64 位幅值边界） */
+    {
+        int32_t violations = 0;
+        int32_t samples = 0;
+        uint64_t worstQ60 = 0ULL;
+        for (int32_t i = 0; i < 1000; ++i) {
+            uint64_t p = (NextU64(state) >> 1) | 1ULL;
+            uint64_t q = (NextU64(state) >> 1) | 1ULL;
+            if (GcdU64(p, q) != 1ULL) {
+                --i; /* 只取互素对（规约后的有理数形态） */
+                continue;
+            }
+            const bool neg = (NextU64(state) & 1ULL) != 0ULL;
+            XmRational r = MakeRat(p, q, neg);
+            double out = 0.0;
+            if (r == nullptr) {
+                continue;
+            }
+            ++samples;
+            const XmStatus st = XmRational_ToDouble(r, &out);
+            uint64_t relQ60 = 0ULL;
+            if (!XM_SUCCEEDED(st) || !RelErrLe2Pow51(p, q, out, &relQ60)) {
+                ++violations;
+            }
+            if (relQ60 > worstQ60) {
+                worstQ60 = relQ60;
+            }
+            XmRational_Release(r);
+        }
+        c.Check(samples == 1000, "有理数 → double 的误差样本取满 1000 组（判据面未被裁剪）");
+        c.Check(violations == 0, "有理数 → double 的实测相对误差全部 ≤ 2^-51（1000 组随机互素对）");
+        const double worstRel = static_cast<double>(worstQ60) * kTwoPowMinus60; /* × 2^-60 */
+        c.Near("有理数 → double 的实测最坏相对误差 ≤ 2^-51（绝对上界）", worstRel, 0.0,
+               kTwoPowMinus51,
+               "契约上界 2^-51 = 4.4408920985006262e-16（Rational.h 的 @note）；实测最坏由本套件 "
+               "1000 组随机互素对的整数判据给出");
+    }
+
+    /* 12.10 有理数的零与负号：位模式判定（**不是**浮点相等比较） */
+    {
+        XmRational z = MakeRat(0ULL, 1ULL, false);
+        double out = 0.0;
+        bool okZero = false;
+        if (z != nullptr) {
+            const XmStatus st = XmRational_ToDouble(z, &out);
+            okZero = XM_SUCCEEDED(st) && (BitsOf(out) == 0ULL); /* 正零：位模式全 0 */
+            XmRational_Release(z);
+        }
+        c.Check(okZero, "有理数 0/1 → **+0.0**（位模式 0x0000000000000000，不是 -0.0）");
+        XmRational neg = MakeRat(1ULL, 3ULL, true);
+        double nout = 0.0;
+        bool okNeg = false;
+        if (neg != nullptr) {
+            const XmStatus st = XmRational_ToDouble(neg, &nout);
+            okNeg = XM_SUCCEEDED(st) && (BitsOf(nout) == 0xBFD5555555555555ULL); /* 符号位为 1 */
+            XmRational_Release(neg);
+        }
+        c.Check(okNeg, "有理数 -1/3 → 符号位为 1（位模式 0xBFD5555555555555）");
+    }
+
+    /* 12.11 有理数的非法入参 ⇒ XM_BAD_PARAM，且**不写出参** */
+    {
+        XmRational r = MakeRat(1ULL, 3ULL, false);
+        double out = 0.0;
+        FillSentinel(&out, sizeof out);
+        c.Status(XmRational_ToDouble(nullptr, &out), XM_BAD_PARAM, "空句柄 ⇒ XM_BAD_PARAM");
+        c.Check(BitsOf(out) == kSentinelBits, "空句柄时**不写出参**（哨兵位模式不变）");
+        FillSentinel(&out, sizeof out);
+        c.Status(XmRational_ToDouble(r, nullptr), XM_BAD_PARAM, "空出参 ⇒ XM_BAD_PARAM");
+        c.Check(BitsOf(out) == kSentinelBits, "空出参时**不写出参**（哨兵位模式不变）");
+        XmRational_Release(r);
+    }
+
+    /* 12.12 能力边界的诚实登记：1/10^400 与 10^400/1 **构造不出来** */
+    {
+        /* 本层的有理数幅值边界是「分子/分母各 ≤ 64 位」⇒ 10^400（1330 位）超界 ⇒
+           构造入口即拒（XM_UNSUPPORTED）⇒ 上溢 / 下溢两条 XM_DOMAIN 分支在**当前**
+           能力边界下**不可达**（04 篇 §5「未覆盖」的诚实登记）。 */
+        std::string big(400u, '0');
+        big[0] = '1';
+        const std::string frac = "1/" + big;
+        const std::string over = big + "/1";
+        XmRational r = nullptr;
+        c.Status(XmRational_FromStr(frac.c_str(), &r), XM_UNSUPPORTED,
+                 "1/10^400 超有理数幅值边界 ⇒ 构造即拒（XM_UNSUPPORTED）");
+        c.Status(XmRational_FromStr(over.c_str(), &r), XM_UNSUPPORTED,
+                 "10^400/1 超有理数幅值边界 ⇒ 构造即拒（XM_UNSUPPORTED）");
+        XmRational_Release(r); /* 失败不写出参 ⇒ r 仍是空句柄（释放是空操作） */
     }
 
     return c.Report("ArithBigIntProps");

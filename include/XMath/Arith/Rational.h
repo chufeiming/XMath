@@ -35,13 +35,24 @@
  *      变量原先持有的句柄**。调用方若复用同一个出参变量，必须先
  *      `XmRational_Release` 旧句柄，否则旧句柄泄漏（实测证据与基线对照见
  *      `BigInt.h` R5；本条是**契约补登**，此前未言明，不改行为）。
+ *
+ *      **R7 有理数 → double 的契约给「误差上界」而不是「正确舍入」**：有理数的
+ *      正确舍入需要「分子 ÷ 分母」的**精确商**再舍入，实现与证明成本都远高于
+ *      整数（整数只要取最高 53 位 + sticky 位）⇒ 本库对外承诺的精度契约是
+ *      **误差上界**而非「逐位正确」⇒ 取一个**可证明、可实测、留足余量**的上界
+ *      `2^-51`（= 4.44e-16）。⚠ 该余量**不是浪费**：朴素做法
+ *      `double(num)/double(den)` 在公开可达域上的实测最坏相对误差已达
+ *      **2.9779764319556041e-16 ≈ 2^-51.58** ⇒ 只剩 1.49 倍余量 ⇒ 任何
+ *      "再简化一点"的实现都可能**越界**。故本层的实现走**精确长除法**（实测最坏
+ *      1.1072851711074701e-16 ≈ 2^-53.00，余量 4.01 倍）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、arith/bigint
  *  导出:   XmRational、XmRational_Release、XmRational_Copy、XmRational_FromInts、
  *          XmRational_FromBigInts、XmRational_NumDen、XmRational_Sign、
  *          XmRational_IsZero、XmRational_Add、XmRational_Sub、XmRational_Mul、
  *          XmRational_Div、XmRational_Neg、XmRational_Abs、XmRational_Cmp、
- *          XmRational_ToStr、XmRational_FromStr、XmRational_MaxBits
+ *          XmRational_ToStr、XmRational_FromStr、XmRational_MaxBits、
+ *          XmRational_ToDouble
  *  不变量: 任意构造路径产出的有理数满足 gcd(|分子|, 分母) == 1 且 分母 > 0；
  *          零的分子为 0、分母为 1；失败路径不改写任何出参
  *  线程:   immutable（无全局可变状态；句柄本身不作线程共享）
@@ -51,6 +62,10 @@
  *      2026-10-22  rev2  能力边界与整数解耦（台账 A-049）+ 锚点 6 笔误订正
  *                    （6/−4 ⇒ −3/2，分母 2）
  *                    ＋ 出参所有权契约补登（R6：出参为新建句柄，本层不释放旧句柄）
+ *      2026-10-23  rev3  新增 `XmRational_ToDouble`（精确值 → f64 的公共入口）：
+ *                    契约 = 相对误差 ≤ 2^-51（实测最坏 1.1072851711074701e-16）；
+ *                    值域外 ⇒ XM_DOMAIN；**零分配** ⇒ 公共面不承诺 XM_OOM
+ *                    （签名与布局零变更）
  *============================================================================*/
 #ifndef XMATH_ARITH_RATIONAL_H
 #define XMATH_ARITH_RATIONAL_H
@@ -290,6 +305,37 @@ XmStatus XmRational_FromStr(const char* s, XmRational* out);
  * @see XmRational_FromInts()
  */
 XmStatus XmRational_MaxBits(int32_t* bits);
+
+/**
+ * @brief 有理数转 double（**近似**：相对误差 ≤ 2^-51）。[STABLE]
+ * @param[in]  v   有理数句柄。
+ * @param[out] out 转换结果（失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM v 为空或 out 为空。
+ * @retval XM_UNSUPPORTED 分子或分母超出本层的幅值能力边界（各 ≤ 64 位，
+ *                       `XmRational_MaxBits`）。
+ * @retval XM_DOMAIN    值域外：真值超出 double 可表示范围（**上溢** ⇒ 舍入后
+ *                       `> DBL_MAX`；**下溢** ⇒ 真值落在次正规区间，含「舍入后
+ *                       为 0」），或分母为零。
+ * @note **可判定的契约**：`v == 0` ⇒ `*out == 0.0`（**正零**，位模式
+ *       `0x0000000000000000`）；否则 `|(*out − 真值)| / |真值| ≤ 2^-51`
+ *       （真值为 0 的情形已由上一条覆盖）。
+ * @note **实现比契约更强**：本入口按**精确整数长除法 + 就近取偶**求值 ⇒ 实测给出
+ *       **正确舍入**（round-to-nearest-even）的 double ⇒ 实测最坏相对误差
+ *       **1.1072851711074701e-16 ≈ 2^-53.0038**（20 万组随机样本、公开可达域；
+ *       套件内 1000 组的**整数判据**给出 1.0755285551056204e-16 ≈ 2^-53.05），
+ *       对契约上界 `2^-51 = 4.4408920985006262e-16` 留有 **4.01 倍**余量。
+ * @note **⚠ 与朴素做法的差别（判别力用例的由来）**：`double(num)/double(den)`
+ *       把分子分母**各自**舍入后再相除 ⇒ **两次舍入** ⇒ 可能与正确舍入差 1 ulp
+ *       （实测：`1/(2^53+1)` 朴素给 `0x3CA0000000000000`，正确舍入给
+ *       `0x3C9FFFFFFFFFFFFF`）；且分母极大时朴素做法会**溢出成 inf** ⇒ 商变成 0
+ *       或 NaN。本入口**不走**该路径。
+ * @note **零分配**：本入口**不分配任何内存**（只读分子分母 ⇒ 无 `XM_OOM` 路径 ⇒
+ *       公共面因此**不承诺** `XM_OOM`）。
+ * @warning 失败时不写 out（调用方可据此断言出参为哨兵值；22 篇 §3.1）。
+ * @see XmBigInt_ToDouble(), XmRational_NumDen()
+ */
+XmStatus XmRational_ToDouble(const XmRational v, double* out);
 
 #ifdef __cplusplus
 } /* extern "C" */
