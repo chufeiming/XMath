@@ -40,6 +40,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L4-T1：L4 稀疏与图层第一批 —— 存储契约）
+ *      2026-10-23  rev2  W28（公共承诺无背书）：撤回 `XmSparse_ConvertIndex` 的
+ *                             `@retval XM_OOM` —— 本转换**零分配**（目标索引缓冲由
+ *                             调用方按 `src->count` **预分配**，见 `@param dst`）⇒
+ *                             实现里**不存在**该失败路径 ⇒ 公共面不承诺该码
+ *                             （**只改注释 ⇒ ABI 零漂移**）；并补 `@note` 写明
+ *                             「零分配 ⇒ 无 `XM_OOM` 路径」
  *============================================================================*/
 #ifndef XMATH_SPARSE_FORMATS_H
 #define XMATH_SPARSE_FORMATS_H
@@ -151,11 +157,14 @@ void XmSparse_IndexArrayFree(XmIndexArray* arr);
  * @param[in]  target 目标宽度。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM src/dst 为空，或 dst 的容量 < src 的元素个数。
- * @retval XM_OOM       分配失败（此时 dst 不被写入）。
  * @note **I64 → I32 必须重检溢出**：任一元素 > `INT32_MAX − 1` ⇒ XM_BAD_PARAM
  *       （08 篇 §2.1「转换方向安全性」）—— 这是**数据非法**，不是数值失效。
  * @note **目标数组不被部分写入**：溢出检查在转换**之前**完成 ⇒ 失败时 dst 保持
  *       调用方原值（08 篇 §6 锚点 1）。
+ * @note **本转换零分配**：目标索引缓冲由调用方按 `src->count` **预分配**（见
+ *       `@param dst`）⇒ 函数体内**没有任何分配动作** ⇒ **不存在 `XM_OOM` 失败
+ *       路径**（公共面因此**不承诺**该码）；在册断言以「注入任何分配都失败的
+ *       分配器」把这条钉住（零分配 ⇒ 仍 `XM_OK`）。
  * @see XmSparse_IndexTypeFor()
  */
 XmStatus XmSparse_ConvertIndex(const XmIndexArray* src, XmIndexArray* dst, XmIndexType target);

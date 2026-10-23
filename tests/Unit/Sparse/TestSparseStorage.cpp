@@ -20,11 +20,12 @@
  *      不需要"差不多相等"的容差 ⇒ 避免"求和顺序不同 ⇒ 末位差异 ⇒ 判据放宽"
  *      的循环（26 篇 A-040）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Case.h、Reference/SparseRef.h、XMath/Sparse/Formats.h
+ *  依赖:   Framework/Case.h、Reference/SparseRef.h、XMath/Core/Mem.h、
+ *           XMath/Sparse/Formats.h
  *  导出:   XmTest_SparseStorage_Run
  *  不变量: ① 失败路径不写任何出参；② XM_OVERFLOW 路径写需求数；
  *          ③ 转换不改变编号（非零元位置逐位相同）
- *  线程:   单线程（测试工具）
+ *  线程:   单线程（测试工具）；**不得并行**（`XmMem_SetAllocator` 是进程级写）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W4-L4-01：L4 稀疏与图层第一批 —— 存储契约套件）
@@ -33,16 +34,23 @@
  *                        下整个库编译不过**，见 26 篇 A-077）⇒ 改为**守值数组**：
  *                        失败时目标 CSR 的**数据**不得被半写（既有断言只守了
  *                        结构 nnz）⇒ 覆盖面从"结构"扩到"数据"（22 篇 §3.1）
+ *      2026-10-23  rev3  W28（公共承诺无背书）：补「`XmSparse_ConvertIndex` 是
+ *                        **零分配**入口 ⇒ `XM_OOM` 不可达」的在册断言（注入
+ *                        「任何分配都失败」的分配器 ⇒ 仍须 `XM_OK`；并用**确实会
+ *                        分配**的 `XmSparse_IndexArrayAlloc` 作**注入生效的对照**，
+ *                        防止"仍 XM_OK"退化成空断言）
  *============================================================================*/
 #include "Framework/Case.h"
 
 #include "Reference/SparseRef.h"
 
+#include "XMath/Core/Mem.h"
 #include "XMath/Core/Status.h"
 #include "XMath/Sparse/Formats.h"
 #include "XMath/Sparse/Ordering.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <vector>
@@ -55,6 +63,77 @@ constexpr double kSentinel = -98765.4321;
 
 /// 哨兵整数
 constexpr int64_t kSentinelI64 = -777777;
+
+/* ── 注入分配器（造"分配失败"的唯一手段） ──────────────────────────────────────
+ * Core 的分配器**可注入**（`XmMem_SetAllocator`）⇒ 用它注入一个"任何分配都失败"
+ * 的分配器即可把分配失败路径变成**可执行**的。
+ * ⚠ **分配器是进程级写**（Core 盒式头：切换前须保证无存活内存）⇒ 本套件**不得
+ *   并行**（`xmath_tests` 单进程串行跑套件 ⇒ 符合），且**必须还原** ⇒ 用 RAII
+ *   守卫（不用裸 `if` ⇒ 断言失败时也不把失败分配器留在全局）。
+ * ⚠ 策略开关放在**调用方的栈上**、经 `user` 传给分配器 ⇒ **无文件作用域可变状态**
+ *   （22 篇 §5）。
+ * ⚠ `XmMem_Alloc(size == 0)` 直接返回成功且不调分配器（Core 契约）⇒ 本注入器
+ *   的 size == 0 分支只服务"释放"语义。
+ */
+
+/// 注入分配器的行为策略
+struct AllocPolicy {
+    bool   failAll;   ///< true = 任何分配都失败
+    size_t failAbove; ///< > 此字节数的分配失败（`failAll` 为 false 时生效）
+};
+
+/// 注入的分配器：释放路径（size == 0）**照常放行**，否则按策略放行 / 失败
+/// @note 释放必须放行：否则失败路径上"释放已分配的块"会变成泄漏（ASan 当场判红）。
+/// @note 重分配（ptr != NULL 且 size > 0）走 `std::realloc`：失败时**原块保持有效**
+///       （这正是 `XmMem_Realloc` 的契约）。
+void* TestAlloc(void* ptr, size_t size, void* user)
+{
+    const AllocPolicy* pol = static_cast<const AllocPolicy*>(user);
+    if (size == 0u) {
+        std::free(ptr); /* 释放路径照常放行（默认分配器也是 malloc 家族） */
+        return nullptr;
+    }
+    if ((pol != nullptr) && (pol->failAll || (size > pol->failAbove))) {
+        return nullptr; /* 分配失败 ⇒ XmMem_Alloc / XmMem_Realloc 返回 XM_OOM */
+    }
+    if (ptr != nullptr) {
+        return std::realloc(ptr, size);
+    }
+    return std::malloc(size);
+}
+
+/// 分配器守卫：RAII ⇒ 离开作用域必还原（`XmMem_SetAllocator` 是进程级写）
+class AllocGuard {
+public:
+    explicit AllocGuard(AllocPolicy& policy) : policy_(&policy)
+    {
+        XmMem_SetAllocator(&TestAlloc, policy_);
+    }
+    ~AllocGuard()
+    {
+        XmMem_SetAllocator(nullptr, nullptr); /* 还原默认分配器（并清掉 user 上下文） */
+    }
+    AllocGuard(const AllocGuard&) = delete;
+    AllocGuard& operator=(AllocGuard&) = delete;
+
+private:
+    AllocPolicy* policy_;
+};
+
+/// 出参的哨兵字节模式：`0xA5` ⇒ 与"全 0"可区分（能分辨"写了 0"与"根本没写"）
+const unsigned char kSentinelByte = 0xA5u;
+
+/// 把一块内存**逐字节**填成哨兵模式
+void FillSentinel(void* dst, size_t bytes)
+{
+    std::memset(dst, static_cast<int>(kSentinelByte), bytes);
+}
+
+/// 两块内存是否逐字节相同
+bool SameBytes(const void* a, const void* b, size_t bytes)
+{
+    return std::memcmp(a, b, bytes) == 0;
+}
 
 /// 参照用的稠密矩阵（测试内的最小工具）
 struct RefMat {
@@ -240,6 +319,87 @@ void RunIndexContract(xmt::Case& c)
         XmSparse_IndexArrayFree(&dst);
         XmMem_Free(sbuf);
     }
+}
+
+/// `XmSparse_ConvertIndex` 是**零分配**入口 ⇒ `XM_OOM` 不可达（公共面不承诺该码）
+/// @note 公共头的 `@retval` 集合里**没有** `XM_OOM`（W28 撤承诺）⇒ 这条断言
+///       把"该码不可达"变成**可执行的证伪器**：一旦实现改成会分配（或引入任何
+///       分配失败路径），注入失败分配器后它就不再是 `XM_OK` ⇒ 断言转红。
+/// @note **必须有"注入确实生效"的对照**：否则"仍 XM_OK"可能只是注入没生效的空
+///       断言 ⇒ 用**确实会分配**的 `XmSparse_IndexArrayAlloc` 作对照（同一次注入
+///       下它必须 `XM_OOM`）。
+void RunConvertIndexNoAlloc(xmt::Case& c)
+{
+    /* 基线：默认分配器下转换成功且逐元素正确（读数本身也要可信） */
+    int64_t sbuf[4] = {0, 3, 7, 11};
+    int32_t dbuf[4] = {0, 0, 0, 0};
+
+    XmIndexArray src = {};
+    src.data      = sbuf;
+    src.indexType = XM_INDEX_I64;
+    src.count     = 4;
+    src.owned     = 0;
+
+    XmIndexArray dst = {};
+    dst.data      = dbuf;
+    dst.indexType = XM_INDEX_I32;
+    dst.count     = 4;
+    dst.owned     = 0;
+
+    c.Status(XmSparse_ConvertIndex(&src, &dst, XM_INDEX_I32), XM_OK,
+             "ConvertIndex 基线：默认分配器下转换成功");
+    bool baseSame = true;
+    for (int64_t i = 0; i < 4; ++i) {
+        if (dbuf[i] != static_cast<int32_t>(sbuf[i])) {
+            baseSame = false;
+        }
+    }
+    c.Check(baseSame, "ConvertIndex 基线：目标元素逐个等于源元素");
+
+    /* 注入「任何分配都失败」的分配器 ⇒ 零分配入口不受影响 */
+    {
+        AllocPolicy policy{true, static_cast<size_t>(-1)};
+        AllocGuard guard(policy);
+
+        /* 对照：确实会分配的入口在同一次注入下必须失败 ⇒ 证明注入**生效** */
+        XmIndexArray probe = {};
+        FillSentinel(&probe, sizeof probe);
+        unsigned char probeSnap[sizeof(XmIndexArray)];
+        std::memcpy(probeSnap, &probe, sizeof probeSnap);
+        c.Status(XmSparse_IndexArrayAlloc(&probe, 4, XM_INDEX_I32), XM_OOM,
+                 "注入对照：会分配的 IndexArrayAlloc 在失败分配器下返回 XM_OOM");
+        c.Check(SameBytes(probeSnap, &probe, sizeof probeSnap),
+                "注入对照：XM_OOM 时 IndexArrayAlloc 逐字节未被改动");
+
+        /* 零分配入口：仍须 XM_OK（**不是** XM_OOM） */
+        for (int64_t i = 0; i < 4; ++i) {
+            dbuf[i] = -4321;   /* 预置哨兵：证明转换真的写了目标 */
+        }
+        const XmStatus st = XmSparse_ConvertIndex(&src, &dst, XM_INDEX_I32);
+        c.Status(st, XM_OK, "分配失败 ⇒ ConvertIndex 仍返回 XM_OK（零分配入口）");
+        c.Check(st != XM_OOM, "分配失败 ⇒ ConvertIndex 不返回 XM_OOM（该码不可达）");
+        bool same = true;
+        for (int64_t i = 0; i < 4; ++i) {
+            if (dbuf[i] != static_cast<int32_t>(sbuf[i])) {
+                same = false;
+            }
+        }
+        c.Check(same, "分配失败 ⇒ ConvertIndex 仍完成逐元素转换（读数正确）");
+    }
+
+    /* 还原后行为复原（证明失败确由注入造成，不是别的东西） */
+    for (int64_t i = 0; i < 4; ++i) {
+        dbuf[i] = -4321;
+    }
+    c.Status(XmSparse_ConvertIndex(&src, &dst, XM_INDEX_I32), XM_OK,
+             "还原分配器后 ConvertIndex 仍返回 XM_OK");
+    bool restored = true;
+    for (int64_t i = 0; i < 4; ++i) {
+        if (dbuf[i] != static_cast<int32_t>(sbuf[i])) {
+            restored = false;
+        }
+    }
+    c.Check(restored, "还原分配器后 ConvertIndex 的读数与注入时逐位相同");
 }
 
 /// CSR ⇄ CSC 往返：非零元集合与值逐位相同（08 篇 §6 锚点 6）
@@ -813,6 +973,7 @@ int XmTest_SparseStorage_Run(void)
     xmt::Case c;
     c.Check(xmref::RefSelfCheck(), "参照侧自校验通过（判据自身可靠）");
     RunIndexContract(c);
+    RunConvertIndexNoAlloc(c);
     RunRoundTrip(c);
     RunAssemble(c);
     RunCooOutOfRange(c);

@@ -24,6 +24,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O607：L6 数值方法层单元测试）
+ *      2026-10-23  rev2  W28（公共承诺无背书）：补「FMM 形态的失败契约」断言 ——
+ *                        `XM_INTERP_FMM` ⇒ 返回 **`XM_NOT_IMPLEMENTED`**（与公共头
+ *                        订正后的 `@retval` 一致）**且出参未被写入**（22 篇 §3.1）
+ *                        ⇒ 把"公共头的承诺 == 实现的实际"钉成可执行的；**旧断言
+ *                        一条未删**（既有那条钉的正是同一个码 ⇒ 仍然成立）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -256,6 +261,31 @@ void RunNegPath(xmt::Case& c)
     XmInterp_Destroy(nullptr);  /* 空指针释放是安全的 */
 }
 
+/// FMM 形态的失败契约：**未接线 ≠ 能力边界** ⇒ 返回 `XM_NOT_IMPLEMENTED`
+/// @note 公共头 `XmInterp_Create` 的 `@retval` 已订正为 `XM_NOT_IMPLEMENTED`
+///       （W28：原先写的是 `XM_UNSUPPORTED` ⇒ 公共头与实现对不上）⇒ 本条断言把
+///       "公共头的承诺 == 实现的实际"钉成**可执行的**：实现一旦改回
+///       `XM_UNSUPPORTED`（或任何别的码），本条**立即转红**。
+/// @note 出参守的是"**没写**"而不是"写了 0"：出参槽的初值是一个**栈上哨兵指针**
+///       ⇒ 失败后必须**原样保留**（22 篇 §3.1）。
+void RunFmmContract(xmt::Case& c)
+{
+    const double x[4] = {0.0, 1.0, 2.0, 3.0};
+    const double y[4] = {0.0, 1.0, 4.0, 9.0};
+    XmInterp spec = {};
+    MakeSpec(&spec, static_cast<uint8_t>(XM_INTERP_FMM), 4, x, y);
+
+    /* 出参槽的哨兵：失败时必须原样保留（证明"没写"，而不是"写了 0"） */
+    XmInterp  slot = {};
+    XmInterp* out  = &slot;
+
+    c.Status(XmInterp_Create(&spec, &out), XM_NOT_IMPLEMENTED,
+             "FMM 形态返回 XM_NOT_IMPLEMENTED（与公共头的 @retval 一致）");
+    c.Check(out == &slot, "FMM 失败时出参 interp 未被写入（两段式失败契约）");
+    /* ⚠ 若本条转红（实现写了出参），**不释放** out 指向的对象：那个指针此时
+     *   不可信，强行释放会把"契约失守"变成二次崩溃 ⇒ 如实报红即可。 */
+}
+
 } /* namespace */
 
 int XmTest_NumericInterpolation_Run(void)
@@ -267,5 +297,6 @@ int XmTest_NumericInterpolation_Run(void)
     RunChebyshevFit(c);
     RunCopySemantics(c);
     RunNegPath(c);
+    RunFmmContract(c);
     return c.Report("NumericInterpolation");
 }

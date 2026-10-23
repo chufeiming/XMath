@@ -38,6 +38,13 @@
  *                             公共宏名（XM_NUMERIC_MAX_WORK_ELEMS / _NODES，定义在
  *                             numeric/chebyshev）；并按裁定二订正 rev2 条目「分配失败
  *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
+ *      2026-10-23  rev4  W28（公共承诺无背书）：`XmInterp_Create` 的 `@retval` 由
+ *                             `XM_UNSUPPORTED` 订正为 `XM_NOT_IMPLEMENTED` —— 公共头
+ *                             承诺的码与实现不一致（实现自 rev1 起即返回
+ *                             `XM_NOT_IMPLEMENTED`，且有在册断言钉住）⇒ 按 03 篇的
+ *                             错误码语义订正：**未接线 ≠ 能力边界**（FMM 是"逻辑尚未
+ *                             接线"的形态，不是"能力边界"）⇒ **只改注释 ⇒ ABI 零漂移**；
+ *                             **实现不动**，既往在册断言不受影响
  *============================================================================*/
 #ifndef XMATH_NUMERIC_INTERPOLATION_H
 #define XMATH_NUMERIC_INTERPOLATION_H
@@ -98,7 +105,7 @@ typedef struct XmInterpResult {
  * @retval XM_BAD_PARAM spec / out 为空；structSize 不匹配；n <= 0；x / y 为空；
  *                节点非严格递增；数据含 NaN；**n > XM_NUMERIC_MAX_WORK_ELEMS**；或
  *                **形态为 XM_INTERP_CHEBYSHEV 且 n > XM_NUMERIC_MAX_NODES**。
- * @retval XM_UNSUPPORTED 请求的形态本版未实现（XM_INTERP_FMM）。
+ * @retval XM_NOT_IMPLEMENTED 请求的形态本版未实现（XM_INTERP_FMM）。
  * @retval XM_OOM 系数缓冲分配失败。
  * @note 对象持有节点与数据的**自有副本** ⇒ 调用方可在返回后释放原缓冲。
  * @note 系数缓冲走 `XmMem`（01 篇 §5：禁裸 new/delete）。
