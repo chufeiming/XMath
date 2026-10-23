@@ -55,7 +55,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace {
 
@@ -80,22 +79,32 @@ bool IsPrimeU64(uint64_t n)
 }
 
 /// 完备分解（uint64）：返回**带重数**的因子列表（未排序）
-XmStatus DecomposeU64(uint64_t n, std::vector<uint64_t>* out)
+XmStatus DecomposeU64(uint64_t n, xm::numtheory::XmI_Buffer<uint64_t>* out)
 {
     if (n < 2u) {
         return XM_OK; /* 1 的分解是空集 */
     }
-    (void)xm::numtheory::XmI_TrialDivideSmallU64(&n, kXmTrialLimit, out);
-    std::vector<uint64_t> work;
-    work.push_back(n);
-    while (!work.empty()) {
-        const uint64_t m = work.back();
-        work.pop_back();
+    uint32_t found = 0u;
+    XmStatus st = xm::numtheory::XmI_TrialDivideSmallU64(&n, kXmTrialLimit, out, &found);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    xm::numtheory::XmI_Buffer<uint64_t> work;
+    st = work.PushBack(n);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    while (work.Size() > 0u) {
+        const uint64_t m = work.Data()[work.Size() - 1u];
+        work.Truncate(work.Size() - 1u);
         if (m < 2u) {
             continue;
         }
         if (IsPrimeU64(m)) {
-            out->push_back(m);
+            st = out->PushBack(m);
+            if (!XM_SUCCEEDED(st)) {
+                return st;
+            }
             continue;
         }
         uint64_t d = 0u;
@@ -106,8 +115,14 @@ XmStatus DecomposeU64(uint64_t n, std::vector<uint64_t>* out)
         if ((d <= 1u) || (d >= m)) {
             return XM_CONVERGENCE;
         }
-        work.push_back(d);
-        work.push_back(m / d);
+        st = work.PushBack(d);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
+        st = work.PushBack(m / d);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
     }
     return XM_OK;
 }
@@ -141,14 +156,14 @@ XmStatus XmNumberTheory_Factor(const XmBigInt n, XmBigInt* factors, int32_t cap,
         return XM_UNSUPPORTED;
     }
 
-    std::vector<uint64_t> raw;
+    xm::numtheory::XmI_Buffer<uint64_t> raw;
     st = DecomposeU64(value, &raw);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    std::sort(raw.begin(), raw.end());
+    std::sort(raw.Data(), raw.Data() + raw.Size());
 
-    const int32_t need = static_cast<int32_t>(raw.size());
+    const int32_t need = static_cast<int32_t>(raw.Size());
     if (cap == 0) {
         /* 查询模式：只给需求数（与 XmBigInt_ToStr 的房规一致） */
         *count = need;
@@ -162,7 +177,11 @@ XmStatus XmNumberTheory_Factor(const XmBigInt n, XmBigInt* factors, int32_t cap,
     }
 
     /* 先在局部建好全部句柄，全部成功后才拷进调用方数组（失败不留半成品） */
-    std::vector<XmBigInt> handles(static_cast<size_t>(need), nullptr);
+    xm::numtheory::XmI_Buffer<XmBigInt> handles;
+    st = handles.Resize(static_cast<size_t>(need));
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
     for (int32_t i = 0; i < need; ++i) {
         const XmStatus st2 = XmBigInt_FromU64(raw[static_cast<size_t>(i)], &handles[static_cast<size_t>(i)]);
         if (!XM_SUCCEEDED(st2)) {

@@ -9,9 +9,11 @@
  *  说明:
  *      **R1 阈值比较用「十进制串」而不是「硬编码常量」**：确定性阈值
  *      `3317044064679887385961981`（≈3.317×10²⁴）**装不进 64 位**，而本层的
- *      输入类型 `XmBigInt` 在内置回退构型下也只有 64 位 ⇒ 用数值常量比较根本
- *      写不出来。用**十进制串的字典序比较**（先比长度、再比字符）则与位宽无关，
- *      且在 L0-Arith 将来接入多精度后端时**自动继续有效**（不需要改代码）。
+ *      输入类型 `XmBigInt` 的幅值上限是 **65536 位**（`XmBigInt_MaxBits`）⇒ 用
+ *      数值常量比较根本写不出来。用**十进制串的字典序比较**（先比长度、再比字符）
+ *      则与位宽无关，且在 L0-Arith 将来接入多精度后端时**自动继续有效**（不需要
+ *      改代码）。⚠ **2026-10-23 订正**：原文写「`XmBigInt` 在内置回退构型下也
+ *      只有 64 位」⇒ 与实现不符（65536 位）⇒ 本轮按实现订正。
  *
  *      **R2 阈值内是「证明」，阈值上是「概率」，两者不可混标**：阈值内用 12
  *      底数集的强 Miller–Rabin —— 该底数集在阈值内给出**证明性**判定 ⇒
@@ -48,44 +50,48 @@
 #include "XMath/NumberTheory/Prime.h"
 
 #include <cstddef>
-#include <string>
-#include <vector>
 
 namespace {
 
 /// 确定性 Miller–Rabin（12 底数集）的证明性阈值（十进制串）
 /// @note 该常量的**确切出处与年份未直接验证**（05 篇 §4.1 纪律 1 已作同样登记）。
-const char* const kXmMrThreshold = "3317044064679887385961981";
+constexpr char kXmMrThreshold[] = "3317044064679887385961981";
 
 /// 十进制串比较（无前导零、无符号）：先比长度，再比字典序
-int32_t CompareDecimal(const std::string& a, const std::string& b)
+int32_t CompareDecimal(const char* a, size_t alen, const char* b, size_t blen)
 {
-    if (a.size() != b.size()) {
-        return (a.size() < b.size()) ? -1 : 1;
+    if (alen != blen) {
+        return (alen < blen) ? -1 : 1;
     }
-    if (a < b) {
-        return -1;
-    }
-    if (a > b) {
-        return 1;
+    for (size_t i = 0; i < alen; ++i) {
+        if (a[i] != b[i]) {
+            return (a[i] < b[i]) ? -1 : 1;
+        }
     }
     return 0;
 }
 
-/// 取整数的十进制串（不带符号、不带结尾 '\0'；失败不写 out）
-XmStatus BigToDecimal(const XmBigInt v, std::string* out)
+/// 取整数的十进制串（不带符号；缓冲末位补 '\0'；失败不写 out）
+/// @note 十进制串的**长度由输入幅值决定**（输入幅值上限 65536 位 ⇒ 十进制最多
+///       约 19729 位）⇒ 申请量**随输入增长** ⇒ 走层内缓冲（Core 分配原语）⇒
+///       失败返回 XM_OOM。
+XmStatus BigToDecimal(const XmBigInt v, xm::numtheory::XmI_Buffer<char>* out)
 {
     size_t len = 0u;
     XmStatus st = XmBigInt_ToStr(v, nullptr, 0u, &len);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    std::vector<char> buf(len + 1u, '\0');
-    st = XmBigInt_ToStr(v, buf.data(), len, &len);
+    st = out->Resize(len + 1u);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    out->assign(buf.data(), len);
+    st = XmBigInt_ToStr(v, out->Data(), len, &len);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    out->Data()[len] = '\0';
+    out->Truncate(len);
     return XM_OK;
 }
 
@@ -107,20 +113,21 @@ XmStatus XmNumberTheory_IsPrime(const XmBigInt n, int32_t* is_prime, XmCert* cer
     if (sign == 0) {
         return XM_BAD_PARAM; /* 0 既非素也非合数 */
     }
-    std::string dec;
+    xm::numtheory::XmI_Buffer<char> dec;
     st = BigToDecimal(n, &dec);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    if (dec == "1") {
+    if ((dec.Size() == 1u) && (dec[0] == '1')) {
         return XM_BAD_PARAM;
     }
     xm::numtheory::XmIBigInt value;
-    st = xm::numtheory::XmI_BigFromDecimal(dec.c_str(), &value);
+    st = xm::numtheory::XmI_BigFromDecimal(dec.Data(), &value);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    const bool deterministic = (CompareDecimal(dec, kXmMrThreshold) < 0);
+    const bool deterministic =
+        (CompareDecimal(dec.Data(), dec.Size(), kXmMrThreshold, sizeof(kXmMrThreshold) - 1u) < 0);
     int32_t verdict = 0;
     if (deterministic) {
         st = xm::numtheory::XmI_IsPrimeDeterministic(value, &verdict);

@@ -237,7 +237,7 @@ int XmTest_NumberTheoryContract_Run(void)
     /* ── ②' 共享基底 vs **另一份实现**（L0-Arith 公共 XmBigInt）────────────
      * A-043 的教训：两条 Bernoulli 路径共用同一份内部基底 ⇒ 基底出错会让两条
      * 路径**同时**错 ⇒ 路径互校失去意义。故基底必须有**独立实现**兜底。
-     * 本段用 L0-Arith 的公共 `XmBigInt`（**另一份实现**：64 位字、内置回退后端）
+     * 本段用 L0-Arith 的公共 `XmBigInt`（**另一份实现**：64 位字）
      * 复算加减乘除模与 gcd（Euclid 口径，与被测的 Stein 不同族）⇒ 失效模式
      * 不同源，交叉校验才有效。 */
     {

@@ -23,10 +23,11 @@
  *      精确计算结果的一次正确舍入除法。两者共享**同一条递推**与**同一个能力
  *      边界** ⇒ 不可能出现「精确值对、f64 值错」的半漂移状态。
  *
- *      **R3 能力边界可预知（先查后用）**：本层的精确值必须落在 L0-Arith 的表示
- *      能力内（`XmBigInt` / `XmRational` 的幅值上限由 `XmBigInt_MaxBits` 决定，
- *      内置回退构型为 64 位）⇒ 存在一个**最大的可表示下标** `n_max`，超过它
- *      的 B_n 的分子装不进 `XmRational`。该下标由 `XmNumberTheory_BernoulliMaxIndex`
+ *      **R3 能力边界可预知（先查后用）**：本层的**公共**精确值必须装进 L0-Arith 的
+ *      `XmRational`（其分子/分母上限**恒为 64 位**——与 `XmBigInt` 的幅值上限
+ *      （由 `XmBigInt_MaxBits` 报告）是**两个不同的上限**，不可混写）⇒ 存在一个
+ *      **最大的可表示下标** `n_max`，超过它的 B_n 的分子装不进 `XmRational`。
+ *      该下标由 `XmNumberTheory_BernoulliMaxIndex`
  *      **显式查询**给出（04 篇 §4.3 纪律 5 第 3 条的同一手法：把降级变成可预知
  *      的，而不是运行期意外），超界时两个入口返回 `XM_UNSUPPORTED`（表示能力
  *      边界，**不是**"算坏了"）。
@@ -113,7 +114,7 @@ extern "C" {
  * @retval XM_BAD_PARAM n 为负或 out 为空。
  * @retval XM_UNSUPPORTED n 超出本构型的表示能力边界（见
  *         `XmNumberTheory_BernoulliMaxIndex`）：B_n 的分子装不进 `XmRational`。
- * @retval XM_OOM       尾数分配失败。
+ * @retval XM_OOM       内存分配失败（层内动态缓冲的申请失败）。
  * @note **约定**：B_1 = -1/2（第一约定，见 `XM_BERNOULLI_B1_NUM`）；B_0 = 1；
  *       B_{2k+1} = 0（k >= 1）。
  * @note **精确性**：结果恒为精确有理数（分子分母互素、分母为正），误差恒为 0 ⇒
@@ -138,7 +139,7 @@ XmStatus XmNumberTheory_BernoulliNum(int32_t n, XmRational* out);
  * @retval XM_UNSUPPORTED n 超出本构型的表示能力边界（与
  *         `XmNumberTheory_BernoulliNum` **逐点同一边界**：同一个 n 在两个入口上
  *         要么都成功、要么都 `XM_UNSUPPORTED`）。
- * @retval XM_OOM       尾数分配失败。
+ * @retval XM_OOM       内存分配失败（层内动态缓冲的申请失败）。
  * @note **误差语义**：`err` 是**上界**，语义为「与数学真值之差 ≤ 界」；调用方按
  *       D-22 的**有效上界 = max(err.abs, err.rel × |value|)** 取宽松者判定
  *       （**不得**只读 `err.abs` 当作总上界）。
@@ -168,6 +169,7 @@ XmStatus XmNumberTheory_BernoulliF64(int32_t n, double* value, XmErrBound* err);
  * @param[out] max_index 可精确表示的最大下标 n（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM max_index 为空。
+ * @retval XM_OOM       内存分配失败（层内动态缓冲的申请失败）。
  * @note 该查询把「B_n 装不进 `XmRational`」这件事变成**调用前即可知**的常量
  *       （04 篇 §4.3 纪律 5 第 3 条的同一手法）⇒ 调用方可以在请求前判断会不会
  *       拿到 `XM_UNSUPPORTED`，而不必靠试错。
@@ -175,7 +177,9 @@ XmStatus XmNumberTheory_BernoulliF64(int32_t n, double* value, XmErrBound* err);
  *       表示」，**不是**「`B_m` 恰好可表示」——若某个下标先装不下，扫描即在此
  *       停止，其后即使能装下也不计入承诺（连续前缀比"逐点可表示"更强 ⇒ 调用方
  *       拿 `n ≤ m` 即可保证成功）。
- * @note 上界随 L0-Arith 的表示能力变化（内置回退构型为 64 位幅值）；本函数
+ * @note 上界取决于 L0-Arith 的 `XmRational` 分子/分母上限（**恒为 64 位**），
+ *       **不**取决于 `XmBigInt` 的幅值上限（由 `XmBigInt_MaxBits` 报告）；
+ *       本函数
  *       **每次调用实测**而非查表 ⇒ 与 `XmNumberTheory_BernoulliNum` 的实际
  *       行为严格一致（不会出现"查表说行、实调用失败"的错位）。
  * @see XmNumberTheory_BernoulliNum()

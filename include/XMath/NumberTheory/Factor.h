@@ -71,7 +71,9 @@ extern "C" {
  * @retval XM_BAD_PARAM n ≤ 0、count 为空、cert 为空、cap < 0，或 cap > 0 而 factors 为空。
  * @retval XM_OVERFLOW  容量不足（`cap > 0` 且小于需求数；此时 `*count` 写入**需求数**，
  *         `factors` **不写**）。
- * @retval XM_UNSUPPORTED n 的幅值超出本构型的分解能力边界（内置构型为 64 位）。
+ * @retval XM_UNSUPPORTED n 的幅值超出本构型的分解能力边界（**分解核走 64 位定点**
+ *         ⇒ 可分解的输入域是 64 位；⚠ 这**不是** `XmBigInt` 的幅值上限——后者由
+ *         `XmBigInt_MaxBits` 报告，**远大于** 64 位）。
  * @retval XM_CONVERGENCE 迭代预算耗尽仍未分解（**不表示**"是素数"）。
  * @retval XM_OOM       内存分配失败。
  * @note **两段式用法**：先以 `cap = 0` 查询 `*count`（**查询模式返回 XM_OK**，

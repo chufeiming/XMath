@@ -59,6 +59,7 @@ add_executable(xmath_tests
     Unit/NumberTheory/TestNumberTheoryBernoulli.cpp
     Unit/NumberTheory/TestNumberTheoryPrimality.cpp
     Unit/NumberTheory/TestNumberTheoryFactor.cpp
+    Unit/NumberTheory/TestNumberTheoryAllocFailure.cpp
     Unit/Sparse/TestSparseContract.cpp
     Unit/Sparse/TestSparseStorage.cpp
     Unit/Sparse/TestSparseGraph.cpp

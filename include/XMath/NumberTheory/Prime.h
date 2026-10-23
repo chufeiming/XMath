@@ -72,10 +72,11 @@ extern "C" {
  *       可给，按 03 篇 §3.1 不得以 0 冒充精确）。
  * @note **本入口不返回 `XM_CERT_INCONCLUSIVE`**：在能力边界内判定必有结论，
  *       "不知道"由 `XM_CERT_UNVERIFIED` 表达。
- * @note **能力边界**：本构型的幅值上限由 L0-Arith 决定（内置回退为 64 位）⇒
- *       可表示的 n 全部落在**确定性区间**内 ⇒ 实际返回的 `cert` 恒为
- *       `XM_CERT_EXACT`。幅值超出时返回 `XM_UNSUPPORTED`（能力缺失，**不是**
- *       "判为合数"）。
+ * @note **能力边界**：本构型的幅值上限由 L0-Arith 决定（由 `XmBigInt_MaxBits`
+ *       报告）⇒ **可表示的 n 可以越过确定性阈值**（见 `@note 概率区间`）⇒
+ *       越过时走 BPSW 概率路径 ⇒ 可能返回 `XM_CERT_UNVERIFIED`（**不得**假定
+ *       `cert` 恒为 `XM_CERT_EXACT`）。幅值超出时返回 `XM_UNSUPPORTED`（能力
+ *       缺失，**不是**"判为合数"）。
  * @note **结论与证书必须成对读**：`is_prime` 是**结论**（0/1），`cert` 是**该结论
  *       的可判定性**；二者组合起来才是完整信息（03 篇 §4）：
  *       | 结论 | 证书 | 含义 |

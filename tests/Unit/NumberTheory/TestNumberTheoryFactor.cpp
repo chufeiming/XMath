@@ -34,7 +34,8 @@
  *      的需求数一致。
  *
  *      **R7 rho 的迭代预算是硬上限，超限不得当成"素数"（05 篇 §6 锚点 10 的
- *      可达部分）**：公共入口的预算固定为 2^20，在 64 位构型下**不可达**，故
+ *      可达部分）**：公共入口的预算固定为 2^20，而**分解核走 uint64 定点**
+ *      （公共入口的**输入域即 64 位**）⇒ 对该输入域而言预算**不可达**，故
  *      取**白盒**形态——直接给层内核一个极小预算，断言它**返回"没找到"**
  *      （而不是"这是素数"）。
  *------------------------------------------------------------------------------
@@ -49,6 +50,10 @@
  *      2026-10-22  rev1  初版（L1 数论第一批切片：分解套件）
  *      2026-10-22  rev2  补判据侧覆盖空洞：因子素性回验、随机化试验、
  *                       rho 迭代预算的上限语义
+ *      2026-10-23  rev3  补锚点 11：> 64 位输入的**能力边界**（`XM_UNSUPPORTED`
+ *                       + 不写出参）——该锚点原先因"L0 幅值上限只有 64 位 ⇒ 造不出
+ *                       这种输入"而被记为「不可达」，**多字后端落地后已可达**
+ *                       （W22-2；05 篇 §5 / §7.10.8 已按此重估）
  *============================================================================*/
 #include "Framework/Case.h"
 #include "NumberTheoryTestUtil.hpp"
@@ -289,6 +294,40 @@ int XmTest_NumberTheoryFactor_Run(void)
                  "分解: 非零容量配空因子缓冲 ⇒ 坏参数");
         c.Check(count == -1, "分解: 负路径不改写 count");
         (void)XmBigInt_Release(two);
+
+        /* ⚠ W22-2（2026-10-23）：> 64 位输入的**能力边界**（05 篇 §6 锚点 11）。
+         * 该锚点原先被记为「本构型不可达」，理由是"L0 的幅值上限只有 64 位 ⇒ 造不出
+         * 这种输入"——**多字后端落地后该前提已失效**（`XmBigInt_MaxBits` 实测 65536
+         * 位）⇒ 现在**造得出来** ⇒ 锚点**可达**、必须被断言：分解核走 uint64 定点 ⇒
+         * 幅值超出 64 位 ⇒ 返回 `XM_UNSUPPORTED`（**能力缺失**，与"分解不出来"的
+         * `XM_CONVERGENCE` 可区分）且**不写任何出参**（22 篇 §3.1）。
+         * 判定点在**查询模式分支之前** ⇒ cap == 0 与 cap > 0 两种模式都适用。 */
+        {
+            const char* const kWide[] = {
+                "36893488147419103232", /* 2^65（偶数 ⇒ 合数），65 位 */
+                "73786976294838206464", /* 2^66（偶数 ⇒ 合数），67 位 */
+            };
+            for (const char* s : kWide) {
+                XmBigInt v = xmnumtest::XmTestNum_MakeBig(s);
+                char msg[176];
+                std::snprintf(msg, sizeof msg, "分解: n=%s（>64 位）可构造", s);
+                c.Check(v != nullptr, msg);
+                if (v == nullptr) {
+                    continue;
+                }
+                count = -1;
+                cert = XM_CERT_INCONCLUSIVE;
+                std::snprintf(msg, sizeof msg,
+                              "分解: n=%s（>64 位）⇒ 能力边界 XM_UNSUPPORTED（不是 XM_CONVERGENCE）",
+                              s);
+                c.Status(XmNumberTheory_Factor(v, nullptr, 0, &count, &cert), XM_UNSUPPORTED, msg);
+                std::snprintf(msg, sizeof msg, "分解: n=%s（>64 位）失败时不改写 count", s);
+                c.Check(count == -1, msg);
+                std::snprintf(msg, sizeof msg, "分解: n=%s（>64 位）失败时不改写 cert", s);
+                c.Check(cert == XM_CERT_INCONCLUSIVE, msg);
+                (void)XmBigInt_Release(v);
+            }
+        }
     }
 
     /* ── ⑤ 确定性：两次调用给出逐项相同的因子序列 ────────────────────────── */
@@ -426,8 +465,9 @@ int XmTest_NumberTheoryFactor_Run(void)
     }
 
     /* ── ⑦ rho 的迭代预算：超限必须返回"没找到"，不得当成"素数"────────────
-     * 05 篇 §6 锚点 10 的**可达部分**：公共入口的预算固定为 2^20，在 64 位构型
-     * 下不可达 ⇒ 取白盒形态，直接给层内核一个极小预算。 */
+     * 05 篇 §6 锚点 10 的**可达部分**：公共入口的预算固定为 2^20，而**分解核走
+     * uint64 定点**（公共入口的**输入域即 64 位**）⇒ 对该输入域而言不可达
+     * ⇒ 取白盒形态，直接给层内核一个极小预算。 */
     {
         uint64_t found = 0u;
         const uint64_t n = 1000003ULL * 1000033ULL;

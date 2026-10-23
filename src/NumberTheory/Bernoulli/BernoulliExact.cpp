@@ -28,7 +28,9 @@
  *      约定、交叉路径用第二约定"这种**最容易被忽略**的静默分歧。
  *
  *      **R4 能力边界是「公共表示装得下」，且可预知**：公共面用 `XmRational`
- *      （L0-Arith 的幅值上限 64 位）⇒ B_n 的**约分后**分子/分母必须装得下。
+ *      （其分子/分母上限**恒为 64 位**——与 `XmBigInt` 的幅值上限（由
+ *      `XmBigInt_MaxBits` 报告）是**两个不同的上限**，不可混写）⇒ B_n 的**约分后**
+ *      分子/分母必须装得下。
  *      装不下 ⇒ `XM_UNSUPPORTED`（表示能力边界，**不是**"算错了"），且该边界
  *      由 `XmNumberTheory_BernoulliMaxIndex` **显式查询**给出。
  *
@@ -52,7 +54,6 @@
 #include "XMath/NumberTheory/Bernoulli.h"
 
 #include <cstddef>
-#include <vector>
 
 namespace xm {
 namespace numtheory {
@@ -76,7 +77,7 @@ XmStatus ReduceFraction(XmIBigInt num, XmIBigInt den, XmIBigInt* out_num, XmIBig
             return st2;
         }
         out_num->sign = 0;
-        out_num->mag.clear();
+        out_num->len = 0u;
         return XM_OK;
     }
     /* ⚠ **两次除法必须用四组独立变量**：分子与分母各要「商 + 余数」，
@@ -100,18 +101,17 @@ XmStatus ReduceFraction(XmIBigInt num, XmIBigInt den, XmIBigInt* out_num, XmIBig
     if (!XmI_BigIsZero(den_r)) {
         return XM_NUMERIC;
     }
-    *out_num = num_q;
-    *out_den = den_q;
+    XmI_BigCopyValue(num_q, out_num);
+    XmI_BigCopyValue(den_q, out_den);
     return XM_OK;
 }
-
 /// **递推的一步**：把序列从 B_0..B_{m-1} 推进到 B_0..B_m
 /// @param[in,out] nums   分子序列（未约分口径；元素 [0..m-1] 已是 B_0..B_{m-1}）
 /// @param[in,out] common 公共分母（未约分口径；口径为 (m+1)!）
 /// @note 递推式（生成函数恒等式 `Σ_{k=0}^{m} C(m+1,k) B_k = 0`）：
 ///       `S = Σ_{k=0}^{m-1} C(m+1,k)·N[k]`、`B_m = -S / ((m+1)·D)`；
 ///       新公共分母 `D' = (m+1)·D`，旧分子整体乘 `(m+1)`，新分子 `N[m] = -S`。
-XmStatus BernoulliStep(std::vector<XmIBigInt>* nums, XmIBigInt* common, int32_t m)
+XmStatus BernoulliStep(XmI_Buffer<XmIBigInt>* nums, XmIBigInt* common, int32_t m)
 {
     /* 二项式系数用**连乘递推**（C(m+1,k+1) = C(m+1,k)·(m+1-k)/(k+1)）⇒ 每步
      * O(m) 次大整数乘/除，而不是每个 k 重算一遍（O(m²)） */
@@ -136,7 +136,7 @@ XmStatus BernoulliStep(std::vector<XmIBigInt>* nums, XmIBigInt* common, int32_t 
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
-        sum = t2;
+        XmI_BigCopyValue(t2, &sum);
         if (k + 1 < m) {
             XmIBigInt num;
             st = XmI_BigFromU64(static_cast<uint64_t>(m) + 1u - static_cast<uint64_t>(k), &num);
@@ -162,7 +162,7 @@ XmStatus BernoulliStep(std::vector<XmIBigInt>* nums, XmIBigInt* common, int32_t 
             if (!XmI_BigIsZero(r)) {
                 return XM_NUMERIC; /* 整除失败 ⇒ 内部不变量被破坏 */
             }
-            comb = q;
+            XmI_BigCopyValue(q, &comb);
         }
     }
     XmIBigInt scale;
@@ -176,20 +176,20 @@ XmStatus BernoulliStep(std::vector<XmIBigInt>* nums, XmIBigInt* common, int32_t 
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
-        (*nums)[static_cast<size_t>(k)] = t2;
+        XmI_BigCopyValue(t2, &(*nums)[static_cast<size_t>(k)]);
     }
     XmIBigInt negsum;
     st = XmI_BigSub(XmIBigInt(), sum, &negsum);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    (*nums)[static_cast<size_t>(m)] = negsum;
+    XmI_BigCopyValue(negsum, &(*nums)[static_cast<size_t>(m)]);
     XmIBigInt newcommon;
     st = XmI_BigMul(*common, scale, &newcommon);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    *common = newcommon;
+    XmI_BigCopyValue(newcommon, common);
     return XM_OK;
 }
 
@@ -238,9 +238,13 @@ XmStatus XmI_BernoulliExact(int32_t n, XmIBigInt* num, XmIBigInt* den)
 
     /* ── 主路径：公共分母口径的递推 ───────────────────────────────────────── */
     /* D = 公共分母（口径 (n+1)!，不约分）；N[k] = B_k 在该口径下的分子 */
-    std::vector<XmIBigInt> numers(static_cast<size_t>(n) + 1u);
+    XmI_Buffer<XmIBigInt> numers;
+    XmStatus st = numers.Resize(static_cast<size_t>(n) + 1u);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
     XmIBigInt common;
-    XmStatus st = XmI_BigFromU64(1u, &common);
+    st = XmI_BigFromU64(1u, &common);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
@@ -257,21 +261,37 @@ XmStatus XmI_BernoulliExact(int32_t n, XmIBigInt* num, XmIBigInt* den)
     return ReduceFraction(numers[static_cast<size_t>(n)], common, num, den);
 }
 
-int32_t XmI_BernoulliMaxFittingIndex(void)
+XmStatus XmI_BernoulliMaxFittingIndex(int32_t* max_index)
 {
     /* 单趟递推：从 B_0 起逐个检查"约分后能否装进 64 位"，遇到第一个装不下的
      * 就停 ⇒ 上界是**连续前缀**（承诺 B_0..B_max 全部可精确表示）。 */
-    constexpr int32_t kScanCap = 512; /* 扫描上限：防止实现有 bug 时无限膨胀 */
-    std::vector<XmIBigInt> nums(static_cast<size_t>(kScanCap) + 1u);
-    XmIBigInt common;
-    if (XmI_BigFromU64(1u, &common) != XM_OK) {
-        return 0;
+    if (max_index == nullptr) {
+        return XM_BAD_PARAM;
     }
-    if (XmI_BigFromU64(1u, &nums[0]) != XM_OK) {
-        return 0;
+    constexpr int32_t kScanCap = 512; /* 扫描上限：防止实现有 bug 时无限膨胀 */
+    XmI_Buffer<XmIBigInt> nums;
+    XmStatus st = nums.Resize(1u);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    XmIBigInt common;
+    st = XmI_BigFromU64(1u, &common);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    st = XmI_BigFromU64(1u, &nums[0]);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
     }
     int32_t last = 0;
     for (int32_t m = 1; m <= kScanCap; ++m) {
+        /* 序列按需增长（懒分配）⇒ 扫描实际停在"装不进 64 位"处时只付已用那么多 */
+        st = nums.Resize(static_cast<size_t>(m) + 1u);
+        if (!XM_SUCCEEDED(st)) {
+            /* ⚠ **分配失败必须上报**，**不可**当成"扫描到此为止"⇒ 否则公共入口
+             * 会把"内存不足"伪装成"能力上界 = 0"（22 篇 §3.1 的失败语义）。 */
+            return st;
+        }
         if (BernoulliStep(&nums, &common, m) != XM_OK) {
             break; /* 内部能力边界（尾数上限）⇒ 前缀到此为止 */
         }
@@ -290,7 +310,8 @@ int32_t XmI_BernoulliMaxFittingIndex(void)
         }
         last = m;
     }
-    return last;
+    *max_index = last;
+    return XM_OK;
 }
 
 XmStatus XmI_BernoulliViaTangent(int32_t n, XmIBigInt* num, XmIBigInt* den)
@@ -334,31 +355,39 @@ XmStatus XmI_BernoulliViaTangent(int32_t n, XmIBigInt* num, XmIBigInt* den)
 
     /* ── Entringer 三角：E(0,0)=1；E(n,0)=0 (n>=1)；E(n,k)=E(n,k-1)+E(n-1,n-k) ── */
     const int32_t last = n - 1; /* 需要 T_{n-1}（n = 2m ⇒ n-1 = 2m-1） */
-    std::vector<XmIBigInt> row(1u);
+    XmI_Buffer<XmIBigInt> row;
+    XmStatus st = row.Resize(1u);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
     row[0].sign = 1;
-    row[0].mag.push_back(1u);
+    row[0].mag[0] = 1u;
+    row[0].len = 1u;
     XmIBigInt tangent; /* T_last */
     for (int32_t r = 1; r <= last; ++r) {
-        std::vector<XmIBigInt> next(static_cast<size_t>(r) + 1u);
+        XmI_Buffer<XmIBigInt> next;
+        st = next.Resize(static_cast<size_t>(r) + 1u);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
         next[0].sign = 0;
-        next[0].mag.clear();
+        next[0].len = 0u;
         for (int32_t k = 1; k <= r; ++k) {
             XmIBigInt sum;
-            XmStatus st = XmI_BigAdd(next[static_cast<size_t>(k - 1)], row[static_cast<size_t>(r - k)],
-                                     &sum);
+            st = XmI_BigAdd(next[static_cast<size_t>(k - 1)], row[static_cast<size_t>(r - k)], &sum);
             if (!XM_SUCCEEDED(st)) {
                 return st;
             }
-            next[static_cast<size_t>(k)] = sum;
+            XmI_BigCopyValue(sum, &next[static_cast<size_t>(k)]);
         }
-        row = next;
-        tangent = row[static_cast<size_t>(r)];
+        row.Swap(next);
+        XmI_BigCopyValue(row[static_cast<size_t>(r)], &tangent);
     }
 
     /* B_{2m} = (-1)^{m-1} · 2m · T_{2m-1} / (2^{2m} · (2^{2m}-1)) */
     const int32_t m = n / 2;
     XmIBigInt two_m;
-    XmStatus st = XmI_BigFromU64(static_cast<uint64_t>(n), &two_m);
+    st = XmI_BigFromU64(static_cast<uint64_t>(n), &two_m);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
@@ -374,7 +403,7 @@ XmStatus XmI_BernoulliViaTangent(int32_t n, XmIBigInt* num, XmIBigInt* den)
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
-        numer = neg;
+        XmI_BigCopyValue(neg, &numer);
     }
     XmIBigInt p;
     st = XmI_BigFromU64(2u, &p);
@@ -438,6 +467,5 @@ XmStatus XmNumberTheory_BernoulliMaxIndex(int32_t* max_index)
     if (max_index == nullptr) {
         return XM_BAD_PARAM;
     }
-    *max_index = xm::numtheory::XmI_BernoulliMaxFittingIndex();
-    return XM_OK;
+    return xm::numtheory::XmI_BernoulliMaxFittingIndex(max_index);
 }

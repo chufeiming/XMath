@@ -83,6 +83,7 @@ int XmTest_NumberTheoryContract_Run(void);
 int XmTest_NumberTheoryBernoulli_Run(void);
 int XmTest_NumberTheoryPrimality_Run(void);
 int XmTest_NumberTheoryFactor_Run(void);
+int XmTest_NumberTheoryAllocFailure_Run(void);
 int XmTest_SparseContract_Run(void);
 int XmTest_SparseStorage_Run(void);
 int XmTest_SparseGraph_Run(void);
@@ -166,6 +167,7 @@ int main(int argc, char** argv)
         {"NumberTheoryBernoulli", XmTest_NumberTheoryBernoulli_Run},
         {"NumberTheoryPrimality", XmTest_NumberTheoryPrimality_Run},
         {"NumberTheoryFactor", XmTest_NumberTheoryFactor_Run},
+        {"NumberTheoryAllocFailure", XmTest_NumberTheoryAllocFailure_Run},
         {"SparseContract", XmTest_SparseContract_Run},
         {"SparseStorage", XmTest_SparseStorage_Run},
         {"SparseGraph", XmTest_SparseGraph_Run},

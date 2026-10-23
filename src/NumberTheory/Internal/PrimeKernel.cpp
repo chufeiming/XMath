@@ -45,7 +45,6 @@
 #include "NumberTheory/Internal/Types.hpp"
 
 #include <cstddef>
-#include <vector>
 
 namespace xm {
 namespace numtheory {
@@ -125,10 +124,10 @@ XmStatus MatMul(const Mat2& x, const Mat2& y, const XmIBigInt& n, Mat2* out)
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    out->a00 = t0;
-    out->a01 = t2;
-    out->a10 = t1;
-    out->a11 = t3;
+    XmI_BigCopyValue(t0, &out->a00);
+    XmI_BigCopyValue(t2, &out->a01);
+    XmI_BigCopyValue(t1, &out->a10);
+    XmI_BigCopyValue(t3, &out->a11);
     return XM_OK;
 }
 
@@ -149,7 +148,11 @@ XmStatus MatPow(const Mat2& base, const XmIBigInt& exp, const XmIBigInt& n, Mat2
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    Mat2 b = base;
+    Mat2 b;
+    XmI_BigCopyValue(base.a00, &b.a00);
+    XmI_BigCopyValue(base.a01, &b.a01);
+    XmI_BigCopyValue(base.a10, &b.a10);
+    XmI_BigCopyValue(base.a11, &b.a11);
     const int32_t bits = XmI_BigBitLength(exp);
     for (int32_t i = bits - 1; i >= 0; --i) {
         Mat2 sq;
@@ -157,7 +160,10 @@ XmStatus MatPow(const Mat2& base, const XmIBigInt& exp, const XmIBigInt& n, Mat2
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
-        acc = sq;
+        XmI_BigCopyValue(sq.a00, &acc.a00);
+        XmI_BigCopyValue(sq.a01, &acc.a01);
+        XmI_BigCopyValue(sq.a10, &acc.a10);
+        XmI_BigCopyValue(sq.a11, &acc.a11);
         const uint32_t idx = static_cast<uint32_t>(i);
         const uint32_t word = idx / 32u;
         const uint32_t off = idx % 32u;
@@ -167,10 +173,16 @@ XmStatus MatPow(const Mat2& base, const XmIBigInt& exp, const XmIBigInt& n, Mat2
             if (!XM_SUCCEEDED(st)) {
                 return st;
             }
-            acc = t;
+            XmI_BigCopyValue(t.a00, &acc.a00);
+            XmI_BigCopyValue(t.a01, &acc.a01);
+            XmI_BigCopyValue(t.a10, &acc.a10);
+            XmI_BigCopyValue(t.a11, &acc.a11);
         }
     }
-    *out = acc;
+    XmI_BigCopyValue(acc.a00, &out->a00);
+    XmI_BigCopyValue(acc.a01, &out->a01);
+    XmI_BigCopyValue(acc.a10, &out->a10);
+    XmI_BigCopyValue(acc.a11, &out->a11);
     return XM_OK;
 }
 
@@ -197,7 +209,7 @@ XmStatus SplitNMinusOne(const XmIBigInt& n, XmIBigInt* d, int32_t* s)
         nm1 = half;
         ++count;
     }
-    *d = nm1;
+    XmI_BigCopyValue(nm1, d);
     *s = count;
     return XM_OK;
 }
@@ -216,7 +228,7 @@ XmStatus XmI_MillerRabinBase(const XmIBigInt& n, const XmIBigInt& d, int32_t s,
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    amod = r;
+    XmI_BigCopyValue(r, &amod);
     if (XmI_BigIsZero(amod)) {
         *outcome = kXmIMrSkip;
         return XM_OK;
@@ -246,7 +258,7 @@ XmStatus XmI_MillerRabinBase(const XmIBigInt& n, const XmIBigInt& d, int32_t s,
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
-        x = sq;
+        XmI_BigCopyValue(sq, &x);
         if (XmI_BigCmp(x, nm1) == 0) {
             *outcome = kXmIMrPass;
             return XM_OK;
@@ -349,7 +361,7 @@ bool XmI_LucasTest(const XmIBigInt& n)
         if (XmI_BigJacobi(cand, n) != -1) {
             continue;
         }
-        d = cand;
+        XmI_BigCopyValue(cand, &d);
         break;
     }
     if (d.sign == 0) {
@@ -400,7 +412,7 @@ bool XmI_LucasTest(const XmIBigInt& n)
         if (XmI_BigDivMod(negq, n, &qd, &qmod) != XM_OK) {
             return false;
         }
-        m.a01 = qmod;
+        XmI_BigCopyValue(qmod, &m.a01);
     }
     XmIBigInt nexp;
     if (XmI_BigAdd(n, one, &nexp) != XM_OK) {
@@ -569,34 +581,49 @@ bool XmI_PollardRhoU64(uint64_t n, uint64_t seed, uint64_t max_iter, uint64_t* o
     return true;
 }
 
-uint32_t XmI_TrialDivideSmallU64(uint64_t* n, uint32_t limit, std::vector<uint64_t>* factors)
+XmStatus XmI_TrialDivideSmallU64(uint64_t* n, uint32_t limit, XmI_Buffer<uint64_t>* factors,
+                                 uint32_t* found)
 {
-    uint32_t found = 0u;
-    if ((limit < 2u) || (n == nullptr) || (*n < 2u)) {
-        return 0u;
+    uint32_t count = 0u;
+    if ((limit < 2u) || (n == nullptr) || (*n < 2u) || (factors == nullptr) || (found == nullptr)) {
+        if (found != nullptr) {
+            *found = 0u;
+        }
+        return XM_OK;
     }
-    /* 素数筛（只到 limit，规模极小 ⇒ 直接用位向量）
+    /* 素数筛（只到 limit，规模极小 ⇒ 直接用字节向量）
      * 为什么不用"试除 p 是否被更小的素数整除"来判素：那个写法会把 p=3 误判
      * （3 能被 3 整除）⇒ 筛是这里唯一不会漏也不会多的写法。 */
-    std::vector<bool> is_prime(static_cast<size_t>(limit) + 1u, true);
-    is_prime[0] = false;
-    is_prime[1] = false;
+    XmI_Buffer<uint8_t> is_prime;
+    XmStatus st = is_prime.Resize(static_cast<size_t>(limit) + 1u);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    for (uint32_t k = 2u; k <= limit; ++k) {
+        is_prime[k] = 1u;
+    }
+    is_prime[0] = 0u;
+    is_prime[1] = 0u;
     for (uint64_t p = 2u; p <= static_cast<uint64_t>(limit); ++p) {
-        if (!is_prime[static_cast<size_t>(p)]) {
+        if (is_prime[static_cast<size_t>(p)] == 0u) {
             continue;
         }
         while (((*n) % p) == 0u) {
-            factors->push_back(p);
+            st = factors->PushBack(p);
+            if (!XM_SUCCEEDED(st)) {
+                return st;
+            }
             *n /= p;
-            ++found;
+            ++count;
         }
         if (p <= (static_cast<uint64_t>(limit) / p)) {
             for (uint64_t k = p * p; k <= static_cast<uint64_t>(limit); k += p) {
-                is_prime[static_cast<size_t>(k)] = false;
+                is_prime[static_cast<size_t>(k)] = 0u;
             }
         }
     }
-    return found;
+    *found = count;
+    return XM_OK;
 }
 
 } /* namespace numtheory */

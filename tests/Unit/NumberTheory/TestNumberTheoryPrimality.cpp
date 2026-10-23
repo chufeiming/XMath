@@ -18,16 +18,19 @@
  *      3825123056546413051（对前 9 个底数都通过的第一个）⇒ 被测必须给合数结论。
  *
  *      **R3 证书四态必须被区分**：`XM_CERT_INCONCLUSIVE`（"不知道"）**不得**
- *      作为本入口的结论出现；本构型下可表示的 n 全落在确定性阈值内 ⇒ 证书恒为
- *      `XM_CERT_EXACT`。证书与结论**分别断言**（只给结论不给证书的接口没法用）。
+ *      作为本入口的结论出现；可表示的 n **可以越过**确定性阈值（幅值上限由
+ *      `XmBigInt_MaxBits` 报告，**远大于**该阈值）⇒ 证书**可以是**
+ *      `XM_CERT_UNVERIFIED`（概率路径），**不是**恒为 `XM_CERT_EXACT`。
+ *      证书与结论**分别断言**（只给结论不给证书的接口没法用）。
  *
  *      **R4 边界语义逐条钉死**：n < 2 是**输入非法**（0 与 1 既非素也非合数）
  *      ⇒ 坏参数且**不写出参**；n = 2 是最小素数 ⇒ 正常路径。
  *
  *      **R5 概率路径与确定性路径必须逐项一致（05 篇 §6 锚点 4）**：阈值内的
  *      确定性 Miller–Rabin 与阈值外的 BPSW 概率路径是**两套独立判据**；二者在
- *      阈值内必须给出同一结论。概率路径在 64 位构型下**从公共面不可达**，故
- *      该断言取**白盒**形态（层内核可达 ⇒ 断言可执行，不是空承诺）；取样用
+ *      阈值内必须给出同一结论。概率路径在**公共面**上**可达**（幅值上限由
+ *      `XmBigInt_MaxBits` 报告，**远大于**确定性阈值 ⇒ 可表示的 n 能越过阈值），
+ *      故该断言取**白盒**形态（层内核可达 ⇒ 断言可执行，不是空承诺）；取样用
  *      固定种子的伪随机，并混入 16 个已知 Carmichael 数（只测随机数会漏掉
  *      这类反例）。
  *
@@ -50,6 +53,11 @@
  *      2026-10-22  rev3  落 D-34 裁定：两个已知反例（15841 / 29341）与 14 个
  *                       Carmichael 数落成**公共面**回归用例（合数 + EXACT 证书），
  *                       并用 Korselt 判据独立核对「反例同时也是 Carmichael 数」
+ *      2026-10-23  rev4  补锚点：证书取值的**两个域**都钉死——阈值内（104729）
+ *                       ⇒ XM_CERT_EXACT；阈值外（M89 = 2^89-1）⇒
+ *                       XM_CERT_UNVERIFIED ⇒ 把「cert 恒为 XM_CERT_EXACT」这句
+ *                       **已被实测推翻**的旧说法变成**在册断言**（W22-2；
+ *                       05 篇 §5 / §7.8 / §7.10.8 已按此重估）
  *============================================================================*/
 #include "Framework/Case.h"
 #include "NumberTheoryTestUtil.hpp"
@@ -171,7 +179,7 @@ int XmTest_NumberTheoryPrimality_Run(void)
             std::snprintf(msg, sizeof msg, "素性: %s 的结论 = %d（期望 %d）", k.dec, isPrime,
                           static_cast<int>(k.is_prime));
             c.Check((isPrime != 0) == k.is_prime, msg);
-            /* 证书：不得是"不知道"；本构型下全部落在确定性阈值内 ⇒ 恒 EXACT */
+            /* 证书：不得是"不知道"；**本表用例**全部落在确定性阈值内 ⇒ 恒 EXACT */
             std::snprintf(msg, sizeof msg, "素性: %s 的证书不是 INCONCLUSIVE", k.dec);
             c.Check(cert != XM_CERT_INCONCLUSIVE, msg);
             std::snprintf(msg, sizeof msg, "素性: %s 的证书 = EXACT", k.dec);
@@ -384,8 +392,10 @@ int XmTest_NumberTheoryPrimality_Run(void)
      * 阈值内（n < 3317044064679887385961981）的确定性 Miller–Rabin 与阈值外的
      * BPSW 概率路径是**两套独立判据**；交叉验证要回答的是"两条路径会不会打架"。
      * 本段是**白盒**断言（XmI_IsPrimeDeterministic / XmI_IsPrimeProbable 是层
-     * 内核）：概率路径在 64 位构型下**从公共面不可达**（公共入口在阈值内恒走
-     * 确定性路径），但内核可达 ⇒ 这条断言**可执行**，不是空承诺。
+     * 内核）：概率路径在**公共面**上**可达**（幅值上限由 `XmBigInt_MaxBits`
+     * 报告，**远大于**确定性阈值 ⇒ 可表示的 n 能越过阈值 ⇒ 公共入口在阈值外
+     * 走概率路径并给出 `XM_CERT_UNVERIFIED`），内核当然也可达 ⇒ 这条断言
+     * **可执行**，不是空承诺。
      * 取样用固定种子的伪随机（逐次可复现）。
      *
      * **两个方向的不对称（关键）**：
@@ -500,6 +510,63 @@ int XmTest_NumberTheoryPrimality_Run(void)
                     falseComposite, falsePrime);
         c.Check(compared == 128, "素性: 概率/确定性互校的样本数足额");
         c.Check(falseComposite == 0, "素性: 概率路径未把任何素数误判为合数");
+    }
+
+    /* ── ⑧ 证书取值的**两个域**都必须钉死（05 篇 §7.10.8；W22-2，2026-10-23）───
+     * ─────────────────────────────────────────────────────────────────────────
+     * 背景：幅值上限由 `XmBigInt_MaxBits` 报告（**远大于**确定性阈值 3.317×10²⁴）
+     * ⇒ 可表示的 n **能越过**阈值 ⇒ 公共入口在阈值外走 BPSW 概率路径 ⇒
+     * `cert` **可以是 `XM_CERT_UNVERIFIED`**（05 篇 §5 / §7.8 已按此重估；原先
+     * 「cert 恒为 XM_CERT_EXACT」的说法**已被实测推翻**）。
+     * ⇒ 本段把**两个域**都钉死（缺一不可）：
+     *   ① 阈值内（已知素数 104729）⇒ `cert = XM_CERT_EXACT`（证明性判定）；
+     *   ② 阈值外（M89 = 2^89 − 1 = 618970019642690137449562111，梅森素数）
+     *      ⇒ `rc = XM_OK`、`is_prime = 1`、`cert = XM_CERT_UNVERIFIED`。
+     * ★ 本段是**退化实现的探测器**：把实现改回「cert 恒为 XM_CERT_EXACT」⇒ ②
+     *   立刻转红（变异台账 M9）⇒ 防止有人再把那句证伪掉的断言写回公共头。
+     */
+    {
+        struct CertDomainCase {
+            const char* dec;     ///< 待判定的十进制串
+            XmCert expect;        ///< 期望的**公共证书**
+            const char* note;     ///< 用例说明
+        };
+        const CertDomainCase kCertDomains[] = {
+            {"104729", XM_CERT_EXACT, "阈值内（确定性 Miller–Rabin）"},
+            {"618970019642690137449562111", XM_CERT_UNVERIFIED,
+             "阈值外（BPSW 概率路径，M89 = 2^89-1）"},
+        };
+        constexpr int32_t kCertDomainCount =
+            static_cast<int32_t>(sizeof(kCertDomains) / sizeof(kCertDomains[0]));
+        char msg[176];
+        int32_t certDomainOk = 0;
+        for (int32_t i = 0; i < kCertDomainCount; ++i) {
+            const CertDomainCase& cc = kCertDomains[i];
+            XmBigInt v = xmnumtest::XmTestNum_MakeBig(cc.dec);
+            std::snprintf(msg, sizeof msg, "证书域: %s 可构造（%s）", cc.dec, cc.note);
+            c.Check(v != nullptr, msg);
+            if (v == nullptr) {
+                continue;
+            }
+            int32_t isPrime = -1;
+            XmCert cert = XM_CERT_INCONCLUSIVE;
+            std::snprintf(msg, sizeof msg, "证书域: %s 判定成功（%s）", cc.dec, cc.note);
+            const XmStatus st = XmNumberTheory_IsPrime(v, &isPrime, &cert);
+            c.Status(st, XM_OK, msg);
+            std::snprintf(msg, sizeof msg, "证书域: %s 的公共结论 = 素数（%s）", cc.dec, cc.note);
+            c.Check(isPrime == 1, msg);
+            std::snprintf(msg, sizeof msg, "证书域: %s 的公共证书 = %d（%s）", cc.dec,
+                          static_cast<int>(cc.expect), cc.note);
+            const bool certOk = (cert == cc.expect);
+            c.Check(certOk, msg);
+            if (certOk) {
+                ++certDomainOk;
+            }
+            (void)XmBigInt_Release(v);
+        }
+        std::printf("  [实测] 素性: 证书域用例=%d 证书符合预期=%d\n", kCertDomainCount,
+                    certDomainOk);
+        c.Check(certDomainOk == kCertDomainCount, "素性: 证书的两个域（阈值内 EXACT / 阈值外 UNVERIFIED）都被钉死");
     }
 
     std::printf("  [实测] 素性: 判定用例=%d 试除 oracle 覆盖=%d\n", checked, oracleChecked);

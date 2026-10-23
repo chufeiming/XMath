@@ -8,14 +8,29 @@
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **R1 为什么本层需要自己的任意精度整数**：L0-Arith 的 `XmBigInt` 在内置
- *      回退构型下的幅值上限是 **64 位**（`XmBigInt_MaxBits` 恒返回 64），而
- *      Bernoulli 数的**中间量**远超 64 位——例如 B_2m 的分子约 2^41，公共分母
- *      （(2m+1)! 口径）约 2^133，而显式二项式求和路径的中间量约 2^260。
- *      ⇒ 「用 `XmBigInt` 逐步算 B_n」在本构型**必然中途溢出**（返回
- *      `XM_UNSUPPORTED`/`XM_NUMERIC`），不是"慢"，是**算不出来**。
- *      故本层自带一份**内部**任意精度整数（仅本层可见，公共面仍只经
- *      `XmRational` / `XmBigInt` 出入），把精度问题挡在内部边界之内。
+ *      **R1 为什么本层需要自己的任意精度整数**：L0-Arith 的公共 `XmBigInt` 的
+ *      幅值上限是 **65536 位**（`XmBigInt_MaxBits` 恒返回该值；内置**多字**后端 =
+ *      64 位字 × 1024 字），而 Bernoulli 数的**约分后**分子/分母必须装进
+ *      `XmRational`——后者的幅值上限只有 **64 位** ⇒ B_n 的公共可见范围止于
+ *      「约分后装得进 64 位」⇒ B_2m 的公共分母（(2m+1)! 口径）约 2^133、
+ *      显式二项式求和路径的中间量约 2^260 ⇒ **公共面承诺的是"连续前缀"，
+ *      不是"任意 n 都能算"**。
+ *      故本层仍自带一份**内部**任意精度整数（仅本层可见，公共面仍只经
+ *      `XmRational` / `XmBigInt` 出入），把"公共表示装得下"这条边界挡在内部。
+ *      ⚠ **2026-10-23 订正**：原文写「`XmBigInt_MaxBits` 恒返回 64」⇒ 与实现
+ *      不符（L0-Arith 的公共上限是 65536 位，见 `src/Arith/Internal/Types.hpp`
+ *      的 `kXmIBigIntMaxBits`）⇒ 那是 L0 幅值上限**上调后**未同步的旧表述 ⇒
+ *      本轮按实现订正（**公共面语义未变**：承诺的上界由 `XmRational` 的 64 位
+ *      决定，与本条无关）。
+ *      ⚠ **2026-10-23（W22-2）补充**：本条「故本层仍自带一份内部任意精度整数」的
+ *      **原始理由**（"L0 的 `XmBigInt` 装不下"）**已被推翻** —— 多字后端落地后，
+ *      2¹³³ / 2²⁶⁰ 位的中间量**装得进** `XmBigInt` ⇒ 内部实现**目前不是"算不动"
+ *      的必需品**；它仍保留的**其它理由**是：① 两条 Bernoulli 路径共用同一份基底 ⇒
+ *      需要一份**不同实现**的参照兜底（A-043；L0 的 `XmBigInt` 正是那份参照）；
+ *      ② 向 L0 收敛的**触发条件已满足**（多字能力已下沉到 L0-Arith）⇒ **是否在本层
+ *      消解本实现**属**负责人裁定**（05 篇 §7.3 偏离 ③ / §7.10.6 R6 / §7.10.8.4 ①）
+ *      ⇒ **本轮未动实现**。⚠ **公共面不受影响**（可表示前缀仍止于 `n = 35`，由
+ *      `XmRational` 的 64 位决定）。
  *
  *      **R2 内部表示与公共面严格分离**：公共头里**不出现** `XmIBigInt`（公共
  *      ABI 面不含任何布局，00 篇 §6.2）⇒ 本头是**私有头**，只能被 `src/NumberTheory/`
@@ -25,9 +40,10 @@
  *      为空）⇒ 相等判定无需特例分支。规范化在**构造点**与**每次运算返回前**各
  *      执行一次：不变量交给调用方维护等于没有不变量（04 篇 §4.4 纪律 9 同款）。
  *
- *      **R4 幅值上限是显式常量，不是"跑到崩为止"**：尾数长度上限
- *      `kXmIBigIntMaxLimbs` = 2^14 字（32 位/字 ⇒ 幅值上限 2^448），远超本层
- *      任何**已承诺**用途（B_0..B_34 的中间量约 2^260）⇒ 触顶即返回
+ *      **R4 幅值上限是显式常量，不是"跑到崩为止"**：幅值长度上限
+ *      `kXmIBigIntMaxLimbs` = 2^12 字（32 位/字 ⇒ 幅值上限 2^131072 位），
+ *      取 L0-Arith 公共幅值上限的两倍（盒式头 R8）⇒ 远超本层任何**已承诺**
+ *      用途（B_0..B_35 的中间量约 2^260）⇒ 触顶即返回
  *      `XM_UNSUPPORTED`（能力边界），**不是**静默截断。
  *
  *      **R5 共享助手只有一份实现**：凡被两个以上文件用到的助手，一律提到本头并
@@ -35,8 +51,8 @@
  *      漂移，而漂移的溢出判定会静默给出错误结果）。
  *
  *      **R6 本层内部大整数是「受登记的过渡态」，不是第三份实现的许可证（D-32）**：
- *      仓库里现有**两份**任意精度整数实现——L0-Arith 的公共 `XmBigInt`（本构型
- *      只承载 64 位幅值）与本头的 `XmIBigInt`（多字，32 位/字）。过渡期**允许**
+ *      仓库里现有**两份**任意精度整数实现——L0-Arith 的公共 `XmBigInt`（幅值
+ *      上限 65536 位；64 位字）与本头的 `XmIBigInt`（多字，32 位/字）。过渡期**允许**
  *      双实现，但**必须**受登记并有收敛方向：
  *      ① **收敛方向**：把多字能力**下沉**到 L0-Arith 的公共 `XmBigInt`（尾数容量
  *         由固定 64 位扩为可配置），L1 随后**改调 L0 并删除本实现**；
@@ -48,45 +64,98 @@
  *      ⇒ 在 L0 公共面接好多字后端之前，**不得**以"顺手"为由把本实现上提到公共
  *      面（那等于把过渡态固化成永久的第二份实现）。
  *
- *      **R7 已知缺口（诚实登记，不自行调和）**：本实现的动态存储走
- *      `std::vector`，分配失败表现为 `std::bad_alloc`（异常）而**不是**
- *      `XM_OOM` ⇒ 公共头登记的 `XM_OOM` 在**内部精确路径**上因此**不可达**；
- *      公共入口里真正能返回 `XM_OOM` 的是 L0-Arith 侧（`XmMem_Alloc` 路径）。
- *      该缺口随 R6 的收敛（下沉到 L0）自动消失：在 L0 侧，分配失败由
- *      `XmMem_Alloc` 统一翻译成 `XM_OOM`。
+ *      **R7 分配失败一律是 `XM_OOM`（缺口已闭合，R7 旧表述作废）**：本层的
+ *      **动态存储**已全部改走 Core 的分配原语（`XmMem_Alloc` / `XmMem_Realloc`，
+ *      见 `Internal/Alloc.hpp` 的 `XmI_Buffer`）⇒ 分配失败**显式判 NULL** 并返回
+ *      `XM_OOM`（**不是**进程终止、**不是**异常）。而**内部大整数的幅值**已改为
+ *      **内联定长**（见 R8）⇒ 幅值**零分配** ⇒ 幅值路径上**不存在**分配失败点
+ *      （不是"失败被吞掉"，而是"根本没有分配"）。
+ *      ⇒ **旧表述作废**：「公共头登记的 `XM_OOM` 在内部精确路径上不可达」——
+ *      现在内部精确路径上的**每一个**分配失败点都返回 `XM_OOM`，且公共入口的
+ *      `XM_OOM` 是**可达**的（由层内缓冲的申请失败触发）。
+ *      ⇒ 该缺口**不再**随 R6 的收敛自动消失：它**已经**闭合。
+ *
+ *      **R8 幅值内联 ⇒ 值对象是 POD、值传递零分配**：本仓禁 placement new
+ *      （22 篇 §4 的 L004 门禁明文判红）⇒ 裸块里**不能**构造非平凡类型 ⇒
+ *      若幅值走可增长缓冲，则 `XmIBigInt` 必须是非 POD（带析构与带失败语义的
+ *      拷贝）⇒ 层内"值传递"处处变成**可失败**的拷贝 ⇒ 错误路径成倍增加。
+ *      故幅值**内联定长**（`kXmIBigIntMaxLimbs` 字）⇒ `XmIBigInt` 是 POD ⇒
+ *      拷贝**永不分配、永不失败** ⇒ 层内的算术原语只需处理**一种**失败（容量
+ *      超限 ⇒ `XM_UNSUPPORTED`）。
+ *      **容量取值**：2^12 字 = 131072 位 = **L0-Arith 公共幅值上限（65536 位）的
+ *      两倍**——素性路径的模乘中间量需要输入宽度的 2 倍 ⇒ 取该两倍 ⇒ 内部
+ *      容量**永不**成为公共面的约束 ⇒ **公共面不被收窄**（公共头的能力边界仍
+ *      由 L0-Arith 决定）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status
+ *  依赖:   core/status、numtheory/internal/alloc
  *  导出:   xm::numtheory 命名空间内的 XmIBigInt 与 XmI_* 助手
- *  不变量: XmIBigInt 满足 sign==0 ⇒ 尾数为空、尾数非空 ⇒ 最高字非零；
- *          失败路径不改写任何出参；尾数长度恒不超过 kXmIBigIntMaxLimbs
+ *  不变量: XmIBigInt 满足 sign==0 ⇒ 幅值为空、幅值非空 ⇒ 最高字非零；
+ *          失败路径不改写任何出参；幅值长度恒不超过 kXmIBigIntMaxLimbs
  *  线程:   immutable（无全局可变状态；值由调用方独占）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  动态内存归口（28 篇 D-45）：幅值改内联定长（POD ⇒ 值
+ *                        传递零分配）、层内动态数据改走 Core 分配原语；R7 的
+ *                        「XM_OOM 不可达」旧表述作废（缺口已闭合）
  *      2026-10-21  rev1  初版（L1 数论第一批切片：内部精确算术与数论核）
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_INTERNAL_TYPES_H
 #define XMATH_NUMBERTHEORY_INTERNAL_TYPES_H
 
 #include <cstdint>
-#include <vector>
+#include <cstring>
+
+#include "NumberTheory/Internal/Alloc.hpp"
 
 #include "XMath/Core/Status.h"
 
 namespace xm {
 namespace numtheory {
 
-/// 尾数长度硬上限（32 位字）：2^14 字 ⇒ 幅值上限 2^448 位
-/// @note 这是**内部实现**的容量上限（过渡态，见盒式头 R6）；**公共面**真正
-///       暴露给调用方的幅值上限要**小得多**——由 L0-Arith 的 `XmBigInt_MaxBits`
-///       决定（本构型为 64 位），Bernoulli 精确入口再受「约分后分子/分母装得进
-///       64 位」约束 ⇒ 公共可见的连续前缀止于 `B_35`。
-constexpr int32_t kXmIBigIntMaxLimbs = 1 << 14;
+/// 幅值长度硬上限（32 位字）：2^12 字 = 131072 位
+/// @note 这是**内部实现**的容量上限（过渡态，见盒式头 R6/R8）：取
+///       **L0-Arith 公共幅值上限（65536 位）的两倍**——素性路径的模乘中间量
+///       需要输入宽度的 2 倍 ⇒ 内部容量**永不**成为公共面的约束 ⇒ 公共面
+///       不被收窄。
+/// @note 触顶即返回 `XM_UNSUPPORTED`（内部能力边界），**不是**静默截断。
+constexpr int32_t kXmIBigIntMaxLimbs = 1 << 12;
 
 /// 内部任意精度有符号整数：符号 + 幅值（32 位字，小端序）
+/// @note **幅值内联定长** ⇒ 本类型是 **POD** ⇒ 拷贝**永不分配、永不失败**
+///       （盒式头 R8：禁 placement new ⇒ 值类型的存储只能内联）。
+/// @note 幅值数组的**未用尾部不作初始化**（只有 `len` 字有效）⇒ 拷贝时按
+///       `len` 逐字搬运即可（代价与**幅值**成比例，而非与**容量**成比例）。
 struct XmIBigInt {
-    int32_t sign = 0;          ///< -1 / 0 / +1；0 表示数值为零（此时尾数为空）
-    std::vector<uint32_t> mag; ///< 幅值，小端（最低字在前）；规范化后最高字非零
+    int32_t sign = 0;                     ///< -1 / 0 / +1；0 表示数值为零（此时幅值为空）
+    uint32_t len = 0;                     ///< 有效字数（0 ⇒ 零）
+    uint32_t mag[kXmIBigIntMaxLimbs];     ///< 幅值，小端（最低字在前）；规范化后最高字非零
 };
+
+/// 幅值拷贝（只搬**有效字数** ⇒ 代价与幅值成比例；**永不失败**）
+/// @param[in]  src 源值
+/// @param[out] dst 目标值（与 src 同址时为空操作）
+inline void XmI_BigCopyMag(const XmIBigInt& src, XmIBigInt* dst)
+{
+    if ((dst == nullptr) || (&src == dst)) {
+        return;
+    }
+    dst->len = src.len;
+    if (src.len > 0u) {
+        std::memcpy(dst->mag, src.mag, static_cast<size_t>(src.len) * sizeof(uint32_t));
+    }
+}
+
+/// 整值拷贝（符号 + 幅值；**永不失败**）
+/// @param[in]  src 源值
+/// @param[out] dst 目标值（与 src 同址时为空操作）
+inline void XmI_BigCopyValue(const XmIBigInt& src, XmIBigInt* dst)
+{
+    if ((dst == nullptr) || (&src == dst)) {
+        return;
+    }
+    dst->sign = src.sign;
+    XmI_BigCopyMag(src, dst);
+}
 
 /* ── 任意精度整数原语 ─────────────────────────────────────────────────────── */
 
@@ -205,8 +274,13 @@ bool XmI_PollardRhoU64(uint64_t n, uint64_t seed, uint64_t max_iter, uint64_t* o
 
 /// 小素数试除（uint64）：把 n 里所有 ≤ limit 的小素因子除掉并写入 `factors`
 /// @param[in,out] n  被除数（函数内被修改为**剩余部分**）
-/// @return 被除掉的因子个数。
-uint32_t XmI_TrialDivideSmallU64(uint64_t* n, uint32_t limit, std::vector<uint64_t>* factors);
+/// @param[in]     limit 试除上限（素数筛的上界）
+/// @param[out]    factors 被除掉的因子（追加；层内缓冲 ⇒ 追加失败 ⇒ XM_OOM）
+/// @param[out]    found  被除掉的因子个数
+/// @return XmStatus 成功返回 XM_OK。
+/// @retval XM_OOM 素数筛或因子缓冲的申请失败（`n` 保持调用前状态）。
+XmStatus XmI_TrialDivideSmallU64(uint64_t* n, uint32_t limit, XmI_Buffer<uint64_t>* factors,
+                                 uint32_t* found);
 
 /* ── Bernoulli 的第二条独立路径（供白盒交叉校验）──────────────────────────── */
 
@@ -221,7 +295,10 @@ XmStatus XmI_BernoulliExact(int32_t n, XmIBigInt* num, XmIBigInt* den);
 /// @note 口径：从 n = 0 起逐个检查 B_n 的**约分后**分子/分母能否装进 64 位，
 ///       第一个装不下的下标之前的那一个即为上界（"承诺 B_0..B_max 全部可表示"）。
 /// @note 实现是**单趟递推**（不是对每个 n 各算一遍）⇒ 代价 O(max²) 次大整数运算。
-int32_t XmI_BernoulliMaxFittingIndex(void);
+/// @param[out] max_index 连续前缀上界（失败时不写）
+/// @return XmStatus 成功返回 XM_OK。
+/// @retval XM_OOM 层内动态缓冲的申请失败（**不**把失败伪装成"上界 = 0"）。
+XmStatus XmI_BernoulliMaxFittingIndex(int32_t* max_index);
 
 /// Bernoulli 数的**第二条独立路径**：Entringer 三角给出切线数 T_{2m-1}，再由
 /// 恒等式 `B_{2m} = (-1)^{m-1}·2m·T_{2m-1} / (2^{2m}·(2^{2m}-1))` 还原。
