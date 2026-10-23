@@ -87,6 +87,16 @@ add_executable(xmath_tests
     Unit/Stats/TestStatsAllocFailure.cpp
     Unit/Arith/TestArithBigIntWide.cpp
     Unit/Arith/TestArithBigIntProps.cpp
+    # ── R7 波次预登记槽位（负责人冻结；组员只交付套件文件本体）────────────────
+    # 机制沿用本文件 rev4 的既有做法：**文件名与入口符号由层负责人先冻结并登记**，
+    # 组员不碰本登记表 ⇒ 消除并行期的多人写冲突，并杜绝「漏登记 ⇒ 覆盖悄悄消失」
+    # （台账 A-057 的教训：12 个套件曾长期在盘上却从未接进本登记表）。
+    # 槽位文件当前是**占位桩**（恒返回 1 ⇒ 判红）⇒ 未交付必须可见，不得假绿。
+    Unit/NumberTheory/TestNumberTheoryPoly.cpp
+    Unit/NumberTheory/TestNumberTheoryField.cpp
+    Unit/Numeric/Extended/TestNumericTanhSinh.cpp
+    Unit/Numeric/Extended/TestNumericSpline.cpp
+    Unit/Linalg/Eigen/TestLinalgEigen.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用

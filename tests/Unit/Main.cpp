@@ -120,6 +120,16 @@ extern "C" int XmTest_ArithBigIntProps_Run(void);
 /* 第三批预登记：L0-Core 的行 ↔ 列主序重排原语（W15 交卷）。
    入口符号由层负责人预先冻结并登记（接口先行）；组员只交付套件文件本体。 */
 extern "C" int XmTest_CoreLayout_Run(void);
+/* 第四批预登记（R7 波次）：L1 数论第二批 / L6 数值方法补齐 / L3 特征值。
+   同上：**入口符号与文件名由负责人先冻结并登记**（接口先行）；组员只交付套件
+   文件本体，不碰本登记表 ⇒ 消除并行期"多人改同一张登记表"的写冲突。
+   当前槽位文件是**占位桩**（恒返回 1）⇒ 未交付必然判红，不会出现"跑得通但
+   什么都没断言"的假绿（01 篇 §9 第 11 条）。 */
+extern "C" int XmTest_NumberTheoryPoly_Run(void);
+extern "C" int XmTest_NumberTheoryField_Run(void);
+extern "C" int XmTest_NumericTanhSinh_Run(void);
+extern "C" int XmTest_NumericSpline_Run(void);
+extern "C" int XmTest_LinalgEigen_Run(void);
 
 int main(int argc, char** argv)
 {
@@ -196,6 +206,12 @@ int main(int argc, char** argv)
         {"ArithBigIntWide", XmTest_ArithBigIntWide_Run},
         {"ArithBigIntProps", XmTest_ArithBigIntProps_Run},
         {"CoreLayout", XmTest_CoreLayout_Run},
+        /* R7 波次预登记槽位（占位桩 ⇒ 交付前恒红；交付后由真实套件整体替换）。 */
+        {"NumberTheoryPoly", XmTest_NumberTheoryPoly_Run},
+        {"NumberTheoryField", XmTest_NumberTheoryField_Run},
+        {"NumericTanhSinh", XmTest_NumericTanhSinh_Run},
+        {"NumericSpline", XmTest_NumericSpline_Run},
+        {"LinalgEigen", XmTest_LinalgEigen_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);
