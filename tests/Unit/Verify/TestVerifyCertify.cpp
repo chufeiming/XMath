@@ -395,6 +395,15 @@ extern "C" int XmTest_VerifyCertify_Run(void)
             c.Check(st == XM_OK || st == XM_NOT_IMPLEMENTED,
                     "有后端时认证专用接口应返回 OK 或诚实的未实现");
         }
+
+        /* ★ 公共承诺 vs 实现：XmVerify_CertifyPrecise 的 `XM_OK` **在任何构型下都不可达**
+         * —— 缺后端时返回 XM_UNSUPPORTED（能力缺失）、已编入后端时返回
+         * XM_NOT_IMPLEMENTED（路径未接线）⇒ ⇒ 公共头已把成功承诺撤回，改承诺
+         * XM_NOT_IMPLEMENTED（见 include/XMath/Verify/Backend.h 的 @retval 段）。
+         * 本断言把「XM_OK 不可达」钉成可执行的证伪器：若将来有人把实现改成
+         * 返回 XM_OK（或把公共头写回 XM_OK），本断言即转红。 */
+        c.Check(st != XM_OK,
+                "认证专用接口当前不得返回 XM_OK（成功路径未接通 ⇒ 公共头已撤回该承诺）");
     }
 
     /* ── 8. 精度预算与负路径 ─────────────────────────────────────────── */

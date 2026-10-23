@@ -553,6 +553,25 @@ extern "C" int XmTest_StatsStream_Run(void)
                  "流：SplitMix long_jump ⇒ UNSUPPORTED");
     }
 
+    /* ── ★ 公共承诺 vs 实现：advance 的 `XM_UNSUPPORTED` **不可达** ─────────────
+     * 公共头原先承诺「`XM_UNSUPPORTED` 该 kind 不支持按步推进（当前所有 kind 均支持）」
+     * ⇒ 那是**预留码被写成了承诺**（该措辞自己就承认「当前所有 kind 均支持」）
+     * ⇒ ⇒ 实现对非法 kind 的 `default:` 分支返回 `XM_BAD_PARAM`（与公共头的
+     * `@retval XM_BAD_PARAM`「kind 非法」一致）⇒ ⇒ 公共头已撤回 `XM_UNSUPPORTED`
+     * 承诺（见 include/XMath/Stats/Generator.h 的 @retval 段）。
+     * 本断言把「XM_UNSUPPORTED 不可达」钉成可执行的证伪器：若将来有人把实现改成
+     * 对非法 kind 返回 XM_UNSUPPORTED（或把公共头写回 XM_UNSUPPORTED），本断言即转红。 */
+    {
+        XmStatsBitGenerator bad{};
+        c.Check(MakeGen(&bad, XM_BITGEN_PCG64DXSM), "流：建立发生器（用于非法 kind 探测）");
+        /* 取一个**枚举范围外**的取值（枚举值域为 0..4）⇒ 必须用算式表达，
+         * 直接写整数常量会被 -Wconversion 判红（枚举范围外的转换是未指定的）。 */
+        bad.kind = static_cast<XmStatsBitGenKind>(
+            static_cast<int32_t>(XM_BITGEN_SPLITMIX64) + 1);
+        c.Status(XmStats_BitGenAdvance(&bad, 1ULL), XM_BAD_PARAM,
+                 "流：非法 kind 的 advance ⇒ BAD_PARAM（不是 XM_UNSUPPORTED）");
+    }
+
     /* ── 可复现性：同种子 + 同跳跃距离 ⇒ 同序列 ──────────────────────────── */
     {
         for (int k = 0; k < 5; ++k) {

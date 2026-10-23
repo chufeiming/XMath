@@ -63,6 +63,18 @@
  *                      · **行为不变**：去掉 `{}` 也不改变任何在用行为（`XmStatsGenerator
  *                        g{};` 仍全零；`XmStats_GeneratorCreate` 本身整体覆写
  *                        `bitgen`）⇒ 本次回退**零行为变化**，只是保留 `{}` 写法。
+ *      2026-10-23  rev4  **撤回 `XmStats_BitGenAdvance` 的 `XM_UNSUPPORTED` 承诺**
+ *                        （公共面在说谎 ⇒ 28 篇 D-63）：原承诺写「该 kind 不支持按步推进
+ *                        （**当前所有 kind 均支持**）」⇒ 那是**预留码被写成了承诺**
+ *                        （措辞自己就承认该分支当前不可达）⇒ ⇒ 实现对非法 kind 的
+ *                        `default:` 分支返回 `XM_BAD_PARAM`（与本头既有的
+ *                        `@retval XM_BAD_PARAM`「kind 非法」一致）⇒ ⇒ **撤回该条
+ *                        `@retval`**（**只改注释 ⇒ ABI 零漂移**），并在
+ *                        `tests/Unit/Stats/TestStatsStream.cpp` 补一条在册断言
+ *                        （非法 kind ⇒ `XM_BAD_PARAM`）把「`XM_UNSUPPORTED` 不可达」
+ *                        钉成可执行的证伪器。⚠ **同头另有一处 `XM_UNSUPPORTED`
+ *                        承诺（`XmStats_CsprngFill`：本平台无可用的 OS CSPRNG 入口）
+ *                        不在本次撤回范围** —— 那是**真实可达**的路径，不得连坐。
  *============================================================================*/
 #ifndef XMATH_STATS_GENERATOR_H
 #define XMATH_STATS_GENERATOR_H
@@ -186,7 +198,6 @@ XmStatus XmStats_BitGenNext32(XmStatsBitGenerator* bg, uint32_t* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          推进成功。
  * @retval XM_BAD_PARAM   bg 为空指针、kind 非法、或 structSize 不匹配。
- * @retval XM_UNSUPPORTED 该 kind 不支持按步推进（当前所有 kind 均支持）。
  * @note **与 `jump` 语义不同、不可混用**：`advance` 按**样本数**切分并行工作，
  *       `jump` 按**任务**切分出互不重叠的子流（12 篇 §4.3）。
  * @note 推进是**确定性的**：同一状态 + 同一 delta ⇒ 同一后续序列（可复现）。

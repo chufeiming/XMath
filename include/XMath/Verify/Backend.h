@@ -33,6 +33,18 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-23  rev2  **撤回 `XmVerify_CertifyPrecise` 的 `XM_OK` 承诺**（公共面在
+ *                        说谎 ⇒ 28 篇 D-63）：原承诺写「认证成功（**仅在编入了 MPFR/Arb
+ *                        后端时可达**）」⇒ ★ 但实现里**编入后端时返回
+ *                        `XM_NOT_IMPLEMENTED`**（路径未接线）、**未编入时返回
+ *                        `XM_UNSUPPORTED`**（缺后端）⇒ ⇒ **`XM_OK` 在任何构型下都
+ *                        不可达** ⇒ ⇒ 按 03 篇的错误码语义（`XM_NOT_IMPLEMENTED` =
+ *                        接口在、逻辑未接线；`XM_UNSUPPORTED` = 能力缺失）**改承诺为
+ *                        `XM_NOT_IMPLEMENTED`**（**只改注释 ⇒ ABI 零漂移**），并加一条
+ *                        `@note` 明写「本接口当前没有任何构型能返回 `XM_OK`；成功路径
+ *                        接通前本接口恒失败」⇒ ⇒ 另在
+ *                        `tests/Unit/Verify/TestVerifyCertify.cpp` 补一条在册断言
+ *                        （`XM_OK` 不可达）把该事实钉成可执行的证伪器。
  *============================================================================*/
 #ifndef XMATH_VERIFY_BACKEND_H
 #define XMATH_VERIFY_BACKEND_H
@@ -88,13 +100,17 @@ XmStatus XmVerify_BackendId(XmVerifyBackend backend, uint32_t* id);
  * @param[out] out   包围球；成功时写入，失败时不写。
  * @param[out] res   可判定性与误差界；成功时写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_OK            认证成功（仅在编入了 MPFR/Arb 后端时可达）。
+ * @retval XM_NOT_IMPLEMENTED 该路径**尚未接线**（任意精度后端已编入、但本接口的
+ *                           认证逻辑未接上）⇒ **不写出参**（诚实登记，不静默降级）。
  * @retval XM_UNSUPPORTED   本构型未编入任意精度后端 ⇒ **不写出参**（03 篇 §5.1.1）。
  * @retval XM_BAD_PARAM     出参为空、`res->structSize` 不匹配、`x` 为 NaN/±Inf、
  *                           `bits <= 0`。
  * @note **本接口的承诺就是"按给定位数给出可证界"** ⇒ 缺后端时兑现不了 ⇒ 只能
  *       报 `XM_UNSUPPORTED`，**不得**静默降级为 f64 界（那会让调用方以为自己拿到
  *       了 200 位的界）。
+ * @note **本接口当前没有任何构型能返回 `XM_OK`** —— 任意精度后端已编入时报
+ *       `XM_NOT_IMPLEMENTED`（路径未接线）、未编入时报 `XM_UNSUPPORTED`（缺后端）
+ *       ⇒ ⇒ **调用方不得假定本接口会成功**；成功路径接通前，本接口恒失败。
  * @note 内置路径（`XmVerify_CertifyExp` 等）给出的是 f64 量级的可证界 ⇒ 需要
  *       更高精度时走本接口（16 篇 §4.8 的两档）。
  * @see XmVerify_CertifyExp(), XmVerify_BackendAvailable()
