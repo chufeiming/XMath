@@ -297,6 +297,7 @@ XmStatus XmNumberTheory_SumInversePower(int32_t s, int64_t n0, int64_t n1, XmRat
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM count 为空、terms < 0、block ≤ 0，或（cap > 0 时）out 为空。
  * @retval XM_OVERFLOW  容量不足（此时**只写** `*count` = 需求数，out 一个都不写）。
+ * @retval XM_UNSUPPORTED 分块数超出可表示上限（能力边界，非值域外）。
  * @note **边界口径（机读）**：第 i 个边界是第 i 块的**右端点（不含）** ⇒
  *       `out[i] = min((i+1)·block, terms)`；块的左端点是 0（i = 0）或 `out[i-1]`；
  *       需求数 = `ceil(terms / block)`；`out[count-1] == terms` ⇒ **无缝、无重叠，
