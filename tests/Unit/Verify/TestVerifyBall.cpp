@@ -31,6 +31,16 @@
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-22  rev2  填充真实断言（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-24  rev3  增补 `ClassifyBall` 的**分支穷举**与 5 个球算术入口的
+ *                   cert 口径对账（V1-006）：新增测试侧的**独立**分类器 oracle
+ *                   （按头注释登记的规则从**结果球**推出 cert/sign）⇒ 注释与实现
+ *                   一旦漂移即刻转红；7 个分支逐个命中（半径逐位不变的入口驱动）。
+ *      2026-10-24  rev4  新增第 13 节：负幂的**定义域守卫**断言（F-01）——`n < 0`
+ *                   且底数球含 0 ⇒ 必须判 `XM_DOMAIN`，且 `out` / `res` **逐字节
+ *                   未变**（0xA5 哨兵 + memcmp；这条断言同时是原缺陷"读未初始化
+ *                   内存 ⇒ 哨兵被污染"的可观测证据）；另补**零次幂回归**（结果球
+ *                   必须是单位球 `{1,0}` + `cert == EXACT` + `sign == POS`，
+ *                   把 W-V1b 的订正钉死）与**正幂反例对照**（守卫不得误伤 n > 0）。
  *============================================================================*/
 #include "XMath/Verify/Ball.h"
 
@@ -43,6 +53,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #include "Framework/Assert.h"
@@ -210,6 +221,78 @@ void CheckNoSpecialDependency(xmt::Case& c)
 {
     const int hits = ScanForSpecialInclude();
     c.Check(hits == 0, "球算术的超越函数必须自研：src/Verify/ 内不得出现对 XMath/Special/ 的包含");
+}
+
+/// ── 测试侧的**独立**分类器（V1-006：头注释登记的 cert 规则的 oracle）──────────
+/// @note 本段是 `src/Verify/Internal/XmI_VerifyCommon.h` 的 `ClassifyBall` 的**独立
+///       复刻**（不调用被测对象的内部符号）：头注释登记的规则是"**cert 由结果球
+///       决定**"⇒ oracle 与实现读**同一个结果球** ⇒ 两者的差异就是"注释漂移"。
+/// @note 端点取**向外舍入**值：下端点 = 向下舍入的 `center − radius`，上端点 = 向上
+///       舍入的 `center + radius`；**零保持零**（不向外长出次正规数）。
+struct Expect {
+    XmCert cert;  ///< 按注释规则推出的可判定性
+    XmSign sign;  ///< 按注释规则推出的符号
+};
+
+/// 向下舍入（零保持零；否则挪一个 ULP）
+double RoundDownTest(double x)
+{
+    if (IsZeroBit(x)) {
+        return x;
+    }
+    return std::nextafter(x, -std::numeric_limits<double>::infinity());
+}
+
+/// 向上舍入（零保持零；否则挪一个 ULP）
+double RoundUpTest(double x)
+{
+    if (IsZeroBit(x)) {
+        return x;
+    }
+    return std::nextafter(x, std::numeric_limits<double>::infinity());
+}
+
+/// 按**头注释登记的规则**从结果球推出应有的 `cert` / `sign`
+Expect ClassifyExpected(const XmBall& b)
+{
+    Expect e{XM_CERT_INCONCLUSIVE, XM_SIGN_ANY};
+    if (IsZeroBit(b.radius)) {
+        if (IsZeroBit(b.center)) {
+            e.cert = XM_CERT_EXACT;
+            e.sign = XM_SIGN_ZERO;
+        } else {
+            e.cert = XM_CERT_EXACT;
+            e.sign = (b.center > 0.0) ? XM_SIGN_POS : XM_SIGN_NEG;
+        }
+        return e;
+    }
+    const double lo = RoundDownTest(b.center - b.radius);
+    const double hi = RoundUpTest(b.center + b.radius);
+    if (lo > 0.0) {
+        e.cert = XM_CERT_EXACT;
+        e.sign = XM_SIGN_POS;
+    } else if (hi < 0.0) {
+        e.cert = XM_CERT_EXACT;
+        e.sign = XM_SIGN_NEG;
+    } else if (lo >= 0.0) {
+        e.cert = XM_CERT_BOUNDED;
+        e.sign = XM_SIGN_ANY;
+    } else if (hi <= 0.0) {
+        e.cert = XM_CERT_BOUNDED;
+        e.sign = XM_SIGN_ANY;
+    }
+    return e;
+}
+
+/// 把"实现给出的 cert/sign"与"按注释规则推出的 cert/sign"对账
+/// @param[in] whatCert  cert 断言的失败文本
+/// @param[in] whatSign  sign 断言的失败文本
+void CheckCertAgainstOracle(xmt::Case& c, const XmBall& out, const XmCertResult& res,
+                            const char* whatCert, const char* whatSign)
+{
+    const Expect e = ClassifyExpected(out);
+    c.Check(res.cert == e.cert, whatCert);
+    c.Check(res.sign == e.sign, whatSign);
 }
 
 }  // namespace
@@ -547,6 +630,255 @@ extern "C" int XmTest_VerifyBall_Run(void)
 
     /* ── 10. 硬约束：超越函数自研（源码不得包含 L7）────────────────────── */
     CheckNoSpecialDependency(c);
+
+    /* ── 11. ClassifyBall 的分支穷举：头注释 ↔ 实现必须逐条一致 ────────── */
+    {
+        /* 11.1 七个分支逐个命中（用 `XmVerify_BallNeg` 驱动：取负**逐位保留半径**，
+         *       ⇒ 结果球的端点可被**精确**指定 ⇒ BOUNDED 的两个"触零"分支也可命中）。
+         *       ⚠ 其它四个算术入口的半径会被 `kRadiusSlack` 放大 ⇒ "触零"分支在那里
+         *       极难命中（半径略大于端点 ⇒ 变成"跨零"）⇒ 这不是缺陷，是判据本身的
+         *       保守性；分支穷举因此放在半径**逐位不变**的入口上。 */
+        struct BranchCase {
+            XmBall out;        ///< 期望的结果球（取负后由输入决定）
+            XmCert cert;        ///< 期望的 cert
+            XmSign sign;        ///< 期望的 sign
+            const char* what;   ///< 失败文本
+        };
+        const BranchCase cases[] = {
+            {{0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_ZERO,
+             "半径 0 且球心 0：cert 必须是 EXACT、sign 必须是 ZERO"},
+            {{1.0, 0.0}, XM_CERT_EXACT, XM_SIGN_POS,
+             "半径 0 且球心为正：cert 必须是 EXACT、sign 必须是 POS"},
+            {{-1.0, 0.0}, XM_CERT_EXACT, XM_SIGN_NEG,
+             "半径 0 且球心为负：cert 必须是 EXACT、sign 必须是 NEG"},
+            {{2.0, 0.5}, XM_CERT_EXACT, XM_SIGN_POS,
+             "全在正半轴：cert 必须是 EXACT、sign 必须是 POS"},
+            {{-2.0, 0.5}, XM_CERT_EXACT, XM_SIGN_NEG,
+             "全在负半轴：cert 必须是 EXACT、sign 必须是 NEG"},
+            {{1.0, 1.0}, XM_CERT_BOUNDED, XM_SIGN_ANY,
+             "下端点恰为 0：cert 必须是 BOUNDED、sign 必须是 ANY"},
+            {{-1.0, 1.0}, XM_CERT_BOUNDED, XM_SIGN_ANY,
+             "上端点恰为 0：cert 必须是 BOUNDED、sign 必须是 ANY"},
+            {{0.25, 1.0}, XM_CERT_INCONCLUSIVE, XM_SIGN_ANY,
+             "跨零：cert 必须是 INCONCLUSIVE、sign 必须是 ANY"},
+        };
+        for (const BranchCase& bc : cases) {
+            XmBall in{-bc.out.center, bc.out.radius};
+            XmBall got{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallNeg(&in, &got, &res), XM_OK, "球取负应成功");
+            c.Ulp("球取负的球心必须恰为相反数", got.center, bc.out.center, 0.0);
+            c.Ulp("球取负的半径必须逐位不变", got.radius, bc.out.radius, 0.0);
+            c.Check(res.cert == bc.cert, bc.what);
+            c.Check(res.sign == bc.sign, bc.what);
+            /* 独立 oracle：按**头注释登记的规则**从结果球推出的结论，必须与实现一致 */
+            const Expect e = ClassifyExpected(got);
+            c.Check(res.cert == e.cert, "oracle：cert 必须等于按注释规则从结果球推出的值");
+            c.Check(res.sign == e.sign, "oracle：sign 必须等于按注释规则从结果球推出的值");
+        }
+    }
+
+    /* ── 12. 5 个球算术入口的 cert 口径一致（V1-006 的注释 ↔ 实现对账）──── */
+    {
+        /* 12.1 球加法 */
+        {
+            struct AddCase {
+                XmBall a;
+                XmBall b;
+                XmCert cert;
+                XmSign sign;
+            };
+            const AddCase cs[] = {
+                {{0.0, 0.0}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_ZERO},
+                {{1.0, 0.0}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_POS},
+                {{-1.0, 0.0}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_NEG},
+                {{2.0, 0.5}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_POS},
+                {{-2.0, 0.5}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_NEG},
+                {{0.25, 1.0}, {0.0, 0.0}, XM_CERT_INCONCLUSIVE, XM_SIGN_ANY},
+            };
+            for (const AddCase& k : cs) {
+                XmBall out{0.0, 0.0};
+                XmCertResult res = MakeRes();
+                c.Status(XmVerify_BallAdd(&k.a, &k.b, &out, &res), XM_OK, "球加法应成功");
+                c.Check(res.cert == k.cert, "球加法的 cert 必须与头注释登记的规则一致");
+                c.Check(res.sign == k.sign, "球加法的 sign 必须与头注释登记的规则一致");
+                CheckCertAgainstOracle(c, out, res, "oracle：球加法的 cert 不得与注释漂移",
+                                       "oracle：球加法的 sign 不得与注释漂移");
+            }
+        }
+        /* 12.2 球减法 */
+        {
+            struct SubCase {
+                XmBall a;
+                XmBall b;
+                XmCert cert;
+                XmSign sign;
+            };
+            const SubCase cs[] = {
+                {{0.0, 0.0}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_ZERO},
+                {{1.0, 0.0}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_POS},
+                {{-1.0, 0.0}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_NEG},
+                {{2.0, 0.5}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_POS},
+                {{-2.0, 0.5}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_NEG},
+                {{0.25, 1.0}, {0.0, 0.0}, XM_CERT_INCONCLUSIVE, XM_SIGN_ANY},
+            };
+            for (const SubCase& k : cs) {
+                XmBall out{0.0, 0.0};
+                XmCertResult res = MakeRes();
+                c.Status(XmVerify_BallSub(&k.a, &k.b, &out, &res), XM_OK, "球减法应成功");
+                c.Check(res.cert == k.cert, "球减法的 cert 必须与头注释登记的规则一致");
+                c.Check(res.sign == k.sign, "球减法的 sign 必须与头注释登记的规则一致");
+                CheckCertAgainstOracle(c, out, res, "oracle：球减法的 cert 不得与注释漂移",
+                                       "oracle：球减法的 sign 不得与注释漂移");
+            }
+        }
+        /* 12.3 球乘法 */
+        {
+            struct MulCase {
+                XmBall a;
+                XmBall b;
+                XmCert cert;
+                XmSign sign;
+            };
+            const MulCase cs[] = {
+                {{0.0, 0.0}, {0.0, 0.0}, XM_CERT_EXACT, XM_SIGN_ZERO},
+                {{2.0, 0.0}, {1.0, 0.0}, XM_CERT_EXACT, XM_SIGN_POS},
+                {{-2.0, 0.0}, {1.0, 0.0}, XM_CERT_EXACT, XM_SIGN_NEG},
+                {{2.0, 0.5}, {1.0, 0.0}, XM_CERT_EXACT, XM_SIGN_POS},
+                {{-2.0, 0.5}, {1.0, 0.0}, XM_CERT_EXACT, XM_SIGN_NEG},
+                {{0.25, 1.0}, {1.0, 0.0}, XM_CERT_INCONCLUSIVE, XM_SIGN_ANY},
+            };
+            for (const MulCase& k : cs) {
+                XmBall out{0.0, 0.0};
+                XmCertResult res = MakeRes();
+                c.Status(XmVerify_BallMul(&k.a, &k.b, &out, &res), XM_OK, "球乘法应成功");
+                c.Check(res.cert == k.cert, "球乘法的 cert 必须与头注释登记的规则一致");
+                c.Check(res.sign == k.sign, "球乘法的 sign 必须与头注释登记的规则一致");
+                CheckCertAgainstOracle(c, out, res, "oracle：球乘法的 cert 不得与注释漂移",
+                                       "oracle：球乘法的 sign 不得与注释漂移");
+            }
+        }
+        /* 12.4 球取负（分支穷举见 11.1；此处只补"跨零 ⇒ INCONCLUSIVE"与 oracle 对账） */
+        {
+            XmBall in{0.25, 1.0};
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallNeg(&in, &out, &res), XM_OK, "球取负应成功");
+            c.Check(res.cert == XM_CERT_INCONCLUSIVE, "球取负：结果球跨零时 cert 必须是 INCONCLUSIVE");
+            c.Check(res.sign == XM_SIGN_ANY, "球取负：结果球跨零时 sign 必须是 ANY");
+            CheckCertAgainstOracle(c, out, res, "oracle：球取负的 cert 不得与注释漂移",
+                                   "oracle：球取负的 sign 不得与注释漂移");
+        }
+        /* 12.5 球的整数次幂 */
+        {
+            /* n == 0 ⇒ 单位球（球心 1、半径 0）⇒ EXACT + POS */
+            XmBall base{2.0, 0.0};
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallPowInt(&base, 0, &out, &res), XM_OK, "零次幂应成功");
+            c.Check(res.cert == XM_CERT_EXACT, "零次幂：结果球是单位球，cert 必须是 EXACT");
+            c.Check(res.sign == XM_SIGN_POS, "零次幂：结果球是单位球，sign 必须是 POS");
+            CheckCertAgainstOracle(c, out, res, "oracle：零次幂的 cert 不得与注释漂移",
+                                   "oracle：零次幂的 sign 不得与注释漂移");
+
+            /* n == 1 ⇒ 结果球 = 底数球 */
+            XmBall out1{0.0, 0.0};
+            XmCertResult res1 = MakeRes();
+            c.Status(XmVerify_BallPowInt(&base, 1, &out1, &res1), XM_OK, "一次幂应成功");
+            c.Check(res1.cert == XM_CERT_EXACT, "一次幂：结果球全在正半轴，cert 必须是 EXACT");
+            c.Check(res1.sign == XM_SIGN_POS, "一次幂：结果球全在正半轴，sign 必须是 POS");
+            CheckCertAgainstOracle(c, out1, res1, "oracle：一次幂的 cert 不得与注释漂移",
+                                   "oracle：一次幂的 sign 不得与注释漂移");
+
+            /* n == 2 ⇒ 结果球全在正半轴 */
+            XmBall out2{0.0, 0.0};
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_BallPowInt(&base, 2, &out2, &res2), XM_OK, "二次幂应成功");
+            c.Check(res2.cert == XM_CERT_EXACT, "二次幂：结果球全在正半轴，cert 必须是 EXACT");
+            c.Check(res2.sign == XM_SIGN_POS, "二次幂：结果球全在正半轴，sign 必须是 POS");
+            CheckCertAgainstOracle(c, out2, res2, "oracle：二次幂的 cert 不得与注释漂移",
+                                   "oracle：二次幂的 sign 不得与注释漂移");
+
+            /* n < 0 ⇒ 走除法路径（底数球必须不含 0）：结果球仍按同一规则判定 */
+            XmBall negbase{2.0, 0.5};
+            XmBall outn{0.0, 0.0};
+            XmCertResult resn = MakeRes();
+            c.Status(XmVerify_BallPowInt(&negbase, -2, &outn, &resn), XM_OK, "负二次幂应成功");
+            CheckCertAgainstOracle(c, outn, resn, "oracle：负二次幂的 cert 不得与注释漂移",
+                                   "oracle：负二次幂的 sign 不得与注释漂移");
+        }
+    }
+
+    /* ── 13. 负幂的定义域守卫（F-01）+ 零次幂回归 ────────────────────────── */
+    {
+        /* 13.1 `n < 0` 且底数球含 0 ⇒ `XM_DOMAIN`（03 篇 §5.1：`x^n` 在该点
+         *       **不存在** ⇒ 不是"判不出"、也不是"参数非法"），且 `out` / `res`
+         *       **逐字节未变**（22 篇 §3.1「失败不写出参」）。
+         *       ⚠ 哨兵图案用 0xA5：实现若写了 `out` 的任何字节或 `res` 的任何
+         *       字段，memcmp 都会抓到 ⇒ 断言不会因"恰好写成哨兵值"而漏网。
+         *       ★ 这条断言同时是**原缺陷（F-01）的可观测证据**：修复前该路径读
+         *         **未初始化**的 `inverted`、把垃圾值写进 `out` ⇒ 哨兵被污染 ⇒
+         *         本条转红（阳性对照的判据，见交付报告 §③）。 */
+        struct ZeroCase {
+            XmBall base;       ///< 含 0 的底数球
+            int32_t n;         ///< 负指数
+            const char* what;  ///< 失败文本
+        };
+        const ZeroCase zcases[] = {
+            {{0.0, 0.0}, -1, "底数恰为 {0,0}：负幂在该点不存在，必须判 XM_DOMAIN"},
+            {{1.0, 1.0}, -2, "底数下端点恰为 0：负幂在该点不存在，必须判 XM_DOMAIN"},
+            {{0.5, 0.5}, -3, "底数严格跨零：负幂在该点不存在，必须判 XM_DOMAIN"},
+            {{-2.0, 2.0}, -10, "含 0 的负底数球：负幂在该点不存在，必须判 XM_DOMAIN"},
+        };
+        for (const ZeroCase& zc : zcases) {
+            /* 声明**即初始化**（L013：版本化结构不得局部裸声明）⇒ 用规范写法
+             * `MakeRes()`（零初始化 + 显式填版本号）；随后再 memset 成哨兵图案，
+             * 让"失败路径写了任何字节"都可被 memcmp 抓到。 */
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            std::memset(&out, 0xA5, sizeof out);
+            std::memset(&res, 0xA5, sizeof res);
+            res.structSize = static_cast<uint32_t>(sizeof(XmCertResult));
+            const XmBall outBefore = out;
+            const XmCertResult resBefore = res;
+
+            c.Status(XmVerify_BallPowInt(&zc.base, zc.n, &out, &res), XM_DOMAIN, zc.what);
+            c.Check(std::memcmp(&out, &outBefore, sizeof out) == 0,
+                    "失败路径不得写出参：out 必须逐字节未变（含球心与半径）");
+            c.Check(std::memcmp(&res, &resBefore, sizeof res) == 0,
+                    "失败路径不得写出参：res 必须逐字节未变（含 cert / sign / err）");
+        }
+
+        /* 13.2 反例对照：同一含 0 的底数球，**正幂**仍然成功（`0^n` 对 n > 0
+         *       存在）⇒ 守卫的作用域只在 `n < 0`，不得误伤正幂。 */
+        {
+            XmBall zeroBase{0.0, 0.0};
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallPowInt(&zeroBase, 2, &out, &res), XM_OK,
+                     "含 0 的底数球的正幂应当成功（定义域守卫只作用于 n < 0）");
+            c.Ulp("含 0 的底数球的正幂结果球心应为零", out.center, 0.0, 0.0);
+            c.Ulp("含 0 的底数球的正幂结果半径应为零", out.radius, 0.0, 0.0);
+            c.Check(res.cert == XM_CERT_EXACT, "含 0 的底数球的正幂结果应判为 EXACT");
+            c.Check(res.sign == XM_SIGN_ZERO, "含 0 的底数球的正幂结果应判为精确零");
+        }
+
+        /* 13.3 零次幂回归（把 W-V1b 的订正钉死）：`x^0 = 1` ⇒ 结果球必须是
+         *       **单位球 {球心 1, 半径 0}**（**不是** `{0,0}`）⇒ `cert == EXACT`、
+         *       `sign == POS`、误差界 `{0,0}`。 */
+        {
+            XmBall base{2.0, 0.0};
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallPowInt(&base, 0, &out, &res), XM_OK, "零次幂应成功");
+            c.Ulp("零次幂的结果球心必须是 1（单位球，不是 {0,0}）", out.center, 1.0, 0.0);
+            c.Ulp("零次幂的结果半径必须是 0", out.radius, 0.0, 0.0);
+            c.Check(res.cert == XM_CERT_EXACT, "零次幂的 cert 必须是 XM_CERT_EXACT");
+            c.Check(res.sign == XM_SIGN_POS, "零次幂的 sign 必须是 XM_SIGN_POS");
+            c.Ulp("零次幂的误差界的绝对分量必须是 0（精确）", res.err.abs, 0.0, 0.0);
+            c.Ulp("零次幂的误差界的相对分量必须是 0（精确）", res.err.rel, 0.0, 0.0);
+        }
+    }
 
     return c.Report("VerifyBall");
 }

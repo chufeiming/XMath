@@ -32,6 +32,10 @@
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-22  rev2  填充真实断言（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-24  rev3  增补 `XmVerify_IntervalContains` 的契约断言（V1-005）：
+ *                   成功路径 `cert == XM_CERT_EXACT`、失败路径 `rel` 逐字节未变
+ *                   （哨兵填充 + memcmp）、以及 `XmIntervalRelation` 的布局冻结断言
+ *                   （`sizeof`=32、`err`@16、`cert`@8、`reserved`@12）。
  *============================================================================*/
 #include "XMath/Verify/Interval.h"
 
@@ -41,6 +45,7 @@
 #include <bit>
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -291,11 +296,17 @@ extern "C" int XmTest_VerifyInterval_Run(void)
         c.Status(XmVerify_IntervalContains(&outer, &inner, &rel), XM_OK, "包含判定应成功");
         c.Check(rel.contains == 1u, "inner 完全落在 outer 内时 contains 应为 1");
         c.Check(rel.empty == 0u, "两区间相交时 empty 应为 0");
+        /* V1-005：判定类入口必须带 `XmCert`（03 篇 §8 范式 1 第 3 条 + 范式 9 条件①）
+         * ⇒ 成功路径必须写 `rel->cert`，且本入口恒为 EXACT（精确判定，不跨零） */
+        c.Check(rel.cert == XM_CERT_EXACT,
+                "包含判定是精确判定：cert 必须为 XM_CERT_EXACT（不会返回 INCONCLUSIVE）");
 
         XmIntervalRelation rel2 = MakeRel();
         XmInterval apart{20.0, 30.0};
         c.Status(XmVerify_IntervalContains(&outer, &apart, &rel2), XM_OK, "包含判定应成功");
         c.Check(rel2.contains == 0u, "inner 不在 outer 内时 contains 应为 0");
+        c.Check(rel2.cert == XM_CERT_EXACT,
+                "未包含时的判定同样是精确判定：cert 必须为 XM_CERT_EXACT");
 
         XmInterval inter{0.0, 0.0};
         XmCertResult res = MakeRes();
@@ -402,6 +413,78 @@ extern "C" int XmTest_VerifyInterval_Run(void)
         badrel.structSize = static_cast<uint32_t>(sizeof(XmIntervalRelation)) + 4u;
         c.Status(XmVerify_IntervalContains(&a, &a, &badrel), XM_BAD_PARAM,
                  "structSize 不匹配应判坏参数");
+    }
+
+    /* ── 10. 关系判定容器：布局冻结 + 可判定性 + 失败不写出参（V1-005）──── */
+    {
+        /* 10.1 布局冻结：`cert` 是**插进去**的字段 ⇒ `sizeof` 与 `err` 的偏移必须
+         *       与改前**逐位一致**（改前实测：`sizeof`=32、`err`@16） */
+        c.Check(sizeof(XmIntervalRelation) == 32u,
+                "XmIntervalRelation 的 sizeof 必须保持 32（ABI 冻结项：不得因插字段而变）");
+        c.Check(offsetof(XmIntervalRelation, err) == 16u,
+                "XmIntervalRelation 的 err 偏移必须保持 16（ABI 冻结项）");
+        c.Check(offsetof(XmIntervalRelation, cert) == 8u,
+                "XmIntervalRelation 的 cert 偏移必须是 8（布局冻结项）");
+        c.Check(offsetof(XmIntervalRelation, reserved) == 12u,
+                "XmIntervalRelation 的 reserved 偏移必须是 12（布局冻结项）");
+
+        /* 10.2 成功路径：cert 必须是 EXACT、reserved 必须被置 0、err 必须是 {0,0} */
+        {
+            XmInterval outer{0.0, 10.0};
+            XmInterval inner{2.0, 3.0};
+            XmIntervalRelation rel = MakeRel();
+            c.Status(XmVerify_IntervalContains(&outer, &inner, &rel), XM_OK, "包含判定应成功");
+            c.Check(rel.cert == XM_CERT_EXACT, "成功路径必须把 cert 写成 XM_CERT_EXACT");
+            c.Check(rel.reserved[0] == 0u && rel.reserved[1] == 0u,
+                    "成功路径必须把 reserved 全部置 0");
+            c.Ulp("关系判定的误差界恒为 0（err.abs）", rel.err.abs, 0.0, 0.0);
+            c.Ulp("关系判定的误差界恒为 0（err.rel）", rel.err.rel, 0.0, 0.0);
+        }
+
+        /* 10.3 失败路径：`rel` 必须**逐字节未变**（含 `cert` 与 `err`）——
+         *       22 篇 §3.1「失败不写出参」；用哨兵值填满整个结构体来抓"写了某个字段" */
+        {
+            XmInterval good{0.0, 1.0};
+            XmInterval bad{2.0, 1.0};       // lo > hi
+            XmInterval naniv{std::nan(""), 1.0};
+
+            /* 声明**即初始化**（L013：版本化结构不得局部裸声明）⇒ 用规范写法
+             * `MakeRel()`（零初始化 + 显式填版本号）；随后再 memset 成哨兵图案，
+             * 让"失败路径写了任何字节"都可被 memcmp 抓到。 */
+            XmIntervalRelation rel = MakeRel();
+            std::memset(&rel, 0xA5, sizeof rel);
+            rel.structSize = static_cast<uint32_t>(sizeof(XmIntervalRelation));
+            rel.contains = 0x5Au;
+            rel.empty = 0x5Au;
+            /* 哨兵取 `XM_CERT_INCONCLUSIVE`：本入口**从不**写这个值（成功路径恒写
+             * `XM_CERT_EXACT`）⇒ 失败路径若写了 `cert`（无论写成什么值）都会被
+             * memcmp 抓到 ⇒ 断言不会因"恰好写成哨兵值"而漏网。 */
+            rel.cert = XM_CERT_INCONCLUSIVE;
+            rel.err.abs = 123.5;
+            rel.err.rel = 456.5;
+            const XmIntervalRelation before = rel;
+
+            c.Status(XmVerify_IntervalContains(&bad, &good, &rel), XM_BAD_PARAM,
+                     "lo > hi 的区间应判坏参数");
+            c.Check(std::memcmp(&rel, &before, sizeof rel) == 0,
+                    "失败路径不得写出参：rel 必须逐字节未变（含 cert）");
+
+            c.Status(XmVerify_IntervalContains(&naniv, &good, &rel), XM_BAD_PARAM,
+                     "NaN 端点应判坏参数");
+            c.Check(std::memcmp(&rel, &before, sizeof rel) == 0,
+                    "失败路径不得写出参：rel 必须逐字节未变（含 cert）");
+
+            c.Status(XmVerify_IntervalContains(&good, &good, nullptr), XM_BAD_PARAM,
+                     "空关系出参应判坏参数");
+
+            XmIntervalRelation badsize = before;
+            badsize.structSize = static_cast<uint32_t>(sizeof(XmIntervalRelation)) + 4u;
+            const XmIntervalRelation badbefore = badsize;
+            c.Status(XmVerify_IntervalContains(&good, &good, &badsize), XM_BAD_PARAM,
+                     "structSize 不匹配应判坏参数");
+            c.Check(std::memcmp(&badsize, &badbefore, sizeof badsize) == 0,
+                    "structSize 不匹配时不得写出参：rel 必须逐字节未变");
+        }
     }
 
     return c.Report("VerifyInterval");

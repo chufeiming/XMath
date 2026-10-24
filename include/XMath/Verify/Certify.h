@@ -40,6 +40,14 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-24  rev2  **补登记取 `[EVOLVING]` 的理由与冻结条件**（26 篇 V1-008
+ *                       契约订正；23 篇 §3 五件套第 2 件「稳定级」）：证书族 4 个入口
+ *                       （Create / Release / Info / Bound）的 `@note` 各写明
+ *                       ① 当前为何不能冻结（版本绑定语义依赖尚未定稿的后端 ID /
+ *                       版本分配规则 ⇒ 字段语义仍可能变）、② 冻结条件（分配规则
+ *                       定稿 + 字段集合经 ABI 基线确认 ⇒ 随统一重生成 ABI 基线
+ *                       改标 `[STABLE]`，Release / Bound 与 Create **同步**改标）
+ *                       ⇒ **只改注释 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #ifndef XMATH_VERIFY_CERTIFY_H
 #define XMATH_VERIFY_CERTIFY_H
@@ -92,6 +100,16 @@ typedef struct XmCertificateInfo {
  *                        球心为 NaN、`precisionBits <= 0`。
  * @retval XM_OOM       内存不足。
  * @note 证书对象**不可变**：生成后只读；版本绑定在**读取时**校验（16 篇 §5.1 第 3 条）。
+ * @note **稳定级取 `[EVOLVING]` 的理由**（23 篇 §3 五件套第 2 件「稳定级」）：
+ *       ① **当前为何不能冻结**——证书的**版本绑定语义依赖后端 ID / 后端版本组合**
+ *       （16 篇 §4.6 第 2 条），而后端集合（内置 / Arb / MPFR …）与其编号分配规则
+ *       尚未定稿 ⇒ 描述符 `XmCertificateDesc` 与校验信息 `XmCertificateInfo` 的
+ *       **字段语义仍可能随后端增删而变** ⇒ 冻结即冻结住一个还会变的契约；
+ *       ② **冻结条件**——后端 ID / 后端版本的**分配规则定稿**（编号一经发布不得
+ *       重排，见 `XmVerify_BackendId`）**且** `XmCertificateDesc` /
+ *       `XmCertificateInfo` 的字段集合在一次 ABI 基线重生成后保持不变 ⇒ 随
+ *       **负责人统一重生成 ABI 基线**（06 篇 §2.1 的"首版统一标 `[EVOLVING]`"
+ *       先例）再改标 `[STABLE]`。
  * @see XmVerify_CertificateInfo(), XmVerify_CertificateRelease()
  */
 XmStatus XmVerify_CertificateCreate(const XmCertificateDesc* desc, XmCertificate** out);
@@ -101,6 +119,13 @@ XmStatus XmVerify_CertificateCreate(const XmCertificateDesc* desc, XmCertificate
  * @param[in] c  证书句柄；传 NULL 时无操作（空指针安全）。
  * @return XmStatus 恒返回 XM_OK。
  * @note 释放后句柄失效，再次使用是调用方违约（16 篇 §1.2 的对象生命周期约定）。
+ * @note **稳定级取 `[EVOLVING]` 的理由**（23 篇 §3 五件套第 2 件「稳定级」）：
+ *       ① **当前为何不能冻结**——释放语义与**证书对象的句柄表示与生命周期约定**
+ *       绑定，而对象布局私有、句柄表示尚未随 ABI 基线冻结 ⇒ 本入口的契约随对象
+ *       表示一起待定；
+ *       ② **冻结条件**——`XmVerify_CertificateCreate` 冻结（后端 ID / 版本分配规则
+ *       定稿 + 字段集合经 ABI 基线确认）**之后**随其**同步**改标 `[STABLE]`
+ *       （必须同步：否则会出现"可创建但释放语义未定"的**半冻结**状态）。
  * @see XmVerify_CertificateCreate()
  */
 XmStatus XmVerify_CertificateRelease(XmCertificate* c);
@@ -117,6 +142,13 @@ XmStatus XmVerify_CertificateRelease(XmCertificate* c);
  *       "失败不写出参"（22 篇 §3.1）。
  * @note 判定口径：库主版本与次版本**都**必须与当前运行时一致，且后端 ID 与
  *       后端版本必须一致（16 篇 §4.6 第 2/3 条）。
+ * @note **稳定级取 `[EVOLVING]` 的理由**（23 篇 §3 五件套第 2 件「稳定级」）：
+ *       ① **当前为何不能冻结**——本入口输出的正是**版本绑定结论**（`valid` 位），
+ *       而结论的判准 = 库主/次版本 + 后端 ID + 后端版本三者一致 ⇒ 后端 ID 的
+ *       **分配规则尚未定稿** ⇒ 结论语义可能随后端集合变化而变；
+ *       ② **冻结条件**——后端 ID / 后端版本的分配规则定稿 **且**
+ *       `XmCertificateInfo` 的字段集合在一次 ABI 基线重生成后保持不变 ⇒ 随
+ *       **负责人统一重生成 ABI 基线**（06 篇 §2.1 的先例）再改标 `[STABLE]`。
  * @see XmVerify_CertificateCreate()
  */
 XmStatus XmVerify_CertificateInfo(const XmCertificate* c, XmCertificateInfo* out);
@@ -130,6 +162,14 @@ XmStatus XmVerify_CertificateInfo(const XmCertificate* c, XmCertificateInfo* out
  * @retval XM_BAD_PARAM  出参为空或证书句柄为 NULL。
  * @note 取出的球是**证书生成时**的包围球；证书是否仍然有效由
  *       `XmVerify_CertificateInfo` 判定（两者分开，避免"取出即有效"的误解）。
+ * @note **稳定级取 `[EVOLVING]` 的理由**（23 篇 §3 五件套第 2 件「稳定级」）：
+ *       ① **当前为何不能冻结**——本入口取出的球**恒为已存储值**（03 篇 §8 例外
+ *       条款第 ② 项：不可变对象的精确值读取器 ⇒ 误差恒为 0），而该口径的成立
+ *       **依赖证书对象的不可变性与存储格式** ⇒ 存储格式未冻结 ⇒ 该口径的依赖项
+ *       未定；
+ *       ② **冻结条件**——证书对象的**存储格式与字段集合**随
+ *       `XmVerify_CertificateCreate` 一起冻结（后端 ID / 版本分配规则定稿 + 一次
+ *       ABI 基线重生成）**之后**随其**同步**改标 `[STABLE]`。
  * @see XmVerify_CertificateInfo()
  */
 XmStatus XmVerify_CertificateBound(const XmCertificate* c, XmBall* out);

@@ -39,6 +39,24 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-24  rev2  5 个球算术入口（BallAdd / BallSub / BallMul / BallNeg /
+ *                   BallPowInt）补 `@note`：**登记 `res->cert` 的判定规则与"何时会
+ *                   返回 `XM_CERT_INCONCLUSIVE`"**。事由 = 23 篇 §4 纪律 8
+ *                   （可判定性同步：判定类函数必须在头注释写明"何时会返回
+ *                   `XM_CERT_INCONCLUSIVE`"）+ 03 篇 §4.1（"不知道"必须与"恰好在
+ *                   边界上"可区分）；依据 = 契约审计 V1-006 + 负责人裁定。
+ *                   ★ **纯注释变更**：零 ABI 漂移、零行为变更（判据逐字取自
+ *                   `src/Verify/Internal/XmI_VerifyCommon.h` 的 `ClassifyBall`）。
+ *      2026-10-24  rev3  `XmVerify_BallPowInt` 的 `@retval` **逐条登记**实现会返回的
+ *                   码：补 `XM_DOMAIN`（触发条件逐字写明：**`n < 0` 且底数球含 0**）
+ *                   ⇒ 与实现**逐条一致**（23 篇 §3 第 3 件「失败语义」的冻结要求）。
+ *                   `@note` 的"前置条件"段改写：删除「底数球含 0 时的行为**未定义**」
+ *                   （该措辞在本次修复后**不再成立**——不存在未定义行为了），改为写明
+ *                   **含 0 ⇒ `XM_DOMAIN`**，并说明它**不是** `XM_BAD_PARAM`、**不是**
+ *                   `XM_OK` + `INCONCLUSIVE`。事由 = F-01 真缺陷（`n < 0` + 底数含 0
+ *                   ⇒ 读未初始化的 `inverted` ⇒ 未定义行为）；依据 = 03 篇 §5.1
+ *                   （`XM_DOMAIN` = 数学上不存在）+ 23 篇 §3 第 3 件 + 负责人裁定。
+ *                   ★ **纯注释变更**：零 ABI 漂移（行为变更在 `src/Verify/Ball.cpp`）。
  *============================================================================*/
 #ifndef XMATH_VERIFY_BALL_H
 #define XMATH_VERIFY_BALL_H
@@ -72,6 +90,20 @@ typedef struct XmBall {
  * @note 半径 = `r₁ + r₂` 并**吸收中心计算的舍入**（16 篇 §4.4 规则一）：
  *       结果半径必 >= 朴素界 `r₁ + r₂`（单侧断言见 16 篇 §6 锚点 2）。
  * @note 误差来源分类（03 篇 §3.2）：**E1 舍入**（中心与半径各一次，已吸收进半径）。
+ * @note **`res->cert` 由「结果球」判定**（判据 = `ClassifyBall`，16 篇 §4.2；端点取
+ *       **向外舍入**值：下端点 = 向下舍入的 `center − radius`，上端点 = 向上舍入的
+ *       `center + radius` ⇒ 判定保守，宁可 BOUNDED 不说 EXACT）：
+ *       - 半径为 0（精确点）⇒ `XM_CERT_EXACT`（`res->sign` 取球心符号；球心也为 0
+ *         时是 `XM_SIGN_ZERO`）；
+ *       - 下端点 > 0（**全在正半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_POS`；
+ *       - 上端点 < 0（**全在负半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_NEG`；
+ *       - 下端点 == 0（**触零**：含零但严格符号不可判定）⇒ `XM_CERT_BOUNDED` +
+ *         `XM_SIGN_ANY`；
+ *       - 上端点 == 0（**触零**）⇒ `XM_CERT_BOUNDED` + `XM_SIGN_ANY`；
+ *       - 下端点 < 0 < 上端点（**跨零**）⇒ `XM_CERT_INCONCLUSIVE` + `XM_SIGN_ANY`。
+ * @note **何时会返回 `XM_CERT_INCONCLUSIVE`**：**仅**「跨零」这一种 ⇒ 此时**不得**
+ *       用球心符号代替真值符号（16 篇 §4.2 的纪律）。`XM_CERT_UNVERIFIED`
+ *       **永不出现**（本入口的半径恒为**可证上界**，`res->certified == 1`）。
  * @warning `res->err.abs` 等于结果球的半径，即 `|真值 − out->center| <= radius`；
  *          它是**上界**不是估计值（03 篇 §3.1）。
  * @see XmVerify_BallSub(), XmVerify_BallSign()
@@ -90,6 +122,20 @@ XmStatus XmVerify_BallAdd(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
  * @note 半径 = `r₁ + r₂`（差与和的宽度相同）并吸收中心计算的舍入。
  * @note 误差来源分类（03 篇 §3.2）：**E1 舍入**；若 `a` 与 `b` 几乎相等，**E2 消去**
  *       的影响由调用方自己的数据决定，本层只保证**界是上界**。
+ * @note **`res->cert` 由「结果球」判定**（判据 = `ClassifyBall`，16 篇 §4.2；端点取
+ *       **向外舍入**值：下端点 = 向下舍入的 `center − radius`，上端点 = 向上舍入的
+ *       `center + radius` ⇒ 判定保守，宁可 BOUNDED 不说 EXACT）：
+ *       - 半径为 0（精确点）⇒ `XM_CERT_EXACT`（`res->sign` 取球心符号；球心也为 0
+ *         时是 `XM_SIGN_ZERO`）；
+ *       - 下端点 > 0（**全在正半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_POS`；
+ *       - 上端点 < 0（**全在负半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_NEG`；
+ *       - 下端点 == 0（**触零**：含零但严格符号不可判定）⇒ `XM_CERT_BOUNDED` +
+ *         `XM_SIGN_ANY`；
+ *       - 上端点 == 0（**触零**）⇒ `XM_CERT_BOUNDED` + `XM_SIGN_ANY`；
+ *       - 下端点 < 0 < 上端点（**跨零**）⇒ `XM_CERT_INCONCLUSIVE` + `XM_SIGN_ANY`。
+ * @note **何时会返回 `XM_CERT_INCONCLUSIVE`**：**仅**「跨零」这一种 ⇒ 此时**不得**
+ *       用球心符号代替真值符号（16 篇 §4.2 的纪律）。`XM_CERT_UNVERIFIED`
+ *       **永不出现**（本入口的半径恒为**可证上界**，`res->certified == 1`）。
  * @see XmVerify_BallAdd()
  */
 XmStatus XmVerify_BallSub(const XmBall* a, const XmBall* b, XmBall* out, XmCertResult* res);
@@ -106,6 +152,20 @@ XmStatus XmVerify_BallSub(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
  * @note 半径 = `|c₁|·r₂ + |c₂|·r₁ + r₁·r₂`（16 篇 §4.1 的**紧**公式，不取朴素界
  *       `(|c₁|+r₁)(|c₂|+r₂)`）⇒ 包围盒收缩率优于朴素界（16 篇 §4.3）。
  * @note 误差来源分类（03 篇 §3.2）：**E1 舍入**（三项乘加的舍入以相对余量吸收）。
+ * @note **`res->cert` 由「结果球」判定**（判据 = `ClassifyBall`，16 篇 §4.2；端点取
+ *       **向外舍入**值：下端点 = 向下舍入的 `center − radius`，上端点 = 向上舍入的
+ *       `center + radius` ⇒ 判定保守，宁可 BOUNDED 不说 EXACT）：
+ *       - 半径为 0（精确点）⇒ `XM_CERT_EXACT`（`res->sign` 取球心符号；球心也为 0
+ *         时是 `XM_SIGN_ZERO`）；
+ *       - 下端点 > 0（**全在正半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_POS`；
+ *       - 上端点 < 0（**全在负半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_NEG`；
+ *       - 下端点 == 0（**触零**：含零但严格符号不可判定）⇒ `XM_CERT_BOUNDED` +
+ *         `XM_SIGN_ANY`；
+ *       - 上端点 == 0（**触零**）⇒ `XM_CERT_BOUNDED` + `XM_SIGN_ANY`；
+ *       - 下端点 < 0 < 上端点（**跨零**）⇒ `XM_CERT_INCONCLUSIVE` + `XM_SIGN_ANY`。
+ * @note **何时会返回 `XM_CERT_INCONCLUSIVE`**：**仅**「跨零」这一种 ⇒ 此时**不得**
+ *       用球心符号代替真值符号（16 篇 §4.2 的纪律）。`XM_CERT_UNVERIFIED`
+ *       **永不出现**（本入口的半径恒为**可证上界**，`res->certified == 1`）。
  * @warning 本层**不承诺**给出紧的球（16 篇 §4.5 第 1 条：依赖问题）——只承诺
  *          "该球包含真值"。
  * @see XmVerify_BallAdd()
@@ -123,6 +183,20 @@ XmStatus XmVerify_BallMul(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
  * @note 半径**逐位不变**：取负是**精确**运算（IEEE-754 的取负不产生舍入 ⇒ 球心取负
  *       后没有舍入误差需要吸收，半径也不必按公式放宽）⇒ `out->radius` 与
  *       `a->radius` **逐位相同**。
+ * @note **`res->cert` 由「结果球」判定**（判据 = `ClassifyBall`，16 篇 §4.2；端点取
+ *       **向外舍入**值：下端点 = 向下舍入的 `center − radius`，上端点 = 向上舍入的
+ *       `center + radius` ⇒ 判定保守，宁可 BOUNDED 不说 EXACT）：
+ *       - 半径为 0（精确点）⇒ `XM_CERT_EXACT`（`res->sign` 取球心符号；球心也为 0
+ *         时是 `XM_SIGN_ZERO`）；
+ *       - 下端点 > 0（**全在正半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_POS`；
+ *       - 上端点 < 0（**全在负半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_NEG`；
+ *       - 下端点 == 0（**触零**：含零但严格符号不可判定）⇒ `XM_CERT_BOUNDED` +
+ *         `XM_SIGN_ANY`；
+ *       - 上端点 == 0（**触零**）⇒ `XM_CERT_BOUNDED` + `XM_SIGN_ANY`；
+ *       - 下端点 < 0 < 上端点（**跨零**）⇒ `XM_CERT_INCONCLUSIVE` + `XM_SIGN_ANY`。
+ * @note **何时会返回 `XM_CERT_INCONCLUSIVE`**：**仅**「跨零」这一种 ⇒ 此时**不得**
+ *       用球心符号代替真值符号（16 篇 §4.2 的纪律）。`XM_CERT_UNVERIFIED`
+ *       **永不出现**（本入口的半径恒为**可证上界**，`res->certified == 1`）。
  * @see XmVerify_BallAdd()
  */
 XmStatus XmVerify_BallNeg(const XmBall* a, XmBall* out, XmCertResult* res);
@@ -137,9 +211,30 @@ XmStatus XmVerify_BallNeg(const XmBall* a, XmBall* out, XmCertResult* res);
  * @retval XM_OK         求值成功。
  * @retval XM_BAD_PARAM  出参为空、`res->structSize` 不匹配、输入非法或 `n` 为
  *                        `INT32_MIN`（取负会溢出）。
- * @note `n == 0` 时结果为单位球 `{0, 0}`（精确的 1）；`n < 0` 走除法路径，
- *       故要求底数球不含 0，否则返回 `XM_DOMAIN`。
+ * @retval XM_DOMAIN     `n < 0`（负幂）且**底数球含 0** ⇒ `x^n` 在数学上**不存在**
+ *                        （03 篇 §5.1）⇒ 失败路径**不写** `out` 与 `res`。
+ * @note `n == 0` 时结果是**单位球**（球心 1、半径 0，即精确的 1）⇒
+ *       `res->cert == XM_CERT_EXACT` + `res->sign == XM_SIGN_POS`（与下述"半径为 0"
+ *       的分支一致）。
+ * @note `n < 0` 走**除法路径**（先取倒数再取正幂）⇒ **前置条件**：底数球**不含 0**。
+ *       **底数球含 0 时返回 `XM_DOMAIN`**（不是 `XM_BAD_PARAM`：参数本身合法，是
+ *       `x^n` 在该点**不存在**；也不是 `XM_OK` + `INCONCLUSIVE`：那表示"判不出"，
+ *       而此处是"不存在"）⇒ 调用方**不得**传入含 0 的底数球。
  * @note 误差来源分类（03 篇 §3.2）：**E1 舍入** + **E2 消去**（`|n|` 越大放大越甚）。
+ * @note **`res->cert` 由「结果球」判定**（判据 = `ClassifyBall`，16 篇 §4.2；端点取
+ *       **向外舍入**值：下端点 = 向下舍入的 `center − radius`，上端点 = 向上舍入的
+ *       `center + radius` ⇒ 判定保守，宁可 BOUNDED 不说 EXACT）：
+ *       - 半径为 0（精确点）⇒ `XM_CERT_EXACT`（`res->sign` 取球心符号；球心也为 0
+ *         时是 `XM_SIGN_ZERO`）；
+ *       - 下端点 > 0（**全在正半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_POS`；
+ *       - 上端点 < 0（**全在负半轴**）⇒ `XM_CERT_EXACT` + `XM_SIGN_NEG`；
+ *       - 下端点 == 0（**触零**：含零但严格符号不可判定）⇒ `XM_CERT_BOUNDED` +
+ *         `XM_SIGN_ANY`；
+ *       - 上端点 == 0（**触零**）⇒ `XM_CERT_BOUNDED` + `XM_SIGN_ANY`；
+ *       - 下端点 < 0 < 上端点（**跨零**）⇒ `XM_CERT_INCONCLUSIVE` + `XM_SIGN_ANY`。
+ * @note **何时会返回 `XM_CERT_INCONCLUSIVE`**：**仅**「跨零」这一种 ⇒ 此时**不得**
+ *       用球心符号代替真值符号（16 篇 §4.2 的纪律）。`XM_CERT_UNVERIFIED`
+ *       **永不出现**（本入口的半径恒为**可证上界**，`res->certified == 1`）。
  * @see XmVerify_BallDiv()
  */
 XmStatus XmVerify_BallPowInt(const XmBall* a, int32_t n, XmBall* out, XmCertResult* res);

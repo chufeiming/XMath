@@ -45,6 +45,12 @@
  *                        接通前本接口恒失败」⇒ ⇒ 另在
  *                        `tests/Unit/Verify/TestVerifyCertify.cpp` 补一条在册断言
  *                        （`XM_OK` 不可达）把该事实钉成可执行的证伪器。
+ *      2026-10-24  rev3  **补登记取 `[EVOLVING]` 的理由与冻结条件**（26 篇 V1-008
+ *                        契约订正；23 篇 §3 五件套第 2 件「稳定级」）：`@note` 写明
+ *                        ① 当前为何不能冻结（成功路径未接线 ⇒ `XM_OK` 不可达）、
+ *                        ② 冻结条件（接线 + 有可达 `XM_OK` 的构型 + 断言钉住 ⇒ 随
+ *                        统一重生成 ABI 基线改标 `[STABLE]`）⇒ **只改注释 ⇒
+ *                        公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #ifndef XMATH_VERIFY_BACKEND_H
 #define XMATH_VERIFY_BACKEND_H
@@ -113,6 +119,15 @@ XmStatus XmVerify_BackendId(XmVerifyBackend backend, uint32_t* id);
  *       ⇒ ⇒ **调用方不得假定本接口会成功**；成功路径接通前，本接口恒失败。
  * @note 内置路径（`XmVerify_CertifyExp` 等）给出的是 f64 量级的可证界 ⇒ 需要
  *       更高精度时走本接口（16 篇 §4.8 的两档）。
+ * @note **稳定级取 `[EVOLVING]` 的理由**（23 篇 §3 五件套第 2 件「稳定级」）：
+ *       ① **当前为何不能冻结**——本接口的**成功路径尚未接线**：任意精度后端已编入时
+ *       返回 `XM_NOT_IMPLEMENTED`（逻辑未接线）、未编入时返回 `XM_UNSUPPORTED`（缺
+ *       后端）⇒ **`XM_OK` 在任何构型下都不可达** ⇒ 被冻结的应当是**已定的行为**，
+ *       而本入口的行为（含"按指定位数给出何种形式的界"）尚未定型；
+ *       ② **冻结条件**——任意精度后端接入认证逻辑、**存在可返回 `XM_OK` 的构型**、
+ *       且该路径的精度语义与包围球形式经单元断言钉住（可证界 + 版本绑定）后，
+ *       随**负责人统一重生成 ABI 基线**（06 篇 §2.1 的"首版统一标 `[EVOLVING]`"
+ *       先例）再改标 `[STABLE]`；在此之前**不得**假定本接口会成功。
  * @see XmVerify_CertifyExp(), XmVerify_BackendAvailable()
  */
 XmStatus XmVerify_CertifyPrecise(double x, int32_t bits, XmBall* out, XmCertResult* res);

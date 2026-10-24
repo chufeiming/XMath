@@ -31,6 +31,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-24  rev2  `XmVerify_IntervalContains` 成功路径补写 `rel->cert`
+ *                   （恒为 `XM_CERT_EXACT`）：事由 = 03 篇 §8 范式 1 第 3 条把
+ *                   "区间判定"点名为必须带 `XmCert` 的判定类，范式 9 条件①禁止
+ *                   用复合出参规避；依据 = 契约审计 V1-005 + 负责人裁定。
+ *                   `reserved` 由 6 字节改 2 字节（配合公共头的字段插入，保住
+ *                   `sizeof`=32 与 `offsetof(err)`=16）。
  *============================================================================*/
 #include "XMath/Verify/Interval.h"
 
@@ -50,6 +56,20 @@ using xm::verify::IvDiv;
 using xm::verify::IvMul;
 using xm::verify::IvSub;
 using xm::verify::WriteCertResult;
+
+/* ★ **实现侧的布局钉死**（与公共头 `Interval.h` 的断言同源，23 篇 §4 纪律 2）：
+ *   `XmIntervalRelation` 的 `cert` 是**插进去**的字段 ⇒ "布局仍与改前逐位一致"
+ *   这件事必须在**实现 TU 里再钉一次** —— 公共头的断言只覆盖"包含该头的编译单元"，
+ *   实现 TU 的断言覆盖"真正写这个结构体的代码" ⇒ 两处任一被绕过，另一处仍会拦。
+ *   旧基线实测：`sizeof`=32、`err`@16（改后必须逐位相同）。 */
+static_assert(sizeof(XmIntervalRelation) == 32,
+              "XmIntervalRelation: sizeof 必须是 32（ABI 冻结项；改动即破坏 ABI 基线）");
+static_assert(offsetof(XmIntervalRelation, err) == 16,
+              "XmIntervalRelation: offsetof(err) 必须是 16（ABI 冻结项；改动即破坏 ABI 基线）");
+static_assert(offsetof(XmIntervalRelation, cert) == 8,
+              "XmIntervalRelation: offsetof(cert) 必须是 8（布局冻结项）");
+static_assert(offsetof(XmIntervalRelation, reserved) == 12,
+              "XmIntervalRelation: offsetof(reserved) 必须是 12（布局冻结项）");
 
 /// 区间结果写回（同时给出可判定性与半宽误差界）
 void WriteInterval(const XmInterval& iv, XmCertResult* res)
@@ -152,12 +172,13 @@ XmStatus XmVerify_IntervalContains(const XmInterval* outer, const XmInterval* in
     }
     rel->contains = ((outer->lo <= inner->lo) && (inner->hi <= outer->hi)) ? 1u : 0u;
     rel->empty = ((inner->lo > outer->hi) || (outer->lo > inner->hi)) ? 1u : 0u;
+    /* 可判定性：判据是**端点大小关系**的精确比较（不跨零、不含误差）⇒ 恒为 EXACT
+     * （03 篇 §8 范式 1 第 3 条 + 范式 9 条件①：判定类必须带 `XmCert`）。
+     * ⚠ 恒为 EXACT **不是**"随手填的默认值"：本入口**不会**返回 INCONCLUSIVE，
+     *   头注释已写明"何时会返回"（此处写"不会"）⇒ 契约与实现逐条一致。 */
+    rel->cert = XM_CERT_EXACT;
     rel->reserved[0] = 0u;
     rel->reserved[1] = 0u;
-    rel->reserved[2] = 0u;
-    rel->reserved[3] = 0u;
-    rel->reserved[4] = 0u;
-    rel->reserved[5] = 0u;
     rel->err.abs = 0.0;
     rel->err.rel = 0.0;
     return XM_OK;

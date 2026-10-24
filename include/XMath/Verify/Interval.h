@@ -37,17 +37,32 @@
  *  不变量: ① 成功路径 `out->lo <= out->hi` 且结果区间**包含**真值；
  *          ② 失败路径不写 `out` 与 `res` 的任何字段；
  *          ③ res->empty == 1 ⇒ `out` 未被写入（定义域外 / 无界）；
- *          ④ XmVerify_RoundDown(x) <= x <= XmVerify_RoundUp(x) 恒成立
+ *          ④ XmVerify_RoundDown(x) <= x <= XmVerify_RoundUp(x) 恒成立；
+ *          ⑤ XmVerify_IntervalContains 成功路径 `rel->cert == XM_CERT_EXACT`
+ *             （精确判定，不跨零）
  *  线程:   immutable（纯函数，无状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-24  rev2  `XmIntervalRelation` 增补 `XmCert cert` 字段（插在 `empty`
+ *                   之后、`reserved` 之前；`reserved[6]` → `reserved[2]`）：**事由** =
+ *                   03 篇 §8 范式 1 第 3 条把"区间判定"逐字点名为**必须**带 `XmCert`
+ *                   的判定类，范式 9 条件①明文禁止"用复合出参规避第 1 条与第 3 条"
+ *                   ⇒ 同头同族两套口径（兄弟入口 `XmVerify_IntervalIntersect` /
+ *                   `XmVerify_IntervalHull` / `XmVerify_IntervalAdd` 全用含 `cert` 的
+ *                   `XmCertResult*`）必须收敛；**依据** = 03 篇 §8 范式 1 第 3 条 +
+ *                   范式 9 条件① + 23 篇 §4 纪律 8（可判定性同步）+ 负责人裁定
+ *                   （契约审计 V1-005）。⚠ **ABI 变更但布局逐位保真**：`sizeof`
+ *                   （32）与 `offsetof(err)`（16）**不变**（static_assert 钉死），
+ *                   `reserved` 的**字节数**由 6 变 2 ⇒ 旧二进制调用方按 6 字节置 0
+ *                   会**侵入 `cert` 字段 4 字节**（已登记的 ABI 破坏点）。
  *============================================================================*/
 #ifndef XMATH_VERIFY_INTERVAL_H
 #define XMATH_VERIFY_INTERVAL_H
 
 #include "XMath/Verify/Contract.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -64,13 +79,35 @@ typedef struct XmInterval {
 
 /// 区间关系判定结果（包含关系与交集是否为空）
 /// @note 关系判定是**精确**的（不是近似比较）⇒ `err` 恒为 `{0, 0}`
+/// @note **逐字段语义**（03 篇 §8 范式 9 条件③）：`cert` 回答"**能不能判定**"，
+///       `err` 回答"**包围有多宽**"——二者**不是同一个量**（本入口两者都恒定：
+///       `cert` 恒为 `XM_CERT_EXACT`，`err` 恒为 `{0, 0}`）
 typedef struct XmIntervalRelation {
     uint32_t structSize;   ///< 调用方必须填 sizeof(XmIntervalRelation)
     uint8_t  contains;     ///< 1 = inner 完全落在 outer 内（精确判定）
     uint8_t  empty;        ///< 1 = 两区间的交集为空
-    uint8_t  reserved[6];  ///< 保留；必须置 0
+    XmCert    cert;        ///< 可判定性结论（03 篇 §4 四态）；本入口恒为 XM_CERT_EXACT
+    uint8_t  reserved[2];  ///< 保留；必须置 0
     XmErrBound err;        ///< 恒为 {0, 0}：关系判定是精确的
 } XmIntervalRelation;
+
+#if defined(__cplusplus)
+/* ★ **布局冻结断言**（23 篇 §4 纪律 2）：`cert` 字段是**插进去的**（不是尾部追加），
+ *   因此"插进去之后布局仍与旧版逐位一致"这件事**必须**由编译期断言钉死，不能靠
+ *   人的记忆 —— 否则某次"顺手把 `reserved` 改大 1 字节"就会静默改变 `sizeof`
+ *   与 `err` 的偏移 ⇒ 旧二进制调用方的 `err` 读到的将是别的字段。
+ *   ⚠ 这几个数字是 **ABI 基线**（改前实测：`sizeof`=32、`err`@16），不是"随便挑的"。 */
+static_assert(sizeof(XmIntervalRelation) == 32,
+              "XmIntervalRelation: sizeof 必须是 32（ABI 冻结项；改动即破坏 ABI 基线）");
+static_assert(offsetof(XmIntervalRelation, err) == 16,
+              "XmIntervalRelation: offsetof(err) 必须是 16（ABI 冻结项；改动即破坏 ABI 基线）");
+static_assert(offsetof(XmIntervalRelation, cert) == 8,
+              "XmIntervalRelation: offsetof(cert) 必须是 8（布局冻结项）");
+static_assert(offsetof(XmIntervalRelation, reserved) == 12,
+              "XmIntervalRelation: offsetof(reserved) 必须是 12（布局冻结项）");
+static_assert(sizeof(((XmIntervalRelation*)nullptr)->reserved) == 2,
+              "XmIntervalRelation: reserved 必须是 2 字节（布局冻结项）");
+#endif
 
 /**
  * @brief 区间加法（结果区间包含真值之和的所有可能值）。[STABLE]
@@ -222,6 +259,15 @@ XmStatus XmVerify_IntervalCos(const XmInterval* a, XmInterval* out, XmCertResult
  * @retval XM_BAD_PARAM  出参为空、`rel->structSize` 不匹配或输入非法。
  * @note 判据是 `outer.lo <= inner.lo && inner.hi <= outer.hi`（16 篇 §4.5 第 4 条）；
  *       这是**精确**判定，不含误差 ⇒ `rel->err` 恒为 `{0, 0}`。
+ * @note **可判定性（`rel->cert`）恒为 `XM_CERT_EXACT`**：判定只比较区间端点的
+ *       大小关系，**不跨零**、不含误差 ⇒ **不会**返回 `XM_CERT_INCONCLUSIVE`
+ *       （03 篇 §4 四态；23 篇 §4 纪律 8 的等价要求是写明"何时会返回"，此处是
+ *       **写明"不会"**）。
+ * @note **逐字段语义**（03 篇 §8 范式 9 条件③）：`rel->cert` 回答"**能不能判定**"
+ *       （恒为 `XM_CERT_EXACT`），`rel->err` 回答"**包围有多宽**"（恒为 `{0, 0}`）
+ *       ——二者**不是同一个量**。
+ * @note 失败路径**不写 `rel` 的任何字节**（含 `cert`）：调用方拿到的仍是它自己
+ *       放进来的内容（22 篇 §3.1）。
  * @see XmVerify_IntervalIntersect()
  */
 XmStatus XmVerify_IntervalContains(const XmInterval* outer, const XmInterval* inner,
