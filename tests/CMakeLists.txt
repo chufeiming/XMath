@@ -13,6 +13,9 @@
 # ║          （文件名与入口符号由层负责人先冻结 ⇒ 组员只交付套件文件本体）   ║
 # ║          2026-10-23  rev6  R7 波次预登记五个套件槽位（L1 Poly/Field、    ║
 # ║                    L6 TanhSinh/Spline、L3 Eigen）—— 槽位是恒红占位桩     ║
+# ║          2026-10-24  rev7  登记 R12 波次 L0-Arith 两个新套件             ║
+# ║                    （多精度实数 / 跨类型转换，W-L1 交付）—— 入口不带     ║
+# ║                    C 链接 ⇒ Main.cpp 前置声明同规格（不加 extern）       ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 
 add_executable(xmath_tests
@@ -43,7 +46,9 @@ add_executable(xmath_tests
     Unit/Special/TestExponentialIntegral.cpp
     Unit/Special/TestHypergeometric.cpp
     Unit/Special/TestLambertW.cpp
-    Unit/Special/TestZeta.cpp
+    Unit/Special/Zeta/TestZeta.cpp
+    Unit/Special/Zeta/TestDirichletL.cpp
+    Unit/Special/Zeta/TestZetaClosedForm.cpp
     Unit/Numeric/TestNumericChebyshev.cpp
     Unit/Numeric/TestNumericQuadrature.cpp
     Unit/Numeric/TestNumericInterpolation.cpp
@@ -62,6 +67,7 @@ add_executable(xmath_tests
     Unit/NumberTheory/TestNumberTheoryPrimality.cpp
     Unit/NumberTheory/TestNumberTheoryFactor.cpp
     Unit/NumberTheory/TestNumberTheoryAllocFailure.cpp
+    Unit/NumberTheory/TestNumberTheoryNumTheory.cpp
     Unit/Sparse/TestSparseContract.cpp
     Unit/Sparse/TestSparseStorage.cpp
     Unit/Sparse/TestSparseGraph.cpp
@@ -89,6 +95,9 @@ add_executable(xmath_tests
     Unit/Stats/TestStatsAllocFailure.cpp
     Unit/Arith/TestArithBigIntWide.cpp
     Unit/Arith/TestArithBigIntProps.cpp
+    # ── R12 波次：L0-Arith 多精度实数 + 跨类型转换（W-L1 交付，04 篇 rev4/rev5）──
+    Unit/Arith/TestArithBigReal.cpp
+    Unit/Arith/TestArithConvert.cpp
     # ── R7 波次预登记槽位（负责人冻结；组员只交付套件文件本体）────────────────
     # 机制沿用本文件 rev4 的既有做法：**文件名与入口符号由层负责人先冻结并登记**，
     # 组员不碰本登记表 ⇒ 消除并行期的多人写冲突，并杜绝「漏登记 ⇒ 覆盖悄悄消失」
@@ -100,6 +109,7 @@ add_executable(xmath_tests
     Unit/Numeric/Extended/TestNumericSpline.cpp
     Unit/Linalg/Eigen/TestLinalgEigen.cpp
     Unit/Sparse/TestSparseBandBsr.cpp
+    Unit/Sparse/TestSparseBandBsrConvert.cpp
     # ── R7 波次第五路预登记槽位（L2 符号代数；机制同上）──────────────────────
     Unit/Symbolic/TestSymbolic.cpp
     Unit/Symbolic/TestSymbolicDecide.cpp
@@ -188,6 +198,23 @@ if(XM_MPFR_FOUND)
     target_link_libraries(xmath_special_ref_adv_tests PRIVATE xmath_special ${XM_MPFR_LIBRARIES})
     add_test(NAME xmath_special_ref_adv_tests COMMAND xmath_special_ref_adv_tests)
     message(STATUS "XMath: L7 进阶七族的 MPFR 参照对账已启用")
+
+    # L7 的 Dirichlet L（ζ 族第三支）的 MPFR 256 位逐点对账。
+    # **独立可执行文件**（自带 main）⇒ 与前两个参照可执行文件分开建：
+    # 前者对账「核心四族」、其二对账「进阶七族」、本个对账「Dirichlet L 族」⇒
+    # 三族各自可单独直跑定位。
+    # ★ 源文件放在 `Unit/Special/Zeta/Reference/`（与被测同族）⇒ 既保持
+    #   「同族聚在一处」的目录形态，又避开 `Unit/Special/` 的同类文件硬阈。
+    add_executable(xmath_special_ref_dirichletl_tests
+        Unit/Special/Zeta/Reference/SpecialRefDirichletL.cpp
+        Unit/Special/Zeta/Reference/TestSpecialRefDirichletL.cpp
+    )
+    target_include_directories(xmath_special_ref_dirichletl_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(xmath_special_ref_dirichletl_tests PRIVATE ${XM_MPFR_INCLUDE_DIRS})
+    target_link_directories(xmath_special_ref_dirichletl_tests PRIVATE ${XM_MPFR_LIBRARY_DIRS})
+    target_link_libraries(xmath_special_ref_dirichletl_tests PRIVATE xmath_special ${XM_MPFR_LIBRARIES})
+    add_test(NAME xmath_special_ref_dirichletl_tests COMMAND xmath_special_ref_dirichletl_tests)
+    message(STATUS "XMath: L7 Dirichlet L 族的 MPFR 参照对账已启用")
 
     # L10 计算几何的谓词 oracle（MPFR 8192 位字面齐次行列式，结构独立于被测）
     add_executable(xmath_geometry_ref_tests

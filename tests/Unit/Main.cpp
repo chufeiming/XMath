@@ -36,6 +36,11 @@
  *                         L11 平台 3）——**文件名与入口符号由层负责人先冻结**，
  *                         组员只交付套件文件本体⇒ 消除并行期"多人改同一张
  *                         登记表"的写冲突，并杜绝"漏登记 ⇒ 覆盖悄悄消失"。
+ *      2026-10-24  rev5  登记 R12 波次 L0-Arith 的两个新套件（多精度实数
+ *                         `XmTest_ArithBigReal_Run` + 跨类型转换
+ *                         `XmTest_ArithConvert_Run`，W-L1 交付，04 篇 rev4/rev5）
+ *                         —— ⚠ 这两个入口**不带 C 链接** ⇒ 前置声明**不加**
+ *                         `extern "C"`（与上面那批带 C 链接的入口规格不同）。
  *============================================================================*/
 
 #include "Framework/Runner.h"
@@ -66,6 +71,8 @@ int XmTest_SpecialExponentialIntegral_Run(void);
 int XmTest_SpecialHypergeometric_Run(void);
 int XmTest_SpecialLambertW_Run(void);
 int XmTest_SpecialZeta_Run(void);
+int XmTest_SpecialDirichletL_Run(void);
+int XmTest_SpecialZetaClosedForm_Run(void);
 int XmTest_NumericChebyshev_Run(void);
 int XmTest_NumericQuadrature_Run(void);
 int XmTest_NumericInterpolation_Run(void);
@@ -127,12 +134,23 @@ extern "C" int XmTest_CoreLayout_Run(void);
    什么都没断言"的假绿（01 篇 §9 第 11 条）。 */
 extern "C" int XmTest_NumberTheoryPoly_Run(void);
 extern "C" int XmTest_NumberTheoryField_Run(void);
+/* R9 收官期新增：L1 数论原语与精确闭式（R9-WNB 交付，05 篇 §2.4 ②③）。
+   入口带 C 链接（组员在套件文件里用 extern "C" 定义）⇒ 此处前置声明必须同规格，
+   否则链接期符号不匹配（表现为 undefined reference）。 */
+extern "C" int XmTest_NumberTheoryNumTheory_Run(void);
 extern "C" int XmTest_NumericTanhSinh_Run(void);
 extern "C" int XmTest_NumericSpline_Run(void);
 extern "C" int XmTest_LinalgEigen_Run(void);
 extern "C" int XmTest_SparseBandBsr_Run(void);
+extern "C" int XmTest_SparseBandBsrConvert_Run(void);
 extern "C" int XmTest_Symbolic_Run(void);
 extern "C" int XmTest_SymbolicDecide_Run(void);
+/* R12 波次：L0-Arith 多精度实数与跨类型转换（W-L1 交付，04 篇 rev4 / rev5）。
+   ⚠ 这两个套件的入口**不带 C 链接**（组员在套件文件里用普通 C++ 链接定义）
+   ⇒ 此处前置声明**必须同规格**（不加 extern "C"），否则链接期符号不匹配
+   （表现为 undefined reference）——与上面那批带 C 链接的入口**不同**，勿混。 */
+int XmTest_ArithBigReal_Run(void);
+int XmTest_ArithConvert_Run(void);
 
 int main(int argc, char** argv)
 {
@@ -163,6 +181,8 @@ int main(int argc, char** argv)
         {"SpecialHypergeometric", XmTest_SpecialHypergeometric_Run},
         {"SpecialLambertW", XmTest_SpecialLambertW_Run},
         {"SpecialZeta", XmTest_SpecialZeta_Run},
+        {"SpecialDirichletL", XmTest_SpecialDirichletL_Run},
+        {"SpecialZetaClosedForm", XmTest_SpecialZetaClosedForm_Run},
         {"NumericChebyshev", XmTest_NumericChebyshev_Run},
         {"NumericQuadrature", XmTest_NumericQuadrature_Run},
         {"NumericInterpolation", XmTest_NumericInterpolation_Run},
@@ -212,12 +232,20 @@ int main(int argc, char** argv)
         /* R7 波次预登记槽位（占位桩 ⇒ 交付前恒红；交付后由真实套件整体替换）。 */
         {"NumberTheoryPoly", XmTest_NumberTheoryPoly_Run},
         {"NumberTheoryField", XmTest_NumberTheoryField_Run},
+        /* R9 收官期：L1 数论原语与精确闭式（R9-WNB 交付）。已由占位桩替换为真实套件
+           ⇒ 登记后该槽位不再是「交付前恒红」的占位。 */
+        {"NumberTheoryNumTheory", XmTest_NumberTheoryNumTheory_Run},
         {"NumericTanhSinh", XmTest_NumericTanhSinh_Run},
         {"NumericSpline", XmTest_NumericSpline_Run},
         {"LinalgEigen", XmTest_LinalgEigen_Run},
         {"SparseBandBsr", XmTest_SparseBandBsr_Run},
+        {"SparseBandBsrConvert", XmTest_SparseBandBsrConvert_Run},
         {"Symbolic", XmTest_Symbolic_Run},
         {"SymbolicDecide", XmTest_SymbolicDecide_Run},
+        /* R12 波次：L0-Arith 多精度实数 + 跨类型转换（W-L1 交付）。
+           入口不带 C 链接 ⇒ 前置声明同上，必须同规格。 */
+        {"ArithBigReal", XmTest_ArithBigReal_Run},
+        {"ArithConvert", XmTest_ArithConvert_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);
