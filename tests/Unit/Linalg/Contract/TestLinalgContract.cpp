@@ -40,6 +40,17 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev6  新增「视图搬运 / 条件数 / 选项校验入口的负路径」断言块：
+ *                      ValidateView（行数负 / 列数负 / 步距 <= 0 / 数据空但矩阵非空）、
+ *                      TransposeView（src/out 为空 / src 非法 + 互换语义与逐位对应）、
+ *                      PanelView（src/out 为空 / 子块越界 + 步距与标记沿用）、
+ *                      OptsValidate（version 不认识 / blockSize 越界不静默钳位）、
+ *                      ConditionQuery 与 ConditionEstimate（空指针 / 非方阵 /
+ *                      超范围 / 奇异 + 两段式衔接与 err.abs = +inf、cert 未认证）。
+ *                      这六个入口此前在 tests/ 全树**零出现**（门禁层 1 判红）
+ *                      ⇒ 其失败语义从未被断言钉住。
+ *                      ★ **只增断言**：公共面签名 / 结构体布局 / 数值行为**一字未动**
+ *                      ⇒ ABI 零漂移。
  *      2026-10-24  rev5  新增「视图搬运入口的误差界契约」断言块：ViewAt /
  *                      ViewToRowMajor 的 err 必填、成功恒 {0,0}、失败不写、
  *                      逐元素位模式相等（**公共面签名变更登记**，01 篇 §9 第 9 条）
@@ -184,6 +195,26 @@ bool ReadParityRecord(const char* path, uint64_t* digest, double* luErrAbs, doub
         std::strncpy(role, roleText, roleCap - 1);
     }
     return true;
+}
+
+/// 两个 double 的**位模式**是否相同（位精确判准）
+/// @note **为什么不用浮点 `==`**：22 篇禁把浮点相等当逻辑判断 ⇒ 哨兵比对改走
+///       位模式比较（与本文件"位精确判准必须可断言"同口径）。
+bool SameBits(double a, double b)
+{
+    uint64_t x = 0;
+    uint64_t y = 0;
+    std::memcpy(&x, &a, sizeof x);
+    std::memcpy(&y, &b, sizeof y);
+    return x == y;
+}
+
+/// 是否为 **+Inf**（误差界"不可得"的诚实出口，03 篇 §3.3）
+/// @note **为什么不用浮点 `==`**：IEEE 754 下**所有有限** double 都 <= DBL_MAX
+///       ⇒ `v > DBL_MAX` 与"v 是 +Inf"**完全等价**，且不是相等判断。
+bool IsPositiveInf(double v)
+{
+    return v > std::numeric_limits<double>::max();
 }
 
 } /* namespace */
@@ -626,6 +657,185 @@ int XmTest_LinalgContract_Run(void)
                  "视图契约：ViewToRowMajor 的视图为空 ⇒ 坏参数");
         c.Check(err4.abs == lt::kSentinel && err4.rel == lt::kSentinel,
                 "视图契约：ViewToRowMajor 失败时不写 err（哨兵未被覆盖）");
+    }
+
+    /* ══ 负路径：视图搬运入口、条件数入口与选项校验入口的失败语义 ══
+     * **为什么必须直接断言**：这六个入口此前在 tests/ 全树**零出现**（门禁层 1
+     * 判红）⇒ 它们的失败语义从未被任何断言钉住。
+     * 契约出处：Matrix.h:102-139（转置 / 子块 / 校验三个视图入口的 @retval）、
+     * Condition.h:58-87（两个条件数入口的 @retval）、Opts.h:127-138（选项校验的
+     * @retval）。 */
+    {
+        /* ── 视图合法性校验（XmLinalg_ValidateView）──
+         * **必须手搭非法视图**：MakeRowMajorView 会先拒掉非法参数 ⇒ 走构造入口
+         * 永远到不了本入口（这正是此前"只走到成功分支"的原因）。 */
+        XmMatrixView badNegRows;
+        XmLinalg_MakeRowMajorView(a, n, n, &badNegRows);
+        badNegRows.rows = -1;
+        c.Status(XmLinalg_ValidateView(&badNegRows), XM_BAD_PARAM,
+                 "视图校验：行数为负 ⇒ 坏参数");
+        XmMatrixView badNegCols;
+        XmLinalg_MakeRowMajorView(a, n, n, &badNegCols);
+        badNegCols.cols = -1;
+        c.Status(XmLinalg_ValidateView(&badNegCols), XM_BAD_PARAM,
+                 "视图校验：列数为负 ⇒ 坏参数");
+        XmMatrixView badRowStride;
+        XmLinalg_MakeRowMajorView(a, n, n, &badRowStride);
+        badRowStride.rowStride = 0;
+        c.Status(XmLinalg_ValidateView(&badRowStride), XM_BAD_PARAM,
+                 "视图校验：行步距 <= 0 ⇒ 坏参数");
+        XmMatrixView badColStride;
+        XmLinalg_MakeRowMajorView(a, n, n, &badColStride);
+        badColStride.colStride = -1;
+        c.Status(XmLinalg_ValidateView(&badColStride), XM_BAD_PARAM,
+                 "视图校验：列步距 <= 0 ⇒ 坏参数");
+        XmMatrixView badData;
+        XmLinalg_MakeRowMajorView(a, n, n, &badData);
+        badData.data = nullptr;
+        c.Status(XmLinalg_ValidateView(&badData), XM_BAD_PARAM,
+                 "视图校验：数据为空但矩阵非空 ⇒ 坏参数");
+        c.Status(XmLinalg_ValidateView(nullptr), XM_BAD_PARAM,
+                 "视图校验：视图为空 ⇒ 坏参数");
+
+        /* ── 转置视图（XmLinalg_TransposeView）── */
+        XmMatrixView trans;
+        c.Status(XmLinalg_TransposeView(&av, &trans), XM_OK, "转置视图：构造成功");
+        c.Check(trans.rows == av.cols && trans.cols == av.rows, "转置视图：rows/cols 互换");
+        c.Check(trans.rowStride == av.colStride && trans.colStride == av.rowStride,
+                "转置视图：rowStride/colStride 互换");
+        c.Check(trans.transposed == 1, "转置视图：transposed 标记置 1");
+        bool transBitsOk = true;
+        for (int64_t r = 0; r < av.rows; ++r) {
+            for (int64_t cc = 0; cc < av.cols; ++cc) {
+                uint64_t x = 0;
+                uint64_t y = 0;
+                std::memcpy(&x, &a[(r * av.cols) + cc], sizeof x);
+                std::memcpy(&y, &trans.data[(cc * trans.rowStride) + (r * trans.colStride)],
+                            sizeof y);
+                if (x != y) {
+                    transBitsOk = false;
+                }
+            }
+        }
+        c.Check(transBitsOk, "转置视图：元素与源视图对应元素逐位相同（位精确搬运）");
+        c.Status(XmLinalg_TransposeView(nullptr, &trans), XM_BAD_PARAM,
+                 "转置视图：源视图为空 ⇒ 坏参数");
+        c.Status(XmLinalg_TransposeView(&av, nullptr), XM_BAD_PARAM,
+                 "转置视图：产出视图为空 ⇒ 坏参数");
+        c.Status(XmLinalg_TransposeView(&badRowStride, &trans), XM_BAD_PARAM,
+                 "转置视图：源视图非法（步距 <= 0）⇒ 坏参数");
+
+        /* ── 子块视图（XmLinalg_PanelView）── */
+        XmMatrixView panel;
+        c.Status(XmLinalg_PanelView(&av, 1, 1, 2, 1, &panel), XM_OK, "子块视图：构造成功");
+        c.Check(panel.rows == 2 && panel.cols == 1, "子块视图：尺寸 = 指定的行数×列数");
+        c.Check(panel.rowStride == av.rowStride && panel.colStride == av.colStride,
+                "子块视图：步距沿用源视图");
+        c.Check(panel.transposed == av.transposed, "子块视图：transposed 标记沿用源视图");
+        bool panelBitsOk = true;
+        for (int64_t r = 0; r < panel.rows; ++r) {
+            for (int64_t cc = 0; cc < panel.cols; ++cc) {
+                uint64_t x = 0;
+                uint64_t y = 0;
+                std::memcpy(&x, &a[((1 + r) * av.cols) + (1 + cc)], sizeof x);
+                std::memcpy(&y, &panel.data[(r * panel.rowStride) + (cc * panel.colStride)],
+                            sizeof y);
+                if (x != y) {
+                    panelBitsOk = false;
+                }
+            }
+        }
+        c.Check(panelBitsOk, "子块视图：元素与源视图对应元素逐位相同");
+        c.Status(XmLinalg_PanelView(nullptr, 0, 0, 1, 1, &panel), XM_BAD_PARAM,
+                 "子块视图：源视图为空 ⇒ 坏参数");
+        c.Status(XmLinalg_PanelView(&av, 0, 0, 1, 1, nullptr), XM_BAD_PARAM,
+                 "子块视图：产出视图为空 ⇒ 坏参数");
+        c.Status(XmLinalg_PanelView(&av, 0, 0, n + 1, 1, &panel), XM_BAD_PARAM,
+                 "子块视图：子块越界（行方向）⇒ 坏参数");
+        c.Status(XmLinalg_PanelView(&av, 0, 0, 1, n + 1, &panel), XM_BAD_PARAM,
+                 "子块视图：子块越界（列方向）⇒ 坏参数");
+
+        /* ── 选项校验（XmLinalg_OptsValidate）──
+         * **为什么必须直接断言**：此前只经由 LuFactor → PrecheckMatrix →
+         * OptsValidate **间接**走到（门禁整词口径看不见该标识符）⇒ structSize
+         * 与 precisionTier 两条被间接钉住，但 **version 不认识** 与
+         * **blockSize 越界不静默钳位** 两条从未被直接钉住。 */
+        XmLinalgOpts badVersion = {};
+        XmLinalg_OptsInit(&badVersion);
+        badVersion.version = XM_LINALG_OPTS_VERSION + 1u;
+        c.Status(XmLinalg_OptsValidate(&badVersion, n, n), XM_BAD_PARAM,
+                 "选项校验：不认识的 version ⇒ 坏参数");
+        XmLinalgOpts badBlock = {};
+        XmLinalg_OptsInit(&badBlock);
+        badBlock.blockSize = n + 1;   /* 越界：上限是 min(rows, cols) = n */
+        c.Status(XmLinalg_OptsValidate(&badBlock, n, n), XM_BAD_PARAM,
+                 "选项校验：blockSize 越界 ⇒ 坏参数（不静默钳位）");
+        c.Status(XmLinalg_OptsValidate(&opts, n, n), XM_OK, "选项校验：默认选项合法");
+
+        /* ── 条件数容量查询（XmLinalg_ConditionQuery）── */
+        XmLinalgQuery cq = {};
+        c.Status(XmLinalg_ConditionQuery(&av, &opts, &cq), XM_OK, "条件数容量查询：成功");
+        c.Check(cq.scalarCount == 3, "条件数容量查询：标量出参个数 = 3");
+        c.Status(XmLinalg_ConditionQuery(nullptr, &opts, &cq), XM_BAD_PARAM,
+                 "条件数容量查询：矩阵视图为空 ⇒ 坏参数");
+        c.Status(XmLinalg_ConditionQuery(&av, &opts, nullptr), XM_BAD_PARAM,
+                 "条件数容量查询：查询结构为空 ⇒ 坏参数");
+        double rect2[6] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+        XmMatrixView rect2v;
+        XmLinalg_MakeRowMajorView(rect2, 2, 3, &rect2v);
+        c.Status(XmLinalg_ConditionQuery(&rect2v, &opts, &cq), XM_BAD_PARAM,
+                 "条件数容量查询：非方阵 ⇒ 坏参数");
+        double bigDummy2[1] = {0.0};
+        XmMatrixView big2v;
+        XmLinalg_MakeRowMajorView(bigDummy2, 1024, 1024, &big2v);
+        c.Status(XmLinalg_ConditionQuery(&big2v, &opts, &cq), XM_UNSUPPORTED,
+                 "条件数容量查询：n = 1024 超出内置覆盖范围 ⇒ 不支持");
+
+        /* 两段式衔接：q 报出的工作区被随后的 ConditionEstimate 真实消费 */
+        double condWork[27];   /* = cq.workspaceWords = 2·n² + 3·n（n = 3） */
+        c.Check(cq.workspaceWords == static_cast<int64_t>(sizeof condWork / sizeof condWork[0]),
+                "条件数容量查询：工作区需求 = 2·n² + 3·n（与测试缓冲的容量对齐）");
+        XmLinalgCondResult condRes = {};
+        condRes.rcond = 0.0;
+        condRes.condEstimate = 0.0;
+        condRes.err.abs = 0.0;
+        condRes.err.rel = 0.0;
+        condRes.cert = XM_CERT_EXACT;
+        c.Status(XmLinalg_ConditionEstimate(&av, &opts, condWork, &condRes), XM_OK,
+                 "条件数估计：按 q 报出的工作区被 ConditionEstimate 真实消费");
+        /* 行为契约：err.abs 恒为 +inf（条件数只给估计，不给上界）、cert 恒为未认证 */
+        c.Check(IsPositiveInf(condRes.err.abs),
+                "条件数估计：err.abs 恒为 +inf（条件数只给估计，不给上界）");
+        c.Check(condRes.cert == XM_CERT_UNVERIFIED,
+                "条件数估计：cert 恒为 XM_CERT_UNVERIFIED（无可认证依据）");
+
+        /* ── 条件数估计（XmLinalg_ConditionEstimate）的负路径 ── */
+        c.Status(XmLinalg_ConditionEstimate(&av, &opts, condWork, nullptr), XM_BAD_PARAM,
+                 "条件数估计：结果结构为空 ⇒ 坏参数");
+        c.Status(XmLinalg_ConditionEstimate(nullptr, &opts, condWork, &condRes), XM_BAD_PARAM,
+                 "条件数估计：矩阵视图为空 ⇒ 坏参数");
+        c.Status(XmLinalg_ConditionEstimate(&rect2v, &opts, condWork, &condRes), XM_BAD_PARAM,
+                 "条件数估计：非方阵 ⇒ 坏参数");
+        c.Status(XmLinalg_ConditionEstimate(&big2v, &opts, condWork, &condRes), XM_UNSUPPORTED,
+                 "条件数估计：n = 1024 超出内置覆盖范围 ⇒ 不支持");
+        /* 失败不写出参（22 篇 §3.1）：结果结构预置哨兵 ⇒ 失败后原样保留 */
+        XmLinalgCondResult condSent = {};
+        condSent.rcond = lt::kSentinel;
+        condSent.condEstimate = lt::kSentinel;
+        condSent.err.abs = lt::kSentinel;
+        condSent.err.rel = lt::kSentinel;
+        condSent.cert = XM_CERT_EXACT;
+        double sing2[4] = {1.0, 1.0, 1.0, 1.0};
+        XmMatrixView sing2v;
+        XmLinalg_MakeRowMajorView(sing2, 2, 2, &sing2v);
+        c.Status(XmLinalg_ConditionEstimate(&sing2v, &opts, condWork, &condSent), XM_SINGULAR,
+                 "条件数估计：奇异矩阵 ⇒ 奇异类失败码（结果结构预置哨兵）");
+        c.Check(SameBits(condSent.rcond, lt::kSentinel) &&
+                SameBits(condSent.condEstimate, lt::kSentinel) &&
+                SameBits(condSent.err.abs, lt::kSentinel),
+                "条件数估计：失败不写出参（结果结构保持哨兵值）");
+        c.Check(condSent.cert == XM_CERT_EXACT,
+                "条件数估计：失败不写出参（可判定性字段保持原值）");
     }
 
     return c.Report("LinalgContract");

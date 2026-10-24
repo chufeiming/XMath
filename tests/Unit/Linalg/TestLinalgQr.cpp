@@ -39,6 +39,14 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  新增「三条 QR 入口的负路径」断言块：查询 / 分解 / 列主元
+ *                      查询 / 列主元分解四条入口的**负路径**（a / q / result 为空、
+ *                      视图非法、宽矩阵 rows < cols、n = 1024 超范围）与两段式衔接
+ *                      （q 报出的工作区与尺寸被随后的 Factor 入口真实消费）、列主元
+ *                      语义（合法排列 + 大列换到首位）此前**从未被断言钉住**
+ *                      （门禁层 2 灰项 = 真缺口）⇒ 本次直接断言。
+ *                      ★ **只增断言**：公共面签名 / 结构体布局 / 数值行为**一字未动**
+ *                      ⇒ ABI 零漂移。
  *      2026-10-23  rev2  补符号约定与异路参照（07 篇 §4.2）：① 必产负对角元的 2×2
  *                      样本上断言「R_ii >= 0」**且**「A = Q·R 仍成立」「R 整行翻转」
  *                      （咬住规范化逻辑）；② 异路参照：独立 Cholesky(AᵀA) 核对
@@ -706,6 +714,192 @@ int XmTest_LinalgQr_Run(void)
             }
         }
         c.Check(diagNonIncreasing, "列主元：|R_ii| 沿对角非增（主元确实选了更大模列）");
+    }
+
+    /* ══ 负路径：三条 QR 入口的失败语义 + 两段式衔接 ══
+     * **为什么必须直接断言**：这三条入口此前在 tests/ 全树里只出现在**正路径**
+     * 调用（全部只期望 XM_OK）⇒ 它们的负路径（坏参数 / 视图非法 / 宽矩阵 /
+     * 超范围）与"失败不写出参"从未被任何断言钉住（门禁层 2 灰项 = 真缺口）。
+     * 契约出处：QR.h 的 @retval 清单（查询 86 行、分解 109 行、列主元查询
+     * 126 行、列主元分解 147 行）。 */
+    {
+        /* ⑴ 宽矩阵样本（rows < cols）：瘦 QR 只对高矩阵成立（QR.h 的 @retval） */
+        double wide[4] = {1.0, 2.0, 3.0, 4.0};
+        XmMatrixView widev;
+        XmLinalg_MakeRowMajorView(wide, 1, 2, &widev);
+        /* ⑵ 非法视图样本（步距 <= 0）：须手搭——MakeRowMajorView 会先拒 */
+        XmMatrixView badv = av;
+        badv.rowStride = 0;
+        /* ⑶ 超范围样本（n = 1024 > 512）：只作拒绝用，不触碰其缓冲 */
+        double bigDummy[1] = {0.0};
+        XmMatrixView bigv;
+        XmLinalg_MakeRowMajorView(bigDummy, 1024, 1024, &bigv);
+
+        /* ⑷ 容量查询入口的负路径：a / q 为空、视图非法、宽矩阵 ⇒ 坏参数；
+         *     n 超出内置覆盖范围 ⇒ 不支持 */
+        XmLinalgQuery nq = {};
+        c.Status(XmLinalg_QrQuery(nullptr, &opts, &nq), XM_BAD_PARAM,
+                 "QR 容量查询：a 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrQuery(&av, &opts, nullptr), XM_BAD_PARAM,
+                 "QR 容量查询：q 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrQuery(&badv, &opts, &nq), XM_BAD_PARAM,
+                 "QR 容量查询：视图非法（步距 <= 0）⇒ 坏参数");
+        c.Status(XmLinalg_QrQuery(&widev, &opts, &nq), XM_BAD_PARAM,
+                 "QR 容量查询：rows < cols ⇒ 坏参数");
+        c.Status(XmLinalg_QrQuery(&bigv, &opts, &nq), XM_UNSUPPORTED,
+                 "QR 容量查询：n = 1024 超出内置覆盖范围 ⇒ 不支持");
+
+        /* ⑸ 两段式衔接：q 报出的容量与尺寸被随后的 QrFactor 真实消费 */
+        XmLinalgQuery q2 = {};
+        c.Status(XmLinalg_QrQuery(&av, &opts, &q2), XM_OK, "QR 容量查询（两段式衔接用）");
+        c.Check(q2.factorRows == n && q2.factorCols == n, "QR 容量查询：Q 的尺寸 = m×n");
+        c.Check(q2.secondRows == n && q2.secondCols == n, "QR 容量查询：R 的尺寸 = n×n");
+        c.Check(q2.permLength == n, "QR 容量查询：列主元数组长度 = n");
+        double workQ[4096];
+        c.Check(q2.workspaceWords <= static_cast<int64_t>(sizeof workQ / sizeof workQ[0]),
+                "QR 容量查询：工作区需求落在测试缓冲的容量内");
+        double qBuf2[36];
+        double rBuf2[36];
+        XmMatrixView qView2;
+        XmMatrixView rView2;
+        XmLinalg_MakeRowMajorView(qBuf2, n, n, &qView2);
+        XmLinalg_MakeRowMajorView(rBuf2, n, n, &rView2);
+        int64_t piv2[6];
+        XmLinalgQrResult res2 = {};
+        res2.q = qView2;
+        res2.r = rView2;
+        res2.colPivot = piv2;
+        c.Status(XmLinalg_QrFactor(&av, &opts, workQ, &res2), XM_OK,
+                 "QR 分解：按 q 报出的工作区与尺寸被 QrFactor 真实消费");
+
+        /* ⑹ 分解入口的负路径：a / result 为空、视图非法、宽矩阵 ⇒ 坏参数；
+         *     n 超出内置覆盖范围 ⇒ 不支持 */
+        c.Status(XmLinalg_QrFactor(nullptr, &opts, workQ, &res2), XM_BAD_PARAM,
+                 "QR 分解：a 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrFactor(&av, &opts, workQ, nullptr), XM_BAD_PARAM,
+                 "QR 分解：result 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrFactor(&badv, &opts, workQ, &res2), XM_BAD_PARAM,
+                 "QR 分解：视图非法（步距 <= 0）⇒ 坏参数");
+        c.Status(XmLinalg_QrFactor(&widev, &opts, workQ, &res2), XM_BAD_PARAM,
+                 "QR 分解：rows < cols ⇒ 坏参数");
+        c.Status(XmLinalg_QrFactor(&bigv, &opts, workQ, &res2), XM_UNSUPPORTED,
+                 "QR 分解：n = 1024 超出内置覆盖范围 ⇒ 不支持");
+
+        /* ⑺ 失败不写出参（22 篇 §3.1）：结果缓冲预置哨兵 ⇒ 失败后原样保留 */
+        double rSent[36];
+        for (int64_t i = 0; i < 36; ++i) {
+            rSent[i] = lt::kSentinel;
+        }
+        int64_t pivSent[6];
+        for (int64_t i = 0; i < 6; ++i) {
+            pivSent[i] = -4242;
+        }
+        XmMatrixView rSentView;
+        XmLinalg_MakeRowMajorView(rSent, n, n, &rSentView);
+        XmLinalgQrResult resS = {};
+        resS.q = qView2;
+        resS.r = rSentView;
+        resS.colPivot = pivSent;
+        c.Status(XmLinalg_QrFactor(&widev, &opts, workQ, &resS), XM_BAD_PARAM,
+                 "QR 分解：宽矩阵 ⇒ 坏参数（结果缓冲预置哨兵）");
+        bool untouched = true;
+        for (int64_t i = 0; i < 36; ++i) {
+            if (rSent[i] != lt::kSentinel) {
+                untouched = false;
+            }
+        }
+        for (int64_t i = 0; i < 6; ++i) {
+            if (pivSent[i] != -4242) {
+                untouched = false;
+            }
+        }
+        c.Check(untouched, "QR 分解：失败不写出参（R 缓冲与列主元数组保持哨兵值）");
+
+        /* ⑻ 列主元容量查询入口的负路径 + 两段式衔接 */
+        XmLinalgQuery qp = {};
+        c.Status(XmLinalg_QrPivotQuery(nullptr, &opts, &qp), XM_BAD_PARAM,
+                 "列主元容量查询：a 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrPivotQuery(&av, &opts, nullptr), XM_BAD_PARAM,
+                 "列主元容量查询：q 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrPivotQuery(&widev, &opts, &qp), XM_BAD_PARAM,
+                 "列主元容量查询：rows < cols ⇒ 坏参数");
+        c.Status(XmLinalg_QrPivotQuery(&bigv, &opts, &qp), XM_UNSUPPORTED,
+                 "列主元容量查询：n = 1024 超出内置覆盖范围 ⇒ 不支持");
+
+        XmLinalgQuery qp2 = {};
+        c.Status(XmLinalg_QrPivotQuery(&av, &opts, &qp2), XM_OK, "列主元容量查询（两段式衔接用）");
+        c.Check(qp2.factorRows == n && qp2.factorCols == n, "列主元容量查询：因子尺寸 = m×n");
+        c.Check(qp2.permLength == n, "列主元容量查询：列主元数组长度 = n");
+        double rPiv2[36];
+        XmMatrixView rPiv2View;
+        XmLinalg_MakeRowMajorView(rPiv2, n, n, &rPiv2View);
+        int64_t pivPiv2[6];
+        XmLinalgQrResult resPiv2 = {};
+        resPiv2.q = qView2;
+        resPiv2.r = rPiv2View;
+        resPiv2.colPivot = pivPiv2;
+        c.Status(XmLinalg_QrPivotFactor(&av, &opts, workQ, &resPiv2), XM_OK,
+                 "列主元分解：按 q 报出的工作区与尺寸被 QrPivotFactor 真实消费");
+
+        /* ⑼ colPivot 语义：恒为 0..n−1 的合法排列；与非列主元路径的恒等排列对照 */
+        bool permOk = true;
+        bool seenP[6] = {false, false, false, false, false, false};
+        for (int64_t i = 0; i < n; ++i) {
+            if ((pivPiv2[i] < 0) || (pivPiv2[i] >= n) || seenP[pivPiv2[i]]) {
+                permOk = false;
+            } else {
+                seenP[pivPiv2[i]] = true;
+            }
+        }
+        c.Check(permOk, "列主元分解：colPivot 是 0..n−1 的合法排列");
+        bool identityOk = true;
+        for (int64_t i = 0; i < n; ++i) {
+            if (piv2[i] != i) {
+                identityOk = false;
+            }
+        }
+        c.Check(identityOk, "列主元语义对照：非列主元路径的 colPivot 恒为恒等排列");
+
+        /* ⑽ 决定性样本：第 1 列的 2-范数远大于第 0 列 ⇒ 列主元必须把大列换到首位 */
+        {
+            const int64_t dm = 4;
+            double dp[16];
+            for (int64_t i = 0; i < dm * dm; ++i) {
+                dp[i] = 0.0;
+            }
+            for (int64_t i = 0; i < dm; ++i) {
+                dp[(i * dm) + 0] = 0.01;
+                dp[(i * dm) + 1] = 10.0;
+                dp[(i * dm) + 2] = ((i % 2) == 0) ? 1.0 : -1.0;
+                dp[(i * dm) + 3] = ((i % 3) == 0) ? 0.5 : -0.25;
+            }
+            XmMatrixView dpv;
+            XmLinalg_MakeRowMajorView(dp, dm, dm, &dpv);
+            double drBuf[16];
+            XmMatrixView drView;
+            XmLinalg_MakeRowMajorView(drBuf, dm, dm, &drView);
+            int64_t dpiv[4];
+            XmLinalgQrResult dres = {};
+            dres.q = qView2; /* 列主元路径不生成 Q：缓冲区仍须合法 */
+            dres.r = drView;
+            dres.colPivot = dpiv;
+            double dwork[1024];
+            c.Status(XmLinalg_QrPivotFactor(&dpv, &opts, dwork, &dres), XM_OK,
+                     "列主元分解：决定性样本（第 1 列是大列）分解成功");
+            c.Check(dpiv[0] == 1, "列主元分解：大列被换到首位（colPivot[0] = 1）");
+        }
+
+        /* ⑾ 列主元分解入口的负路径 */
+        c.Status(XmLinalg_QrPivotFactor(nullptr, &opts, workQ, &resPiv2), XM_BAD_PARAM,
+                 "列主元分解：a 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrPivotFactor(&av, &opts, workQ, nullptr), XM_BAD_PARAM,
+                 "列主元分解：result 为空 ⇒ 坏参数");
+        c.Status(XmLinalg_QrPivotFactor(&badv, &opts, workQ, &resPiv2), XM_BAD_PARAM,
+                 "列主元分解：视图非法（步距 <= 0）⇒ 坏参数");
+        c.Status(XmLinalg_QrPivotFactor(&widev, &opts, workQ, &resPiv2), XM_BAD_PARAM,
+                 "列主元分解：rows < cols ⇒ 坏参数");
+        c.Status(XmLinalg_QrPivotFactor(&bigv, &opts, workQ, &resPiv2), XM_UNSUPPORTED,
+                 "列主元分解：n = 1024 超出内置覆盖范围 ⇒ 不支持");
     }
 
     return c.Report("LinalgQr");

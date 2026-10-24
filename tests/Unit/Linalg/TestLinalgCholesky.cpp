@@ -26,6 +26,13 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  新增「Cholesky 容量查询」的负路径与两段式衔接断言块：
+ *                      a / q 为空、非方阵 ⇒ 坏参数；n = 1024 超范围 ⇒ 不支持；
+ *                      失败不写出参（查询结构保持哨兵值）；q 报出的尺寸与工作区
+ *                      被随后的 CholLlt 真实消费。该入口此前在 tests/ 全树**零出现**
+ *                      （门禁层 1 判红）⇒ 其失败语义从未被断言钉住。
+ *                      ★ **只增断言**：公共面签名 / 结构体布局 / 数值行为**一字未动**
+ *                      ⇒ ABI 零漂移。
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -240,6 +247,60 @@ int XmTest_LinalgCholesky_Run(void)
         double work[1024];
         const XmStatus st = XmLinalg_CholLlt(&nv, &opts, work, &res);
         c.Status(st, XM_DOMAIN, "非正定矩阵的 LLT 返回 XM_DOMAIN（不是奇异类失败码）");
+    }
+
+    /* ── 负路径：容量查询入口（两段式第一步）的失败语义 + 两段式衔接 ──
+     * **为什么必须直接断言**：Cholesky 容量查询此前在 tests/ 全树**零出现**
+     * （门禁层 1 判红）⇒ 它的坏参数 / 非方阵 / 超范围三条失败语义从未被断言钉住。
+     * 契约出处：Cholesky.h:66-76（@retval 清单）。 */
+    {
+        double spd2[16] = {4.0, 1.0, 0.5, 0.25, 1.0, 3.0, 0.75, 0.5,
+                           0.5, 0.75, 2.5, 0.5, 0.25, 0.5, 0.5, 2.0};
+        XmMatrixView sv;
+        XmLinalg_MakeRowMajorView(spd2, n, n, &sv);
+        XmLinalgQuery q = {};
+
+        /* ⑴ q 为空 ⇒ 坏参数 */
+        c.Status(XmLinalg_CholQuery(&sv, &opts, nullptr), XM_BAD_PARAM,
+                 "Cholesky 容量查询：q 为空 ⇒ 坏参数");
+        /* ⑵ a 为空 ⇒ 坏参数 */
+        c.Status(XmLinalg_CholQuery(nullptr, &opts, &q), XM_BAD_PARAM,
+                 "Cholesky 容量查询：a 为空 ⇒ 坏参数");
+        /* ⑶ 非方阵 ⇒ 坏参数 */
+        double rect[6] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+        XmMatrixView rectv;
+        XmLinalg_MakeRowMajorView(rect, 2, 3, &rectv);
+        c.Status(XmLinalg_CholQuery(&rectv, &opts, &q), XM_BAD_PARAM,
+                 "Cholesky 容量查询：非方阵 ⇒ 坏参数");
+        /* ⑷ 失败不写出参（22 篇 §3.1）：查询结构保持调用方的原值 */
+        XmLinalgQuery qSent = {};
+        qSent.workspaceWords = -4242;
+        c.Status(XmLinalg_CholQuery(&rectv, &opts, &qSent), XM_BAD_PARAM,
+                 "Cholesky 容量查询：非方阵 ⇒ 坏参数（查询结构预置哨兵）");
+        c.Check(qSent.workspaceWords == -4242,
+                "Cholesky 容量查询：失败不写出参（查询结构保持哨兵值）");
+        /* ⑸ n 超出内置覆盖范围 ⇒ 不支持 */
+        double bigDummy[1] = {0.0};
+        XmMatrixView bigv;
+        XmLinalg_MakeRowMajorView(bigDummy, 1024, 1024, &bigv);
+        c.Status(XmLinalg_CholQuery(&bigv, &opts, &q), XM_UNSUPPORTED,
+                 "Cholesky 容量查询：n = 1024 超出内置覆盖范围 ⇒ 不支持");
+
+        /* ⑹ 两段式衔接：q 报出的尺寸与工作区被随后的 CholLlt 真实消费 */
+        XmLinalgQuery q2 = {};
+        c.Status(XmLinalg_CholQuery(&sv, &opts, &q2), XM_OK, "Cholesky 容量查询：成功");
+        c.Check(q2.factorRows == n && q2.factorCols == n, "Cholesky 容量查询：L 因子的尺寸 = n×n");
+        c.Check(q2.secondRows == n && q2.secondCols == n, "Cholesky 容量查询：D 因子的尺寸 = n×n");
+        double work2[52];   /* = q2.workspaceWords = 3·n² + n（n = 4） */
+        c.Check(q2.workspaceWords == static_cast<int64_t>(sizeof work2 / sizeof work2[0]),
+                "Cholesky 容量查询：工作区需求 = 3·n² + n（与测试缓冲的容量对齐）");
+        double lBuf2[16];
+        XmMatrixView lv2;
+        XmLinalg_MakeRowMajorView(lBuf2, n, n, &lv2);
+        XmLinalgCholResult res2 = {};
+        res2.l = lv2;
+        c.Status(XmLinalg_CholLlt(&sv, &opts, work2, &res2), XM_OK,
+                 "Cholesky 容量查询：按 q 报出的工作区与尺寸被 CholLlt 真实消费");
     }
 
     return c.Report("LinalgCholesky");
