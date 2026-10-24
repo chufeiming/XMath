@@ -20,14 +20,16 @@
  *      **本头不新增任何符号** ⇒ 不进 ABI 快照的符号表（但**进**头文件清单，
  *      ABI 快照按头逐个取布局）。
  *------------------------------------------------------------------------------
- *  依赖:   numtheory/bernoulli、numtheory/factor、numtheory/field、numtheory/poly、
- *          numtheory/polyfactor、numtheory/prime
+ *  依赖:   numtheory/bernoulli、numtheory/factor、numtheory/field、numtheory/numtheory、
+ *          numtheory/poly、numtheory/polyfactor、numtheory/prime
  *  导出:   本层全部公共类型与入口（见各子头的"导出"字段）
  *  不变量: 本头不新增任何符号
  *  线程:   immutable
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L1 数论层公共面汇总；与 L4 Sparse.h / L7 Special.h 同款）
+ *      2026-10-24  rev2  纳入 numtheory/numtheory（数论原语第三批切片：Dirichlet
+ *                       特征 / 精确闭式值 / 整数级数工具）；伞头**仍不新增任何符号**
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_NUMBERTHEORY_H
 #define XMATH_NUMBERTHEORY_NUMBERTHEORY_H
@@ -35,6 +37,7 @@
 #include "XMath/NumberTheory/Bernoulli.h"
 #include "XMath/NumberTheory/Factor.h"
 #include "XMath/NumberTheory/Field.h"
+#include "XMath/NumberTheory/NumTheory.h"
 #include "XMath/NumberTheory/Poly.h"
 #include "XMath/NumberTheory/PolyFactor.h"
 #include "XMath/NumberTheory/Prime.h"

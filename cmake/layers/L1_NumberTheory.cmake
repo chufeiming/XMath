@@ -36,6 +36,21 @@
 #      Field/Fp.cpp         —— 域上下文、`F_p` 与 `F_{p^k}` 的算术、模逆、幂
 #      Field/Dlog.cpp       —— 受限离散对数（BSGS + 阶上界 2²⁰）
 #      Field/FpPoly.cpp     —— `F_p[x]` 的多项式算术与不可约性判定
+#
+#    **rev4 的登记（W-I：L1 完整不可约因式分解）**：新增因式分解的实现 TU。
+#      Poly/Factor/Factor.cpp —— 完整不可约因式分解（Berlekamp + Cantor–Zassenhaus；
+#                        平方自由分解复用 Poly/Factor/SquareFree.cpp，
+#                        `F_p[x]` 的算术复用 Field/FpPoly.cpp 的公共面）
+#
+#    **rev5 的登记（W-NB：L1 数论原语第三批切片）**：新增「数论原语」三族。
+#      NumTheory/DirichletChar.cpp —— 实 Dirichlet 特征的构造 / 取值 / Dirichlet 卷积
+#      NumTheory/BernoulliExact.cpp —— 广义 Bernoulli 数 B_{n,χ} 与精确闭式值
+#                        （ζ(1-n) 与 L(1-n,χ)）
+#      NumTheory/SeriesSum.cpp —— 整数级数工具（精确幂级数部分和 / 分块边界 /
+#                        Euler–Maclaurin 修正项）
+#      ⚠ 这三个 TU 的出参**恒为精确类型**（`XmRational` / 整数）⇒ 落在
+#        `src/NumberTheory/NumTheory/` 下**不违反** 05 篇 §6 锚点 37
+#        （该目录只允许数论原语）。
 # ==============================================================================
 
 set(XM_SRC_L1_NUMBERTHEORY
@@ -50,9 +65,13 @@ set(XM_SRC_L1_NUMBERTHEORY
     src/NumberTheory/Poly/Content.cpp
     src/NumberTheory/Poly/Gcd.cpp
     src/NumberTheory/Poly/Factor/SquareFree.cpp
+    src/NumberTheory/Poly/Factor/Factor.cpp
     src/NumberTheory/Field/Fp.cpp
     src/NumberTheory/Field/Dlog.cpp
     src/NumberTheory/Field/FpPoly.cpp
+    src/NumberTheory/NumTheory/DirichletChar.cpp
+    src/NumberTheory/NumTheory/BernoulliExact.cpp
+    src/NumberTheory/NumTheory/SeriesSum.cpp
     )
 
 target_sources(xmath_numtheory PRIVATE ${XM_SRC_L1_NUMBERTHEORY})

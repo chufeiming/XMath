@@ -30,17 +30,34 @@
  *      「平方自由分解 → Berlekamp → Cantor–Zassenhaus」（05 篇 §4.2 纪律 8），
  *      而**必须先做**平方自由分解，否则后续算法的前提（无重因子）不成立 ⇒ 本头
  *      先把这一步单独暴露出来（可独立验证：各部分两两互素、乘积复原原多项式）。
+ *
+ *      **R5 完整不可约因式分解按 05 篇 §4.2 纪律 8 的三步式落地**：第一步**复用**
+ *      已落地的 `XmNumberTheory_PolySquareFree`（平方自由分解 ⇒ 各部分两两互素且
+ *      各自平方自由）；第二步/第三步在 `F_p[x]` 上跑 **Berlekamp**（矩阵求核 ⇒ 得
+ *      Berlekamp 子代数 ⇒ 其零空间维数 = 不可约因子个数）与 **Cantor–Zassenhaus**
+ *      （不同次数分解 + `x+c` 平移的等次数分裂）；最后把模 `p` 的因子**有理重构**
+ *      回 `Q[x]`（Mignotte 界给出分子/分母上界，有理重构在 `p > 2·A·B` 下**唯一**）
+ *      ⇒ 全程**精确整数运算**，不含任何浮点。
+ *
+ *      **R6 模数与分裂序列都是确定性的**：模 `p` 按「从小到大取素数」逐个试
+ *      （**不用任何随机源、不用系统时钟种子**），Cantor–Zassenhaus 的平移量按
+ *      `c = 0, 1, 2, …` 依次试 ⇒ 同一输入必得同一分解 ⇒ **位级可复现**（03 篇 §6）。
+ *      两个「试」的次数都有硬上界（见实现文件头）⇒ 超限**如实返回**（`XM_UNSUPPORTED`
+ *      / `XM_CONVERGENCE`），绝不静默降级。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、arith/bigint、numtheory/poly
  *  导出:   XmNumberTheory_PolyGcd、XmNumberTheory_PolyLcm、
  *          XmNumberTheory_PolyResultant、XmNumberTheory_PolyRationalRoots、
- *          XmNumberTheory_PolySquareFree
+ *          XmNumberTheory_PolySquareFree、XmNumberTheory_PolyFactor
  *  不变量: GCD / LCM 恒首一（首项系数 = 1）；平方自由分解各部分两两互素且
- *          `∏ parts[i]^(i+1)` **精确**复原原多项式；失败路径不改写任何出参
+ *          `∏ parts[i]^(i+1)` **精确**复原原多项式；不可约因式分解的因子恒首一、
+ *          按次数升序、同次数按系数字典序；失败路径不改写任何出参
  *  线程:   immutable（无全局可变状态；句柄由调用方独占）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WA：L1 数论第二批切片 —— 多项式与有限域）
+ *      2026-10-24  rev2  增补 `XmNumberTheory_PolyFactor`（完整不可约因式分解：
+ *                     Berlekamp + Cantor–Zassenhaus；公共面**只增不改**）
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_POLYFACTOR_H
 #define XMATH_NUMBERTHEORY_POLYFACTOR_H
@@ -152,6 +169,57 @@ XmStatus XmNumberTheory_PolyRationalRoots(const XmPoly a, XmBigInt* nums, XmBigI
  */
 XmStatus XmNumberTheory_PolySquareFree(const XmPoly a, XmPoly* parts, int32_t cap,
                                         int32_t* count);
+
+/**
+ * @brief 不可约因式分解（`Q[x]`：**首一**不可约因子 + 首项系数）。[STABLE]
+ * @param[in]  a        多项式句柄。
+ * @param[out] factors  因子数组（**新建**句柄；每个是**首一**不可约因子；失败时不写）。
+ * @param[in]  cap      缓冲容量（因子个数；**0 ⇒ 查询模式**）。
+ * @param[out] count    因子个数（查询模式恒被写入；失败时不写）。
+ * @param[out] leadNum  首项系数的分子（失败时不写）。
+ * @param[out] leadDen  首项系数的分母（**恒正**；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM   a / count / leadNum / leadDen 为空，或 cap < 0，或
+ *                        cap > 0 而 factors 为空。
+ * @retval XM_DOMAIN      a 为零多项式（零多项式没有有限分解）。
+ * @retval XM_OVERFLOW    容量不足（此时 `*count` 写入**需求数**，`factors` **不写**）。
+ * @retval XM_CONVERGENCE 分裂阶段的试 c 次数耗尽仍不能分裂 ⇒ 不写。
+ * @retval XM_UNSUPPORTED 所需模数超出 `F_p[x]` 的 32 位模数能力边界，或次数超出 32，
+ *                        或候选素数 / 碎片分组的预算耗尽 ⇒ 不写。
+ * @retval XM_NUMERIC     实现侧自检发现「因子之积 ≠ 首一化原式」（内部不自洽）⇒ 不写。
+ * @retval XM_OOM         内存分配失败 ⇒ 不写。
+ * @note 查询模式（cap == 0）**不是失败**：返回 XM_OK 并写出需求数与首项系数。
+ * @note **恒等式**：`a == (leadNum/leadDen) · ∏ factors[i]`，在 `Q[x]` 上**精确**成立。
+ * @note **带重数**：同一不可约因子出现 m 次 ⇒ 列出 m 次（`(x-1)^3` ⇒ 三个 `x-1`）。
+ * @note **排序**：按**次数升序**；同次数按**系数字典序**（自**低次向高次**逐项比较，
+ *       比较走有理数精确比较）⇒ 顺序确定 ⇒ 位级可复现。
+ * @note **首一化**：每个因子在 `Q[x]` 上首一 ⇒ 因子本身唯一；整体标量由
+ *       `leadNum/leadDen` 承载 ⇒ 分解整体唯一。
+ * @note **两段式房规**：`cap == 0` 时 `factors` **可为 NULL**（查询模式不需要缓冲，
+ *       与本层其它两段式入口同款）；`cap > 0` 时 `factors` 必须非空。
+ * @note **容量不足（`XM_OVERFLOW`）时只写 `*count`**（需求数）；`factors` 与
+ *       `leadNum` / `leadDen` 均**不写**。
+ * @note **能力边界（可预知，非缺陷）**：模 `p` 须满足 `p > 2·A·B`（`A` = Mignotte
+ *       界给出的分子绝对值上界，`B` = 分母上界）且 `p < 2^32`（`F_p[x]` 的系数是
+ *       `uint32`）⇒ **系数大或次数高时本入口返回 `XM_UNSUPPORTED`**；次数另有
+ *       **32** 的上限（Berlekamp 矩阵按 `O(n³)` 求解）。
+ * @note **碎片分组是必要环节**：某个有理因子在模 `p` 下可能**分裂**成多片（例：
+ *       `x^4+1 = Φ8` 在**每个奇素数** `p` 下都**分裂**（`ord_8(p) ≤ 2`）⇒ 但**分裂
+ *       形态**随 `p mod 8` 而变：`p ≡ 1 (mod 8)` ⇒ 裂成 **4 个一次因子**；
+ *       `p ≡ 3, 5, 7 (mod 8)` ⇒ 裂成 **2 个不可约二次因子**）⇒ ⇒ 「换素数重试」对它
+ *       **无效**（换 `p` 只改形态、不改「必分裂」这一事实）⇒ 此时**单片**有理重构
+ *       取回的是**伪因子** ⇒ 必须把碎片分组（判据：每组重构的结果**整除**原式，
+ *       且各组之积**精确**等于原式）⇒ 分组搜索是**指数级**的 ⇒ 有硬预算
+ *       （预算耗尽 ⇒ `XM_UNSUPPORTED`，**不**返回「猜的」分解）。
+ * @note **本实现对 `x^4+1` 实际选用 `p = 97`**（`A = 2^4·1·⌈√5⌉ = 48`、`B = 1`
+ *       ⇒ `2AB = 96` ⇒ 候选素数起点 97）⇒ 落在**4 个一次碎片**的形态上；模数恒为
+ *       **奇素数**（`p = 2` 退化：`x^4+1 ≡ (x+1)^4 (mod 2)`，不属上述两种形态）。
+ * @warning 成功时 `factors[i]` 是**新建**句柄；调用方必须用
+ *          `XmNumberTheory_PolyRelease` 逐个释放（本层**不**释放调用方原有的句柄）。
+ * @see XmNumberTheory_PolySquareFree(), XmNumberTheory_PolyGcd()
+ */
+XmStatus XmNumberTheory_PolyFactor(const XmPoly a, XmPoly* factors, int32_t cap,
+                                   int32_t* count, XmBigInt* leadNum, XmBigInt* leadDen);
 
 #ifdef __cplusplus
 } /* extern "C" */

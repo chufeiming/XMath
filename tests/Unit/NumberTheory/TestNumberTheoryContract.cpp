@@ -95,6 +95,8 @@ const char* const kL1Headers[] = {
     "include/XMath/NumberTheory/Poly.h",
     "include/XMath/NumberTheory/PolyFactor.h",
     "include/XMath/NumberTheory/Field.h",
+    /* 第四批切片（2026-10-24，R9-WNB 交付）：数论原语与精确闭式的公共头 */
+    "include/XMath/NumberTheory/NumTheory.h",
 };
 
 /// 读文件全部内容（读不到返回 false）
