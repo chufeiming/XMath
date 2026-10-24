@@ -111,6 +111,8 @@ XmStatus XmSparse_Order(const XmSparseMatrix* a, const XmOrderingOpts* opts, int
  * @param[out] bandwidth 半带宽上界（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a 或 bandwidth 为空，或 a 非法。
+ * @retval XM_UNSUPPORTED 矩阵存储格式非 CSR / CSC（本版不支持该格式）。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note 半带宽 = max over 非零元 (i, j) of |新行号(i) − 新列号(j)|；
  *       空矩阵（nnz == 0）的带宽为 0。
  * @note **只接受方阵**（`rows == cols`）：行号与列号必须落在同一个顶点集上

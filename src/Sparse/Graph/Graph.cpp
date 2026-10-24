@@ -25,17 +25,31 @@
  *      当成"该侧为 0"会让有向图的总度悄悄退化成入度（08 篇 §4.5 的语义要求
  *      总度是出度与入度之和）。无向图每条边存两次 ⇒ 总度 = 2 × 邻居数，这是
  *      存储语义的自然结果，已在公共头的 `@note` 中写明。
+ *
+ *      **R5 度数统计必须「先算、后写」**：失败路径**一个字节都不写**调用方的出参
+ *      （22 篇 §3.1）。原实现先把出度写进调用方缓冲，**之后**才做可能失败的竞技场
+ *      分配 ⇒ 分配失败时出参已被改写 ⇒ 调用方分不清"读到了半成品"与"读到了旧值"
+ *      （"写 0"与"没写"同样不可区分，只是这里的半成品更隐蔽）。
+ *      ⇒ 把**全部可能失败的分配提到写调用方出参之前**：竞技场那一支顺带把总度算完
+ *      并写掉（竞技场缓冲的生命期止于该分支），此后到返回之间**不再有失败点**
+ *      ⇒ 失败 ⇒ 出参保持调用方原值；成功 ⇒ 三个出参全部写齐。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、sparse/formats、sparse/graph
  *  导出:   XmSparse_GraphBuild、XmSparse_GraphFree、XmSparse_GraphDegrees
  *  不变量: ① 邻接每行的邻居编号严格升序；② 无向图的邻接对称；③ 失败时图不被
- *          写入（不产生半成品图）；④ 总度 ≡ 出度 + 入度
+ *          写入（不产生半成品图）；④ 总度 ≡ 出度 + 入度；⑤ 度数统计的失败路径
+ *          **一个字节都不写**调用方的出参（22 篇 §3.1）
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L4-T1：L4 稀疏与图层第一批 —— 图构造与度数）
  *      2026-10-21  rev2  总度改为恒等于「出度 + 入度」（原实现把"调用方未给出
  *                        度缓冲"当成该侧为 0 ⇒ 有向图总度退化为入度）
+ *      2026-10-25  rev3  `XmSparse_GraphDegrees` 失败路径订正：把可能失败的竞技场
+ *                        分配（`XM_OOM`）提到写调用方出参**之前** ⇒ 失败时出度 / 入度
+ *                        / 总度**一个字节都不写**（22 篇 §3.1；此前实现先写出度、
+ *                        后做分配 ⇒ 失败路径已改写调用方出参）。公共面**零变更**
+ *                        （签名 / 稳定级 / 失败码集合均未动）⇒ 无 ABI 影响。
  *============================================================================*/
 #include "XMath/Sparse/Graph.h"
 
@@ -448,6 +462,37 @@ XmStatus XmSparse_GraphDegrees(const XmGraph* g, int64_t* outDegree, int64_t* in
     const xm::sparse::GraphView view = xm::sparse::MakeView(*g->adjacency);
     const int64_t n                   = view.n;
 
+    // ── 阶段一：完成**全部可能失败**的分配（此时调用方的出参一个字节都没写）──
+    // 「只要总度、没给入度缓冲」时入度得另算 ⇒ 需要一块竞技场缓冲。
+    // ⇒ 把这块可能失败的分配提到写调用方出参**之前**（22 篇 §3.1：失败不写出参）
+    // ⇒ 失败路径上 `outDegree` / `inDegree` / `totalDegree` 全部保持调用方原值。
+    if ((totalDegree != nullptr) && (inDegree == nullptr)) {
+        ArenaScope scope;
+        if (scope.Get() == nullptr) {
+            return XM_OOM;
+        }
+        int64_t* indeg = nullptr;
+        const XmStatus st = AllocI64(scope.Get(), n, &indeg);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
+        for (int64_t v = 0; v < n; ++v) {
+            indeg[v] = 0;
+        }
+        for (int64_t r = 0; r < n; ++r) {
+            const int64_t beg = view.RowBegin(r);
+            const int64_t end = view.RowEnd(r);
+            for (int64_t k = beg; k < end; ++k) {
+                ++indeg[view.Col(k)];
+            }
+        }
+        // 竞技场缓冲在本块内用完即随作用域释放 ⇒ 总度在此写完（写它不失败）
+        for (int64_t v = 0; v < n; ++v) {
+            totalDegree[v] = (view.RowEnd(v) - view.RowBegin(v)) + indeg[v];
+        }
+    }
+
+    // ── 阶段二：写调用方出参（**此后不再有任何可能失败的步骤**）──────────────
     // 出度：出边条数（重边按条计）
     if (outDegree != nullptr) {
         for (int64_t v = 0; v < n; ++v) {
@@ -471,34 +516,10 @@ XmStatus XmSparse_GraphDegrees(const XmGraph* g, int64_t* outDegree, int64_t* in
 
     // 总度 = 出度 + 入度：**两侧都必须真算**——调用方没给出某一侧的缓冲，
     // 不等于该侧为 0（否则"只取总度"的调用方在有向图上会拿到入度而非总和）。
-    if (totalDegree != nullptr) {
-        if (inDegree != nullptr) {
-            for (int64_t v = 0; v < n; ++v) {
-                totalDegree[v] = (view.RowEnd(v) - view.RowBegin(v)) + inDegree[v];
-            }
-        } else {
-            ArenaScope scope;
-            if (scope.Get() == nullptr) {
-                return XM_OOM;
-            }
-            int64_t* indeg = nullptr;
-            const XmStatus st = AllocI64(scope.Get(), n, &indeg);
-            if (!XM_SUCCEEDED(st)) {
-                return st;
-            }
-            for (int64_t v = 0; v < n; ++v) {
-                indeg[v] = 0;
-            }
-            for (int64_t r = 0; r < n; ++r) {
-                const int64_t beg = view.RowBegin(r);
-                const int64_t end = view.RowEnd(r);
-                for (int64_t k = beg; k < end; ++k) {
-                    ++indeg[view.Col(k)];
-                }
-            }
-            for (int64_t v = 0; v < n; ++v) {
-                totalDegree[v] = (view.RowEnd(v) - view.RowBegin(v)) + indeg[v];
-            }
+    // 「没给入度缓冲」的情形已在阶段一算完并写出（那时入度在竞技场缓冲里）。
+    if ((totalDegree != nullptr) && (inDegree != nullptr)) {
+        for (int64_t v = 0; v < n; ++v) {
+            totalDegree[v] = (view.RowEnd(v) - view.RowBegin(v)) + inDegree[v];
         }
     }
     return XM_OK;

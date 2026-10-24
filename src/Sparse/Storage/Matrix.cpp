@@ -20,16 +20,30 @@
  *      时目标也必须为 NULL；源带值时目标必须已分配值数组。理由：转换若把"仅
  *      结构"悄悄变成"带零值"（或反之），目标的数值含义就漂了，而这种漂移在
  *      结构断言里是看不见的。
+ *
+ *      **R4 查询入口也必须「先算、后写」**：`XmSparse_ConvertAsk` 是**纯查询**
+ *      （不分配），但它后面有一段**可能失败**的字节数估算（`TargetBytes` →
+ *      `CheckedBytes` 的乘积溢出判 `XM_BAD_PARAM`）。公共头写明「`requiredNnz`
+ *      失败时不写」（22 篇 §3.1：除 `XM_OVERFLOW` 写需求数外，其余失败一律不写）
+ *      ⇒ ⇒ 两个出参**必须**排在**最后一个失败点之后**。此前实现先把
+ *      `*requiredNnz` 写掉、再做可能失败的估算 ⇒ 失败路径已改写出参 ⇒ 与公共头
+ *      的承诺相悖（**既有缺陷**，本波由 W-N4i 复核时发现、负责人订正）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、sparse/formats
  *  导出:   XmSparse_MatrixAlloc、XmSparse_MatrixAllocValues、XmSparse_MatrixFree、
  *          XmSparse_ValidateMatrix、XmSparse_ConvertAsk、XmSparse_Convert
  *  不变量: ① 转换成功后目标的索引段严格升序；② 转换前后的非零元位置逐位相同；
- *          ③ 失败时目标矩阵不被写入
+ *          ③ 失败时目标矩阵不被写入；④ 查询入口失败时**两个需求数出参都不写**
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（L4-T1：L4 稀疏与图层第一批 —— 矩阵与格式转换）
+ *      2026-10-25  rev2  `XmSparse_ConvertAsk` 失败路径订正：把**可能失败**的字节数
+ *                        估算（`TargetBytes` → `CheckedBytes` 溢出判 `XM_BAD_PARAM`）
+ *                        提到写调用方出参**之前** ⇒ 失败时 `requiredNnz` /
+ *                        `requiredBytes` **一个字节都不写**（22 篇 §3.1；公共头本就
+ *                        写明「失败时不写」⇒ 此前是**实现与承诺相悖**）。**公共面
+ *                        零变更**（签名 / 稳定级 / 失败码集合均未动）⇒ 无 ABI 影响。
  *============================================================================*/
 #include "XMath/Sparse/Formats.h"
 
@@ -216,10 +230,11 @@ XmStatus XmSparse_ConvertAsk(const XmSparseMatrix* src, XmSparseKind target, int
     if ((target != XM_SPARSE_CSR) && (target != XM_SPARSE_CSC) && (target != XM_SPARSE_COO)) {
         return XM_UNSUPPORTED;
     }
-    *requiredNnz = src->nnz;
-    if (requiredBytes == nullptr) {
-        return XM_OK;
-    }
+    // ── 阶段一：完成**全部可能失败**的计算（此时两个出参一个字节都没写）────
+    // 公共头写明「`requiredNnz` 失败时不写」（22 篇 §3.1：除 `XM_OVERFLOW` 写需求数
+    // 外，其余失败一律不写）⇒ ⇒ 出参**必须**排在**最后一个失败点之后**。
+    // （原实现先把 `*requiredNnz` 写掉、再做可能失败的 `TargetBytes` ⇒
+    //   `CheckedBytes` 的乘积溢出判 `XM_BAD_PARAM` 时，失败路径已改写出参。）
     const int64_t width = xm::sparse::IndexWidth(src->rowPtr.indexType);
     const bool hasValues = (src->values != nullptr);
     int64_t bytes = 0;
@@ -231,9 +246,14 @@ XmStatus XmSparse_ConvertAsk(const XmSparseMatrix* src, XmSparseKind target, int
         st = TargetBytes(outerLen, src->nnz, width, hasValues, &bytes);
     }
     if (!XM_SUCCEEDED(st)) {
-        return st;
+        return st;   // 失败：两个出参都不写
     }
-    *requiredBytes = bytes;
+
+    // ── 阶段二：写调用方出参（此后不再有失败点）────────────────────────────
+    *requiredNnz = src->nnz;
+    if (requiredBytes != nullptr) {
+        *requiredBytes = bytes;
+    }
     return XM_OK;
 }
 

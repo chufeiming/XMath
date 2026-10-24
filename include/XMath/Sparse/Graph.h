@@ -81,7 +81,9 @@
  *          ⑤ `XmSparse_MaximumMatching` **恒**返回 `XM_NOT_IMPLEMENTED` 且**恒不写**
  *          任何出参（含 `g` 为 NULL 时）；⑥ 传递闭包是**自反**的（对角线恒 1）且
  *          **传递**（R∘R = R）；⑦ 割点 / 桥**只对无向图定义**（有向图判坏参数）；
- *          ⑧ 本波新增的两个入口在失败时**一律不写**出参（22 篇 §3.1）
+ *          ⑧ 本波新增的两个入口在失败时**一律不写**出参（22 篇 §3.1）；
+ *          ⑨ 度数统计（`XmSparse_GraphDegrees`）的失败路径**一个字节都不写**出参
+ *          （22 篇 §3.1；全部可能失败的分配都排在写调用方出参之前）
  *  线程:   immutable（纯函数；结果缓冲由调用方提供）
  *------------------------------------------------------------------------------
  *  变更:
@@ -112,6 +114,12 @@
  *                      `XM_SPARSE_REACH_MAX_NODES`。**既有声明与既有结构零字段改动**
  *                      ⇒ ABI **只增不改**；两项能力都是**结构型**量 ⇒ **不带
  *                      `XmErrBound` 出参**（判据是结构恒等式，不是点值对账）。
+ *      2026-10-25  rev6  `XmSparse_GraphDegrees` 补写**失败不写出参**契约（22 篇
+ *                      §3.1）：`@param[out]` 三项标注"失败时不写"，并加 `@note`
+ *                      说明"任何失败时三个出参一个字节都不写"。**公共面零变更**
+ *                      （签名 / 稳定级 / 失败码集合均未动）⇒ 无 ABI 影响；本条
+ *                      只是把**已实现的**失败语义写进公共面（此前实现先写出度、
+ *                      后做可能失败的分配 ⇒ 与该契约相悖，已在实现侧订正）。
  *============================================================================*/
 #ifndef XMATH_SPARSE_GRAPH_H
 #define XMATH_SPARSE_GRAPH_H
@@ -204,17 +212,22 @@ void XmSparse_GraphFree(XmGraph* graph);
 /**
  * @brief 度数统计（出度 / 入度 / 总度）。[STABLE]
  * @param[in]  g           图（只读）。
- * @param[out] outDegree   出度数组（可为 NULL；长度 >= nodeCount）。
- * @param[out] inDegree    入度数组（可为 NULL；长度 >= nodeCount）。
- * @param[out] totalDegree 总度数组（可为 NULL；长度 >= nodeCount）。
+ * @param[out] outDegree   出度数组（可为 NULL；长度 >= nodeCount；**失败时不写**）。
+ * @param[out] inDegree    入度数组（可为 NULL；长度 >= nodeCount；**失败时不写**）。
+ * @param[out] totalDegree 总度数组（可为 NULL；长度 >= nodeCount；**失败时不写**）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM g 为空或图非法。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note **无向图**：出度 = 入度 = 该顶点的邻居数（每条边存两次）；总度 = 出度 +
  *       入度（= 邻居数的两倍，因为邻接里每条边存了两份）。
  * @note **有向图**：出度 = 出边条数，入度 = 入边条数，总度 = 两者之和。
  * @note **总度恒等于「出度 + 入度」，与调用方给出哪些缓冲无关**：只索取总度而
  *       不给出度缓冲时，入度由本层另算（不得把"没给缓冲"当成"该侧为 0"）。
  * @note 出度 / 入度只统计**边条数**（重边按条计），与权值无关。
+ * @note **失败不写出参**（22 篇 §3.1）：任何失败（`XM_BAD_PARAM` / `XM_OOM`）时，
+ *       三个出参**一个字节都不写** ⇒ 保持调用方的原值（本入口把**全部可能失败的
+ *       分配**放在写调用方出参之前 ⇒ 失败时不存在"写了一半"的中间态）。
+ * @note 本入口**无** `XM_OVERFLOW` 路径 ⇒ 不涉及 22 篇 §3.1 里"写需求数"的那一档。
  * @see XmSparse_GraphBuild()
  */
 XmStatus XmSparse_GraphDegrees(const XmGraph* g, int64_t* outDegree, int64_t* inDegree,
@@ -227,6 +240,7 @@ XmStatus XmSparse_GraphDegrees(const XmGraph* g, int64_t* outDegree, int64_t* in
  * @param[out] componentCount 分量个数（可为 NULL）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM g 或 component 为空，或图非法。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note **无向图** ⇒ 本函数给出通常意义的连通分量；**有向图** ⇒ 给出**弱**
  *       连通分量（忽略方向）。**强连通分量（Tarjan）本批未实现**。
  * @note 分量编号从 0 起，并按"分量内最小顶点编号"升序 ⇒ 结果唯一可复现。
@@ -244,6 +258,7 @@ XmStatus XmSparse_GraphComponents(const XmGraph* g, int64_t* component, int64_t*
  * @retval XM_BAD_PARAM g/order 为空，或图非法。
  * @retval XM_DOMAIN     图**含环** ⇒ 拓扑序不存在（**可区分于"排序失败"**，
  *                       08 篇 §4.5）；此时不写任何出参。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note 拓扑序**不唯一**：本实现固定为"每次取编号最小的零入度顶点"
  *       （Kahn 算法 + 最小堆）⇒ 同一输入的结果唯一、可复现。
  * @note 判定依据：输出的每条边 u→v 满足 u 在 v 之前。

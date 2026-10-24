@@ -26,21 +26,39 @@
  *      **R4 结构纪律搬进测试**：08 篇 §6 锚点 24–26 本质是"对目录做关键字扫描"
  *      ⇒ 随 ctest 一起执行，不依赖"记得跑门禁"。扫描**全文**（含注释与字符串）
  *      —— 公共头里连"提一句后端名"都不行 ⇒ 后端清单只留在 08 篇 §4.8。
+ *
+ *      **R5 「失败不写出参」的运行时断言锚靠"注入分配器"而不是"看代码"**：22 篇
+ *      §3.1 要求失败路径保持调用方原值 ⇒ 只做静态推理不够（本次修补的正是
+ *      "失败路径已改写调用方出参"这一类**静态可推理、静态漏掉**的缺陷）。
+ *      Core 的公共面**本就有**分配器注入点（`XmMem_SetAllocator`）⇒ 本套件注入
+ *      「任何分配都失败」的分配器 ⇒ 图族那条**必然**走竞技场分配的入口
+ *      ⇒ 返回 `XM_OOM` ⇒ 出参**逐字节**比对 ⇒ 失败路径"没写"成为**可判定**的。
+ *      ⇒ **不新增任何注入设施**（复用 Core 已有的公共注入点，与 L1 的
+ *      `TestNumberTheoryAllocFailure` 同一手法）；⚠ 分配器是**进程级**写 ⇒
+ *      用 RAII 守卫**无条件还原**（失败路径也不留脏状态）；⚠ 输入图必须在
+ *      **默认分配器**下建好（注入后连构图都会失败）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Case.h、XMath/Core/{Precision,Status}.h、
+ *  依赖:   Framework/Case.h、XMath/Core/{Mem,Precision,Status}.h、
  *          XMath/Sparse/{Formats,Graph,Ordering,Path,Solver,Status}.h
  *  导出:   XmTest_SparseContract_Run
  *  不变量: ① 失败路径不写任何出参（XM_OVERFLOW 写需求数除外）；② 求解器四类
- *          失败语义映射到本层段码且两两可区分；③ 公共头与层内源码零后端命中
- *  线程:   单线程（测试工具）
+ *          失败语义映射到本层段码且两两可区分；③ 公共头与层内源码零后端命中；
+ *          ④ 注入的分配器**必被还原**（RAII 守卫无条件还原）
+ *  线程:   单线程（测试工具；`XmMem_SetAllocator` 是进程级写 ⇒ 不得并行）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-24  rev2  最短路族两条入口加 `XmErrBound* err` 出参（**必填**）：
  *                      失败路径断言"误差界出参逐字节未变"；新增"err 为空 ⇒ 坏参数"
+ *      2026-10-25  rev3  新增**分配失败**断言（`XmSparse_GraphDegrees`）：注入
+ *                      「任何分配都失败」的分配器（复用 Core 的 `XmMem_SetAllocator`
+ *                      公共注入点，**未新增任何注入设施**）⇒ 断言 `XM_OOM` 且出度 /
+ *                      总度出参**逐字节未被改动**；还原分配器后断言**行为复原**
+ *                      （证明失败确由分配造成，而非入口恒返回 `XM_OOM`）
  *      2026-10-21  rev1  初版（W4-L4-01：L4 稀疏与图层第一批 —— 契约套件）
  *============================================================================*/
 #include "Framework/Case.h"
 
+#include "XMath/Core/Mem.h"
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
 #include "XMath/Sparse/Formats.h"
@@ -52,7 +70,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -578,6 +598,117 @@ void RunGraphContract(xmt::Case& c)
         c.Check(order[0] == kSentinelI64 && orderCount == kSentinelI64, "拓扑序失败时不写出参");
         XmSparse_GraphFree(&g);
     }
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// 分配失败注入（22 篇 §3.1「失败不写出参」的运行时断言锚）
+// ───────────────────────────────────────────────────────────────────────────
+
+/// 注入分配器的行为策略（**放在调用方的栈上**、经 `user` 传给分配器
+/// ⇒ 无文件作用域可变状态，22 篇 §5）
+struct AllocPolicy {
+    bool   failAll;   ///< true = 任何分配都失败
+    size_t failAbove; ///< > 此字节数的分配失败（`failAll` 为 false 时生效）
+};
+
+/// 注入的分配器：释放路径（size == 0）**照常放行**，其余按策略失败
+/// @note 释放必须放行：否则失败路径上"释放已分配的块"会变成泄漏（ASan 当场判红）。
+/// @note 重分配（ptr != NULL 且 size > 0）走 `std::realloc`：失败时**原块保持有效**
+///       （这正是 `XmMem_Realloc` 的契约）。
+void* TestAlloc(void* ptr, size_t size, void* user)
+{
+    const AllocPolicy* pol = static_cast<const AllocPolicy*>(user);
+    if (size == 0u) {
+        std::free(ptr); /* 释放路径照常放行（默认分配器也是 malloc 家族） */
+        return nullptr;
+    }
+    if ((pol != nullptr) && (pol->failAll || (size > pol->failAbove))) {
+        return nullptr; /* 分配失败 ⇒ XmArena_Create / XmMem_Alloc 返回 XM_OOM */
+    }
+    if (ptr != nullptr) {
+        return std::realloc(ptr, size);
+    }
+    return std::malloc(size);
+}
+
+/// 分配器守卫：RAII ⇒ 离开作用域必还原（`XmMem_SetAllocator` 是**进程级**写）
+class AllocGuard {
+public:
+    explicit AllocGuard(AllocPolicy& policy) : policy_(&policy)
+    {
+        XmMem_SetAllocator(&TestAlloc, policy_);
+    }
+    ~AllocGuard()
+    {
+        XmMem_SetAllocator(nullptr, nullptr); /* 还原默认分配器（并清掉 user 上下文） */
+    }
+    AllocGuard(const AllocGuard&) = delete;
+    AllocGuard& operator=(const AllocGuard&) = delete;
+
+private:
+    AllocPolicy* policy_;
+};
+
+/// 图族的**分配失败**路径：竞技场分配失败 ⇒ `XM_OOM` 且出参一个字节都不写
+/// @note 判据来源：22 篇 §3.1「失败不写出参」。
+/// @note 被测入口的**哪条路径**会失败：`XmSparse_GraphDegrees` 只在
+///       「调用方只要总度、**没给**入度缓冲」时才需要另算入度 ⇒ 那条路径要走
+///       竞技场分配 ⇒ 注入失败分配器后**必然**失败 ⇒ 失败路径可稳定触发。
+/// @note 比对用**逐字节**（`memcmp`）而非逐元素：能分辨"写了 0"与"根本没写"
+///       （22 篇 §3.1 的关键区分），也能发现"只写了一半"的中间态。
+/// @note 断言是**整数逐字节精确比对**，不涉及任何浮点量 ⇒ 框架的 `tolSrc`
+///       （浮点容差来源）机制在此**不适用**（它只挂在 `Near` / `Rel` 两个浮点
+///       容差断言上；本断言没有浮点容差可注）。
+void RunGraphAllocFailureContract(xmt::Case& c)
+{
+    // 输入必须在**默认分配器**下建好（注入失败分配器后连构图都会失败）
+    std::vector<int64_t> from;
+    std::vector<int64_t> to;
+    from.push_back(0);
+    to.push_back(1);
+    from.push_back(1);
+    to.push_back(2);
+    from.push_back(2);
+    to.push_back(0);
+    std::vector<double> w(3, 1.0);
+    XmGraph g = {};
+    c.Status(MakeGraph(3, from, to, w, 1, &g), XM_OK, "分配失败用例的输入图构造成功");
+
+    // 出参预置哨兵（≠ 任何合法度数 ⇒ "写了 0"与"根本没写"可区分）
+    std::vector<int64_t> od(3, kSentinelI64);
+    std::vector<int64_t> td(3, kSentinelI64);
+    // 快照：调用前的出参内容（逐字节）
+    std::vector<unsigned char> snap_od(od.size() * sizeof(int64_t));
+    std::vector<unsigned char> snap_td(td.size() * sizeof(int64_t));
+    std::memcpy(snap_od.data(), od.data(), snap_od.size());
+    std::memcpy(snap_td.data(), td.data(), snap_td.size());
+
+    // 注入「任何分配都失败」的分配器 ⇒ 竞技场分配必然失败
+    {
+        AllocPolicy policy{true, static_cast<size_t>(-1)};
+        AllocGuard guard(policy);
+
+        // 只给出度与总度、**不给入度缓冲** ⇒ 入度须另算 ⇒ 走竞技场分配
+        const XmStatus st = XmSparse_GraphDegrees(&g, od.data(), nullptr, td.data());
+        c.Status(st, XM_OOM, "分配失败 ⇒ XmSparse_GraphDegrees 返回 XM_OOM");
+        c.Check(std::memcmp(snap_od.data(), od.data(), snap_od.size()) == 0,
+                "XM_OOM 时出度出参逐字节未被改动（一个字节都没写）");
+        c.Check(std::memcmp(snap_td.data(), td.data(), snap_td.size()) == 0,
+                "XM_OOM 时总度出参逐字节未被改动（一个字节都没写）");
+    }
+
+    // 还原分配器 ⇒ 同一调用重新成功 ⇒ 证明失败**确由分配造成**（否则是"永远红"的假绿）
+    {
+        std::vector<int64_t> od2(3, kSentinelI64);
+        std::vector<int64_t> td2(3, kSentinelI64);
+        c.Status(XmSparse_GraphDegrees(&g, od2.data(), nullptr, td2.data()), XM_OK,
+                 "还原分配器后 XmSparse_GraphDegrees 重新返回 XM_OK");
+        c.Check(od2[0] == 1 && od2[1] == 1 && od2[2] == 1, "有向图出度 = (1,1,1)");
+        c.Check(td2[0] == 2 && td2[1] == 2 && td2[2] == 2,
+                "有向图总度 = 出度 + 入度 = (2,2,2)（入度在竞技场缓冲里另算）");
+    }
+
+    XmSparse_GraphFree(&g);
 }
 
 /// 最短路族：负权判 XM_DOMAIN、负环判本层专有码，两条都不写出参
@@ -1182,6 +1313,7 @@ int XmTest_SparseContract_Run(void)
     RunStorageContract(c);
     RunOrderingContract(c);
     RunGraphContract(c);
+    RunGraphAllocFailureContract(c);
     RunPathContract(c);
     RunSolverContract(c);
     RunStatusContract(c);

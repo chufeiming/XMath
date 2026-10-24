@@ -450,6 +450,16 @@ bool BuildBsr(XmSparseBsr* b, int64_t blockRows, int64_t blockCols, int64_t logi
 /// @note `capNnz` 与 `colLen` **分开给**：容量（`nnz`）与列索引缓冲长度在手工结构里
 ///       可以不一致 ⇒ 转换入口必须**分别**判这两条（容量不足 ⇒ OVERFLOW；容量够但
 ///       缓冲不足 ⇒ BAD_PARAM）。
+/// @note **值数组按容量 `capNnz` 给，不按 `colLen` 给**：`XmSparse_MatrixAllocValues`
+///       要求 `capacityNnz >= m->nnz`，而 `m->nnz` 的语义是**容量** `capNnz`
+///       （见下）。若把值数组也按 `colLen` 给，则 `colLen < capNnz` 的那条负路径
+///       （"容量够但列索引缓冲不足"）在**搭结构时**就被判掉 ⇒ 该负路径**根本走不到**
+///       转换入口（断言形同虚设），且已分配的行指针 / 列索引缓冲**无人释放**。
+/// @note **所有权契约**：成功 ⇒ `*m` 持有三个缓冲（`rowPtr` / `colIdx` / `values`），
+///       各自 `owned = 1` ⇒ **调用方必须**用 `XmSparse_MatrixFree(&m)` 释放（它按
+///       `owned` / `valuesOwned` 逐个回收，见 `src/Sparse/Storage/Matrix.cpp`）。
+///       失败 ⇒ `*m` **完全不被改写**（本函数内部自建局部量并自释放）⇒ 调用方
+///       **不得**再对 `*m` 调 `XmSparse_MatrixFree`（否则重复释放）。
 bool MakeRawCsr(XmSparseMatrix* m, int64_t rows, int64_t cols, int64_t ptrLen, int64_t colLen,
                 int64_t capNnz, bool withValues, XmIndexType type)
 {
@@ -471,13 +481,18 @@ bool MakeRawCsr(XmSparseMatrix* m, int64_t rows, int64_t cols, int64_t ptrLen, i
         XmSparse_IndexArrayFree(&tmp.rowPtr);
         return false;
     }
-    *m = tmp;
     if (withValues) {
-        st = XmSparse_MatrixAllocValues(m, colLen);
+        // 值数组容量按**容量语义**给（`capNnz`），不是按列索引缓冲长度（`colLen`）
+        st = XmSparse_MatrixAllocValues(&tmp, capNnz);
         if (!XM_SUCCEEDED(st)) {
+            // 失败路径自回收（局部量尚未发布给调用方 ⇒ 调用方无从释放 ⇒ 必须在此释放）
+            XmSparse_IndexArrayFree(&tmp.rowPtr);
+            XmSparse_IndexArrayFree(&tmp.colIdx);
             return false;
         }
     }
+    // **全部成功才发布**给调用方（失败时 `*m` 一字未动 ⇒ 调用方不必也不能释放）
+    *m = tmp;
     return true;
 }
 
@@ -494,6 +509,35 @@ bool MakeCsr(XmSparseMatrix* m, int64_t rows, int64_t cols, int64_t capacity, Xm
         return false;
     }
     return true;
+}
+
+/// Ask 段的负路径：**故意**用越界的索引宽度调 Ask 入口（验证「索引宽度非法 ⇒ 判坏参数」）
+/// @note **为什么这里要关掉 UBSan 的枚举校验（且只关这一项）**：
+///       本函数的**测试意图**就是构造一个**越界**的 `XmIndexType`（枚举域只有
+///       `XM_INDEX_I32 = 0` / `XM_INDEX_I64 = 1`，这里给 **7**）⇒ 再把它传给
+///       `XmSparse_BandToCsrAsk`，以验证库入口的「索引宽度非法 ⇒ 判坏参数」守卫
+///       **可达**（不构造越界值 ⇒ 该守卫永远走不到 ⇒ 等于没测）。
+///       而 UBSan 的 `-fsanitize=enum` 校验的正是「读取一个不合法枚举值」⇒ 它会把
+///       这条**故意为之**的越界读报成运行时错误（实测：`load of value 7, which is
+///       not a valid value for type 'XmIndexType'`）⇒ 门禁必红。
+///       ⇒ 故本函数**只**关 **enum 这一项**消毒器（`no_sanitize("enum")`）：
+///       **地址消毒器（ASan）与其余 UBSan 子项（越界 / 溢出 / 对齐 / 有符号溢出…）
+///       全部照常生效** ⇒ 本 TU 的其余部分与本函数内的其余代码仍受完整监督。
+///       之所以把越界构造**收进本辅助函数**（而不是给整个用例函数加属性）：属性的
+///       作用域越小，被削弱的消毒覆盖面越小（实测：GCC 15.2 下本函数在 -O0 / -O2
+///       均生效，且被内联进调用方后抑制依然保留）。
+/// @note **断言未被削弱**：本函数只负责「制造越界值 + 调用入口 + 返回状态码」；
+///       判坏参数与「需求数出参逐字节未动」两条**断言仍留在用例函数里**执行。
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((no_sanitize("enum")))
+#endif
+XmStatus AskWithInvalidIndexType(const XmSparseBand* b, int64_t* requiredNnz)
+{
+    // ⚠ 非法枚举值**运行期**构造（编译期强转会被 -Wconversion 当越界拒掉）
+    int rawType = 7;
+    XmIndexType badType = XM_INDEX_I64;
+    std::memcpy(&badType, &rawType, sizeof(badType));
+    return XmSparse_BandToCsrAsk(b, badType, requiredNnz, nullptr);
 }
 
 /* ── 用例 ─────────────────────────────────────────────────────────────────────*/
@@ -1185,10 +1229,9 @@ void RunFailurePaths(xmt::Case& c)
         FillSentinelI64(&sentinel);
         FillSentinelI64(&need);
         // ⚠ 非法枚举值**运行期**构造（编译期强转会被 -Wconversion 当越界拒掉）
-        int rawType = 7;
-        XmIndexType badType = XM_INDEX_I64;
-        std::memcpy(&badType, &rawType, sizeof(badType));
-        c.Status(XmSparse_BandToCsrAsk(&b, badType, &need, nullptr),
+        // ⇒ 越界构造收进 `AskWithInvalidIndexType`（只关该函数内的 enum 消毒器；
+        //   理由见该函数的说明）⇒ 本函数的两条断言**原样保留**、一条不减。
+        c.Status(AskWithInvalidIndexType(&b, &need),
                  XM_BAD_PARAM, "Ask 段的索引宽度非法 ⇒ 判坏参数");
         c.Check(std::memcmp(&need, &sentinel, sizeof(int64_t)) == 0,
                 "Ask 段失败时需求数出参逐字节未动");

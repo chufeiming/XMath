@@ -93,6 +93,7 @@ extern "C" {
  * @retval XM_BAD_PARAM g/distance/predecessor/err 为空、source 越界，或边权含 NaN。
  * @retval XM_DOMAIN     存在**负权边** ⇒ Dijkstra 不适用（**不是**"算出负距离"）；
  *                       此时不写任何出参。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note **确定性纪律**：优先队列按 **`(dist, nodeId)` 字典序**出队 ⇒ 距离相等
  *       时编号小者先出 ⇒ 结果与堆实现无关、逐位可复现（08 篇 §4.5）。
  * @note 不可达顶点的 `distance` 为 **+Inf**（用 `Xm_IsInf` 判定）；其
@@ -140,6 +141,7 @@ XmStatus XmSparse_ShortestPathDijkstra(const XmGraph* g, int64_t source, double*
  *                       此时不写任何出参。
  *                       ⚠ **检出口径**：闸门之内为**精确判定**（整数域 ⇒ 不漏检）；
  *                       闸门之外走浮点判据 ⇒ **可能漏检**（见下方数值语义段）。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note **松弛顺序固定**为"按起点编号升序遍历"（08 篇 §4.5）⇒ 结果可复现。
  * @note 复杂度 O(V·E)；负权稀疏图用它，Dijkstra 不适用。
  * @note 不可达顶点的 `distance` 为 +Inf（用 `Xm_IsInf` 判定）。

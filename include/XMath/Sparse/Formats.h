@@ -332,6 +332,7 @@ XmStatus XmSparse_ConvertAsk(const XmSparseMatrix* src, XmSparseKind target, int
  * @retval XM_OVERFLOW dst 的容量 < 需求数 ⇒ **在 `written` 写需求数**，dst 不被写入。
  * @retval XM_UNSUPPORTED 格式在 `XmSparseMatrix` 中**不支持**（带状 / 块稀疏**有独立
  *                    结构** ⇒ 本版**不做**格式转换）。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note **失败不写出参**（22 篇 §3.1）：除 `XM_OVERFLOW` 写需求数外，其余失败
  *       一律不写 `written`、不改 `dst`（事务性，08 篇 §5）。
  * @note **"有值 / 仅结构"状态必须一致**：源 `values == NULL`（仅结构）时目标也
@@ -384,6 +385,7 @@ XmStatus XmSparse_CooAllocValues(XmSparseCoo* coo, int64_t capacityNnz);
  * @param[out] requiredBytes 需求的索引 + 值字节数（可为 NULL；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM coo 为空 / 非法、维度为负，或 requiredNnz 为空。
+ * @retval XM_OOM       内存不足：竞技场（arena）分配失败。
  * @note 需求 = **去重后的非零元个数**（<= `coo->nnz`）；重复项在装配时累加。
  * @see XmSparse_Assemble()
  */
