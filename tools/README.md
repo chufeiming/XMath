@@ -28,14 +28,23 @@ tools/
     ├── boxheader.py   盒式头框线（11 字段格式与横线框）
     ├── buildgraph.py  G4 构建图（CMake 层图 + 源文件逐个登记）
     ├── covermatrix.py G4 19 篇 ↔ 20 篇 能力表一致性
+    ├── coverneg.py    G8 公共入口负路径覆盖（层 1 零出现判红 + 层 2 灰项只报）
+    ├── nonl.py        G4 文本文件裸控制字节（裸 NUL ⇒ 整篇对 grep 类判据不可见）
     ├── deadopts.py    G9 死选项
     ├── ghostapi.py    G4 幽灵 API
     ├── headercheck.py G4 公共头自足性
     ├── installcheck.py G10 安装导出与下游可消费性（find_package CONFIG）
     ├── numcheck.py    G7 数值正确性（oracle 交叉校验 + ULP + 收敛阶）
-    ├── retvallist.py  `@retval` 双向比对（公共头承诺 ↔ 实现背书）
+    ├── retvallist.py  `@retval` 比对（公共头承诺 ↔ 实现背书；**反向判据 `--bidir` 默认关闭**）
     └── __init__.py    包标记
 ```
+
+⚠ **2026-10-24 订正（rev2）**：本行原文写「**双向**比对」，但门禁 rev1 的实际实现是
+**单向**的（只判红「公共头声明了某码，但实现里找不到返回该码的路径」；**实现多返回不判红**）
+⇒ ⇒ **门禁行为与本文件的描述、与 23 篇 §3 的双向要求都不一致** ⇒ ⇒ 已给门禁增补**反向判据**
+（`--bidir` 开启 ⇒ 实现可达但公共头未登记 ⇒ 判红；默认**关闭**，因为存量未清零）。
+实测存量：**167 个（函数, 码）对 / 119 个函数 / 25 个公共头**（26 篇 **A-144**；裁定见 28 篇 **D-81**）。
+★ 静态可达性是**过近似** ⇒ **命中数不是缺陷数**，须逐条人工判读。
 
 XK 的教训：`tools/` 扇出已顶到硬阈 12，之后被迫把新门禁挪进 `tools/gates/`。
 XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它们的
@@ -55,11 +64,11 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 本批次四件门禁按交付清单留在 `tools/` 根：当前 `tools/` 根只有 6 个 `.py`
 （4 件门禁 + 1 个编排器 + 1 个跨门禁共享基元 `xmfs.py`），扣除编排器豁免后计 4 件，
-**远未触及软阈 8**；其余 13 件门禁落在 `tools/gates/`（连同包标记 `__init__.py` 共 14 个 `.py`）。
+**远未触及软阈 8**；其余 15 件门禁落在 `tools/gates/`（连同包标记 `__init__.py` 共 16 个 `.py`）。
 ⚠ **2026-10-24 订正（本文件多处漂移，一次查齐）**：① 本文件此前多处写「13 件门禁」，
-实为 **17 件**（`tools/` 根 4 件 + `tools/gates/` 13 件）；② §1 的**目录树此前漏列 4 件**
+实为 **19 件**（`tools/` 根 4 件 + `tools/gates/` 15 件）；② §1 的**目录树此前漏列 4 件**
 （`boxheader.py` / `retvallist.py` / `asan_gate.py` / `covermatrix.py`）⇒ 已补全
-⇒ 树里的 `gates/` 条目数（13 + `__init__.py` = **14 个 `.py`**）与上面的计数**自洽**。
+⇒ 树里的 `gates/` 条目数（15 + `__init__.py` = **16 个 `.py`**）与上面的计数**自洽**。
 唯一真值源仍是 `verify.py --list`；⚠ **本文件是说明，不是清单** ⇒ 改完清单**必须回头扫一遍本文件**
 （与 26 篇 A-074 记的八处漂移同族）。
 
@@ -318,9 +327,9 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 - 各门禁的 `--selftest` 只覆盖**判据**的正反例，不覆盖"整仓真实树"——
   后者由编排器每次真跑给出。
 - **§3 只详述了五件门禁的判据口径**（`verify.py` / `lint.py` / `depscan.py` /
-  `plancheck.py` / `gbkscan.py`）；其余**十三件**（`abi` / `headercheck` / `numcheck` /
+  `plancheck.py` / `gbkscan.py`）；其余**十五件**（`abi` / `headercheck` / `numcheck` /
   `bitwise` / `ghostapi` / `deadopts` / `buildgraph` / `benchgate` / `installcheck` /
-  `boxheader` / `retvallist` / `asan` / `covermatrix`）**只有清单条目**，
+  `boxheader` / `retvallist` / `asan` / `covermatrix` / `coverneg` / `nonl`）**只有清单条目**，
   其判据口径**尚未在本文件展开** ⇒ 判据口径的正本在各脚本的**盒式文件头**与
   21 篇测试规范里。**本文件刻意不扩写**：扩写等于制造**第二份真值源**，违反本文件
   开头「任何门禁清单都不许写在第二个地方」的自陈纪律。

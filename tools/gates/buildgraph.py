@@ -4,7 +4,7 @@ XMath — 工业级数学库内核引擎
 文件:   tools/gates/buildgraph.py
 模块:   门禁 G4（结构检查）/ 构建图（CMake 层图 + 源文件登记）
 职责:   构建层的结构正确性：层序只向下、层图与 24 篇 §2 逐条一致、层目标齐备、
-        层号一致、源文件逐个登记（禁 glob 的反面）
+        层号一致、源文件逐个登记（禁 glob 的反面）、**编译期窄化防线旗串在位**
 版权:   Copyright (c) 2026 XMath Project, Apache-2.0
 说明:
     **为什么要有这件门禁（2026-10-21 负责人审出的两个真缺陷，根因同一个：没有
@@ -25,6 +25,21 @@ XMath — 工业级数学库内核引擎
     ⇒ 若按层号 0 把横切层拉进比较，正常边会被误判成向上依赖（假红），而假红
     会逼人放宽判据。
 
+    **BG-FLAG：编译期「窄化防线」旗串必须在位**（2026-10-24 新增）：22 篇明文**禁
+    隐式窄化**，而这条纪律**唯一的机器判据**是编译期旗串 —— 隐式 `double→int` 由
+    `-Wconversion` 拦、显式 `(int)d` 由 `-Wold-style-cast` 拦（★ **两者不可互相
+    替代**，实测：只挂 `-Wconversion` 时显式转换**不命中**）、符号扩展由
+    `-Wsign-conversion` 拦、告警升级为错误由 `-Werror` / `/WX` 承担、MSVC 族由
+    `/W4` 承担。**为什么不用消毒器兜**：实测 GCC 的 `-fsanitize=undefined` 对
+    float→int 窄化插桩 **0** 个符号、且 GCC **没有** `-fsanitize=narrowing` 选项；
+    Clang 的 `narrowing-conversion` / `narrowing` **均非合法拼写** ⇒ 「窄化转换臂」
+    这个承诺**不可实现**（28 篇 D-74 ① ⇒ 该承诺已撤回）。
+    ⇒ **没有这道判据的后果**：有人删掉某个旗串 ⇒ 本仓**静默失去**窄化防线 ⇒ 而
+    **没有任何门禁会红** ⇒ 故单列一条判据。
+    ★ **解析口径**：`add_compile_options(...)` 的参数**并集**（告警集被拆成
+    `if(MSVC) / else()` 两块，且 GCC 那块**跨两行** ⇒ 逐行解析会漏一半）⇒
+    注释**先挖空**（否则**被注释掉的**旗串会被当成在位 ⇒ 假绿）。
+
     **解析不出表格必须判红**：24 篇 §2 是模块依赖面的**范围唯一事实源**
     （09 篇 §3），本门禁拿它逐条核对 CMake 的边集。若解析不出行、列数不齐、
     出现无法归类的模块，就判红并说明「判据失效」，**绝不静默当作通过**——
@@ -43,11 +58,23 @@ XMath — 工业级数学库内核引擎
         2) 判据失效（取不到层号表 / 解析不出 24 篇 §2 表 / 行无法归类）一律判红；
         3) 注释掉的源文件登记**不算登记**（骨架期的 `# src/...` 行）；
         4) 横切层（Verify / Gpu）不参与层序判定；
-        5) 只读：本门禁不写任何仓内文件。
+        5) 只读：本门禁不写任何仓内文件；
+        6) BG-FLAG：**顶层 CMakeLists.txt 不存在 ⇒ 判据无对象**（报「不适用」、
+           **不判红**），但读数里必须写明「未跑不等于通过」；
+        7) BG-FLAG：**被注释掉的** `add_compile_options` **不算在位**。
 线程:   单线程（离线工具）
 变更:
     2026-10-21  rev1  初版（BG-DEP-1 向上依赖 / BG-DEP-2 与 24 篇 §2 一致 /
                 BG-DEP-3 层目标齐备 / BG-DEP-4 层号一致 / BG-REG 源文件登记）。
+    2026-10-24  rev2  新增 **BG-FLAG**（编译期窄化防线旗串在位）—— 28 篇 D-74 ③
+                的落地：22 篇「禁隐式窄化」的**唯一机器判据**是编译期旗串，
+                而此前**没有任何门禁自证**它还在位 ⇒ 删掉旗串不会让任何门禁变红。
+                自测用例 **+7**（25 → 32 例）：不适用 / 齐备不红 / 删
+                `-Wconversion` 必红 / 删 `-Wold-style-cast` 必红 / 删 `/W4` 必红 /
+                整块删 `add_compile_options` 必红 / 注释掉的旗串不算在位。
+                ★ 真仓**变异证明**（隔离副本 = `git archive HEAD` + 主树 `tools/`）：
+                基线绿 → 5 个变异**全部转红**且红项确实来自 BG-FLAG → 复原**回绿**
+                ⇒ 判据**咬合**（12 PASS / 0 FAIL）。
 ==============================================================================*/
 """
 
@@ -84,6 +111,7 @@ EXIT_USAGE = 3
 LAYERS_CMAKE_REL = "cmake/XMathLayers.cmake"
 LAYERS_DIR_REL = "cmake/layers"
 SRC_REL = "src"
+TOP_CMAKE_REL = "CMakeLists.txt"
 # 24 篇是模块归属与依赖面的唯一事实源；路径与 tools/depscan.py 同（两处一致）。
 DOC_REL = "txt/XMath/24_内核边界评审与模块归属.md"
 
@@ -97,6 +125,30 @@ RULE_DEP4 = "BG-DEP-4"          # 层号一致
 RULE_REG = "BG-REG"             # 源文件登记（未登记）
 RULE_REG_STALE = "BG-REG-STALE"  # 源文件登记（陈旧登记：册里有、盘上无）
 RULE_TOOL = "BG-TOOL"           # 工具级前置失效（取不到层号表）
+RULE_FLAG = "BG-FLAG"           # 编译期窄化防线旗串（28 篇 D-74）
+
+# ── 编译期「窄化防线」旗串（28 篇 D-74 的判据面）────────────────────────────
+# 口径（负责人实测，2026-10-24，g++ 15.2.0 / clang++ 21.1.8）：
+#   · **隐式** double→int  由 `-Wconversion` 拦（GCC 下即 `-Wfloat-conversion`），
+#     实测报错 `-Werror=float-conversion`；
+#   · **显式** `(int)d`     由 `-Wold-style-cast` 拦（实测报错 `-Werror=old-style-cast`），
+#     ★ 只挂 `-Wconversion` 时**显式转换不命中** ⇒ **两个旗串不可互相替代**；
+#   · 符号扩展               由 `-Wsign-conversion` 拦；
+#   · 告警升级为错误         由 `-Werror`（GCC 族）/ `/WX`（MSVC 族）承担；
+#   · MSVC 族               `/W4` 含转换类告警（C4244 / C4267）。
+# ⇒ 22 篇「禁隐式窄化」这条纪律**唯一的机器判据**就在这六个旗串上 ⇒ 少了任一个，
+#   本仓就**静默失去**该防线 ⇒ 故单列一条判据。
+# ★ 为什么消毒器兜不住（实测，故本条**不是**消毒器臂）：GCC 的 `-fsanitize=undefined`
+#   对 float→int 窄化插桩 0 个符号、且 GCC **没有** `-fsanitize=narrowing` 选项；
+#   Clang 的 `narrowing-conversion` / `narrowing` 均非合法拼写。
+REQUIRED_COMPILE_FLAGS: Tuple[str, ...] = (
+    "-Wconversion",
+    "-Wsign-conversion",
+    "-Wold-style-cast",
+    "-Werror",
+    "/W4",
+    "/WX",
+)
 
 LEVEL_ERROR = "ERROR"
 LEVEL_WARN = "WARN"
@@ -766,6 +818,31 @@ def deny_reason(frm: str, to: str) -> str:
 
 # ── 主判据 ─────────────────────────────────────────────────────────────────
 
+def parse_compile_options(cmake_text: str) -> Set[str]:
+    """取 CMake 文本里全部 `add_compile_options(...)` 的参数**并集**。
+
+    ★ 为什么要「并集」而不是「逐块」：顶层 CMakeLists.txt 的告警集被拆成
+    `if(MSVC) ... else() ...` 两块，且 **GCC 那块的旗串跨两行**（第二行以
+    `-Wsign-conversion` 起）⇒ 逐行解析会漏掉一半 ⇒ 必须按「命令的完整括号
+    范围」取（`iter_commands` 用 `match_paren` 处理跨行调用）。
+
+    ★ 注释必须先挖空：`strip_cmake_comments` 保留换行与列位置（行号不变），
+    否则**被注释掉的** `add_compile_options` 会被当成生效旗串（假绿）。
+    """
+    opts: Set[str] = set()
+    for cmd, args, _line in iter_commands(strip_cmake_comments(cmake_text)):
+        if cmd != "add_compile_options":
+            continue
+        opts.update(split_args(args))
+    return opts
+
+
+def missing_compile_flags(cmake_text: str) -> List[str]:
+    """返回 REQUIRED_COMPILE_FLAGS 里**不在**该 CMake 文本中的旗串（保持声明顺序）。"""
+    present = parse_compile_options(cmake_text)
+    return [f for f in REQUIRED_COMPILE_FLAGS if f not in present]
+
+
 def adjudicate(root: str, cm: ParsedCmake) -> Tuple[List[Issue], List[str], Stats]:
     """跑全部判据，返回 (违例, 读数说明, 统计)。"""
     issues: List[Issue] = []
@@ -965,6 +1042,29 @@ def adjudicate(root: str, cm: ParsedCmake) -> Tuple[List[Issue], List[str], Stat
                  % (len(targets), bad_layers))
     notes.append("BG-REG：在盘 .cpp %d 个 / 册内登记 %d 个；未登记 %d 个、陈旧 %d 个"
                  % (len(all_cpp), registered_total, unregistered_total, stale_total))
+
+    # ── BG-FLAG：编译期窄化防线旗串（28 篇 D-74）────────────────────────────
+    # 口径：**顶层 CMakeLists.txt 不存在 ⇒ 判据无对象**（自测夹具树就是这种形态）
+    # ⇒ 报「不适用」而**不判红**；但**「未跑不等于通过」**要在读数里写明。
+    top_cmake = os.path.join(root, TOP_CMAKE_REL)
+    if os.path.isfile(top_cmake):
+        missing = missing_compile_flags(read_text(top_cmake))
+        for flag in missing:
+            issues.append(Issue(
+                RULE_FLAG, LEVEL_ERROR, TOP_CMAKE_REL, 1,
+                "编译期窄化防线旗串 `%s` 不在顶层 %s 的 `add_compile_options` 里 "
+                "⇒ 22 篇「禁隐式窄化」这条纪律**静默失去机器判据**"
+                "（实测口径见 28 篇 D-74 ②：隐式窄化靠 `-Wconversion`、"
+                "显式窄化靠 `-Wold-style-cast`，**两者不可互相替代**；"
+                "消毒器兜不住：GCC/Clang 的 UBSan 对 float→int 窄化插桩 0 个符号）"
+                % (flag, TOP_CMAKE_REL)))
+        notes.append("BG-FLAG：编译期窄化防线旗串在位 %d/%d（缺 %d 个）"
+                     % (len(REQUIRED_COMPILE_FLAGS) - len(missing),
+                        len(REQUIRED_COMPILE_FLAGS), len(missing)))
+    else:
+        notes.append("BG-FLAG：**不适用**（本树没有顶层 %s ⇒ 判据无对象；"
+                     "未跑不等于通过）" % TOP_CMAKE_REL)
+
     stats = Stats(targets=len(targets), edges=len(edges), books=len(by_module),
                   registered=registered_total,
                   on_disk=len(all_cpp), doc_modules=doc_modules,
@@ -1371,6 +1471,87 @@ def selftest() -> int:
             globals()["LAYERS"] = saved
         expect(count_rules(issues, RULE_TOOL) >= 1,
                "BG-TOOL-P1：取不到层号表必须判红（判据失效）")
+
+    # ── BG-FLAG：编译期窄化防线旗串（28 篇 D-74）────────────────────────────
+    # 口径：夹具树**没有**顶层 CMakeLists.txt ⇒ 判据「不适用」⇒ 不得判红；
+    #       正例要**造**一份顶层 CMakeLists.txt（旗串齐 / 缺一个）。
+    flag_cmake_ok = (
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(XMath VERSION 0.1.0 LANGUAGES CXX)\n"
+        "if(MSVC)\n"
+        "    add_compile_options(/W4 /permissive- /Zc:__cplusplus /utf-8)\n"
+        "    if(XM_WERROR)\n"
+        "        add_compile_options(/WX)\n"
+        "    endif()\n"
+        "else()\n"
+        "    add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion\n"
+        "                        -Wsign-conversion -Wold-style-cast -Wnon-virtual-dtor)\n"
+        "    if(XM_WERROR)\n"
+        "        add_compile_options(-Werror)\n"
+        "    endif()\n"
+        "endif()\n"
+    )
+
+    def write_top_cmake(root: str, text: str) -> None:
+        write_text(os.path.join(root, TOP_CMAKE_REL), text)
+
+    # 不适用：没有顶层 CMakeLists.txt ⇒ 0 条 BG-FLAG（不是「判红」，是「无对象」）
+    with tempfile.TemporaryDirectory(prefix="xmath_buildgraph_st_flagn_") as tmp:
+        build_tree(tmp)
+        issues, _notes, _stats = scan(tmp)
+        expect(count_rules(issues, RULE_FLAG) == 0,
+               "BG-FLAG-N1：没有顶层 CMakeLists.txt 时不得判红（判据无对象）")
+
+    # 反例：旗串齐 ⇒ 0 条 BG-FLAG（且**跨行**的那块必须能被解析到）
+    with tempfile.TemporaryDirectory(prefix="xmath_buildgraph_st_flagok_") as tmp:
+        build_tree(tmp)
+        write_top_cmake(tmp, flag_cmake_ok)
+        issues, _notes, _stats = scan(tmp)
+        expect(count_rules(issues, RULE_FLAG) == 0,
+               "BG-FLAG-N2：六个窄化防线旗串齐备时不得判红")
+
+    # 正例 1：删掉 `-Wconversion`（隐式窄化的唯一拦截者）⇒ 必须判红
+    with tempfile.TemporaryDirectory(prefix="xmath_buildgraph_st_flag1_") as tmp:
+        build_tree(tmp)
+        write_top_cmake(tmp, flag_cmake_ok.replace("-Wconversion\n", ""))
+        issues, _notes, _stats = scan(tmp)
+        expect(count_rules(issues, RULE_FLAG) >= 1,
+               "BG-FLAG-P1：删掉 `-Wconversion` 必须判红")
+
+    # 正例 2：删掉 `-Wold-style-cast`（显式窄化的唯一拦截者）⇒ 必须判红
+    # ★ 这条与 P1 互不替代 ⇒ 证明「两个旗串缺一不可」不是靠单一旗串撑起来的
+    with tempfile.TemporaryDirectory(prefix="xmath_buildgraph_st_flag2_") as tmp:
+        build_tree(tmp)
+        write_top_cmake(tmp, flag_cmake_ok.replace("-Wold-style-cast ", ""))
+        issues, _notes, _stats = scan(tmp)
+        expect(count_rules(issues, RULE_FLAG) >= 1,
+               "BG-FLAG-P2：删掉 `-Wold-style-cast` 必须判红")
+
+    # 正例 3：删掉 MSVC 族的 `/W4` ⇒ 必须判红（两个方言各自守自己的防线）
+    with tempfile.TemporaryDirectory(prefix="xmath_buildgraph_st_flag3_") as tmp:
+        build_tree(tmp)
+        write_top_cmake(tmp, flag_cmake_ok.replace("/W4 ", ""))
+        issues, _notes, _stats = scan(tmp)
+        expect(count_rules(issues, RULE_FLAG) >= 1,
+               "BG-FLAG-P3：删掉 `/W4` 必须判红")
+
+    # 正例 4：整块删掉 `add_compile_options` ⇒ 必须判红（不是「没有就放过」）
+    with tempfile.TemporaryDirectory(prefix="xmath_buildgraph_st_flag4_") as tmp:
+        build_tree(tmp)
+        write_top_cmake(tmp, "cmake_minimum_required(VERSION 3.20)\n"
+                             "project(XMath VERSION 0.1.0 LANGUAGES CXX)\n")
+        issues, _notes, _stats = scan(tmp)
+        expect(count_rules(issues, RULE_FLAG) >= 1,
+               "BG-FLAG-P4：整块删掉 add_compile_options 必须判红")
+
+    # 反例：注释掉的旗串**不算**在位（防止「注释掉就能骗过判据」）
+    with tempfile.TemporaryDirectory(prefix="xmath_buildgraph_st_flag5_") as tmp:
+        build_tree(tmp)
+        write_top_cmake(tmp, flag_cmake_ok.replace(
+            "    add_compile_options(-Wall", "    # add_compile_options(-Wall"))
+        issues, _notes, _stats = scan(tmp)
+        expect(count_rules(issues, RULE_FLAG) >= 1,
+               "BG-FLAG-N3：被注释掉的旗串不得算在位")
 
     if failures:
         print(safe("selftest FAILED: %d/%d 例失败" % (failures, total)))

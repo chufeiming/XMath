@@ -33,12 +33,27 @@ XMath — 工业级数学库内核引擎
         （注释/字符串扫描基元）+ tools/gates/ghostapi.py（公开声明抽取器的单一真值源）
 导出:   CLI：retvallist.py --root <源码根> [--selftest] [--json <路径>] [--max-list N]
 不变量: 1) 退出码 0=通过 / 1=判红 / 2=跳过（扫描面为空）/ 3=其它（判据失效）；
-        2) 只判红"声明了但实现无返回路径"，实现多返回**不**判红；
+        2) rev1 只判红"声明了但实现无返回路径"；**rev2 增补反向判据**
+       （实现可达但公共头未登记 ⇒ 判红）—— 23 篇 §3 要求**双向**对账，
+       rev1 的单向实现是**门禁本体盲区**；反向判据默认**关闭**（--bidir 开启），
+       待 26 篇台账登记的存量缺口清零后再翻为默认（受审计变更）；
         3) 不可判定项独立计数并列出，**绝不当成缺陷**；
-        4) 判据失效（读不到 lint.py / ghostapi.py）⇒ 退出码 3，不静默放过
+        4) 判据失效（读不到 lint.py / ghostapi.py）⇒ 退出码 3，不静默放过；
+        5) rev3：豁免表**仅 --bidir 生效**；豁免**必须带理由**（缺理由 ⇒ 判红）；
+           **失效豁免报告但不判红**（清单腐烂可见）
 线程:   单线程（离线工具）
 变更:
    2026-10-23  rev1  初版（台账 A-003：公共承诺 vs 实现可达码集的缺口检测）
+   2026-10-24  rev3  增补**可审计的豁免清单**（28 篇 D-88 裁定 R1）：反向判据
+                 的可达集是**过近似**（含经由被调函数的传递可达）⇒ 一部分命中是
+                 「静态可达但实际不可达」⇒ 这类**不得**写进公共头（那是扩大承
+                 诺面）⇒ 改为在**门禁侧**登记豁免：每条豁免**必须带理由**，缺理
+                 由 ⇒ 门禁判红（量具坏了就不能判物）；**失效的豁免**（对应命中
+                 已消失）**报告但不判红**（清单腐烂可见）。**仅 --bidir 生效**
+                 ⇒ **默认读数与 rev1/rev2 逐字一致**。
+   2026-10-24  rev2  增补**反向判据**（实现可达但公共头未登记 ⇒ 判红）：
+                 23 篇 §3 要求双向对账，rev1 单向 ⇒ 盲区；反向判据默认**关闭**
+                 （--bidir 开启），存量缺口清零后再翻默认（受审计变更）
 ==============================================================================*/
 """
 
@@ -101,6 +116,9 @@ RE_DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(?P<name>[A-Za-z_]\w*)")
 STATUS_BUILDERS = ("XM_MAKE_STATUS", "XM_STATUS_CAST")
 # `@retval <token>`：token 是返回值的**第一个词**。
 RE_RETVAL = re.compile(r"@retval[ \t]+(\S+)")
+# `@return` 行里指名的**成功码**（如「@return XmStatus 成功返回 XM_OK。」）。
+# ★ 反向判据的基准集靠它建立：若 `@return` 未指名成功码 ⇒ 基准集不完整 ⇒ 保守跳过。
+RE_RETURN = re.compile(r"@return[ \t]+[^\n]*?\b(XM_[A-Z0-9_]+)\b")
 # 限定名调用/定义：foo / ns::foo / ns::inner::foo。
 RE_QUALIFIED_CALL = re.compile(r"(?<![\w])([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)[ \t]*\(")
 # 带显式模板实参的调用：ExpImpl<double>(...)、ns::Impl<T>(...)。
@@ -162,6 +180,38 @@ class RedItem(NamedTuple):
     reason: str                 # 判定依据（人可复核）
 
 
+class RedBidir(NamedTuple):
+    """一条反向判红：**实现可达**某码，但公共头**未登记**它。"""
+
+    header: str                 # 仓库相对路径
+    line: int                   # 行号（1 基，锚点 = 该函数的首条 @retval）
+    name: str                   # 函数名
+    code: str                   # **未登记**的那个码
+    reason: str                 # 判定依据（人可复核）
+
+
+class Exemption(NamedTuple):
+    """一条**豁免**：反向判据的（头, 函数, 码）三元组被判为「静态可达但实际不可达」。
+
+    **必须带理由** —— 无理由的豁免就是「把判据关掉」，量具坏了就不能判物。
+    """
+
+    header: str                 # 仓库相对路径（公共头）
+    name: str                   # 函数名
+    code: str                   # 被豁免的那个码
+    reason: str                 # **必填**：为什么它实际不可达（人可复核）
+
+
+class ExemptedHit(NamedTuple):
+    """一条**已豁免**的反向命中（豁免生效 ⇒ 不判红，但**必须可见**）。"""
+
+    header: str
+    line: int
+    name: str
+    code: str
+    reason: str                 # 豁免理由（来自豁免表）
+
+
 class Undecidable(NamedTuple):
     """一条"不可判定"：静态判不出该码是否可达。**不判红**。"""
 
@@ -183,6 +233,12 @@ class Report(NamedTuple):
     undecidables: List[Undecidable]
     src_files: int
     defs_total: int
+    reds_bidir: Tuple["RedBidir", ...] = ()
+    # ── rev3：豁免机制（**仅在 bidir=True 时有值**；默认读数逐字不变）──────
+    bidir: bool = False
+    exempted: Tuple["ExemptedHit", ...] = ()
+    stale_exemptions: Tuple["Exemption", ...] = ()
+    exemption_errors: Tuple[str, ...] = ()
 
 
 # ── 通用工具 ───────────────────────────────────────────────────────────────
@@ -295,16 +351,20 @@ def _return_type_of(code: str, name: str, decl_line: int) -> str:
 
 
 def extract_retval_decls(root: str, codes: FrozenSet[str]
-                         ) -> Tuple[List[RetvalDecl], int, int, int]:
+                         ) -> Tuple[List[RetvalDecl], int, int, int, Dict[str, str]]:
     """扫公共头，抽出"导出面 + 返回状态码 + 声明了状态码 @retval"的三元组。
 
-    返回 (声明清单, 公共头总数, 含 @retval 的公共头数, 导出函数总数)。
+    返回 (声明清单, 公共头总数, 含 @retval 的公共头数, 导出函数总数, 成功码表)。
+    **成功码表**：函数名 → 该函数 `@return` 行里指名的成功码（没指名则空串）。
+    ⇒ 反向判据以它为基准：若 `@return` 没指名成功码，则「该函数承诺了哪些码」这个
+      基准集**不完整** ⇒ **保守跳过**（不判红），避免假阳性。
 
     **导出面口径**：用 ghostapi 的抽取器（extern "C" 块内的公开自由函数），
     单一真值源，不另写一套声明识别。Doxygen 邻接用 lint.find_doc_block_above
     （锚点 = 语句首行 = 返回类型所在行）。
     """
     decls: List[RetvalDecl] = []
+    success_codes: Dict[str, str] = {}
     n_headers = 0
     n_headers_retval = 0
     n_exports = 0
@@ -341,9 +401,14 @@ def extract_retval_decls(root: str, codes: FrozenSet[str]
                 lineno = start + block[:m.start()].count("\n")
                 decls.append(RetvalDecl(rel, lineno, name, token))
                 hit_here += 1
+            m_ret = RE_RETURN.search(block)
+            if m_ret is not None and m_ret.group(1) in codes:
+                success_codes[name] = m_ret.group(1)
+            else:
+                success_codes[name] = ""       # 未指名成功码 ⇒ 基准集不完整
         if hit_here:
             n_headers_retval += 1
-    return decls, n_headers, n_headers_retval, n_exports
+    return decls, n_headers, n_headers_retval, n_exports, success_codes
 
 
 # ── ③ 实现侧定义索引 ──────────────────────────────────────────────────────
@@ -1048,17 +1113,39 @@ def _merge_env(a: Dict[str, Optional[frozenset]],
 
 # ── ⑤ 判据主流程 ──────────────────────────────────────────────────────────
 
-def run_criterion(root: str) -> Report:
-    """跑一遍判据，返回全部读数。"""
+def run_criterion(root: str, bidir: bool = False,
+                  exemptions: Optional[Sequence[Exemption]] = None) -> Report:
+    """跑一遍判据，返回全部读数。
+
+    **bidir=True** ⇒ 追加**反向判据**（23 篇 §3 要求双向对账）：实现可达的码若
+    **未被公共头登记** ⇒ 判红。默认关闭：存量缺口尚未清零 ⇒ 先作**测量工具**用，
+    清零后再翻为默认（受审计变更）。
+    """
     codes, _where = discover_status_codes(root)
-    decls, n_headers, n_headers_retval, n_exports = extract_retval_decls(root, codes)
+    decls, n_headers, n_headers_retval, n_exports, success_codes = \
+        extract_retval_decls(root, codes)
     index, n_files, n_defs = index_definitions(root)
     analyzer = ReturnAnalyzer(index, codes)
 
     reds: List[RedItem] = []
+    reds_bidir: List[RedBidir] = []
+    exempted_hits: List[ExemptedHit] = []
+    stale_ex: List[Exemption] = []
     undecidables: List[Undecidable] = []
+    # 豁免索引：(头, 函数, 码) ⇒ 理由。**只在 bidir 下生效** ⇒ 默认读数不变。
+    ex_index: Dict[Tuple[str, str, str], str] = {}
+    if bidir:
+        for e in (exemptions or ()):
+            ex_index[(e.header, e.name, e.code)] = e.reason
+    used_ex: set = set()
     decidable = 0
     cache: Dict[str, Tuple[Optional[frozenset], str]] = {}
+    # 每个函数：公共头承诺的码集（@retval）＋ 首个 @retval 作行号锚点
+    declared_by_func: Dict[str, set] = {}
+    first_decl: Dict[str, RetvalDecl] = {}
+    for d in decls:
+        declared_by_func.setdefault(d.name, set()).add(d.code)
+        first_decl.setdefault(d.name, d)
     for decl in decls:
         if decl.name not in cache:
             cache[decl.name] = analyzer.resolve_name(decl.name, "")
@@ -1068,14 +1155,37 @@ def run_criterion(root: str) -> Report:
             continue
         if decl.code in got:
             decidable += 1
-            continue
-        decidable += 1
-        reds.append(RedItem(
-            decl,
-            "实现里找不到返回 %s 的路径（推导出的可能返回码集：%s；依据：%s）"
-            % (decl.code,
-               "{" + "、".join(sorted(got)) + "}" if got else "{}（空集）",
-               why)))
+        else:
+            decidable += 1
+            reds.append(RedItem(
+                decl,
+                "实现里找不到返回 %s 的路径（推导出的可能返回码集：%s；依据：%s）"
+                % (decl.code,
+                   "{" + "、".join(sorted(got)) + "}" if got else "{}（空集）",
+                   why)))
+        # ── 反向判据（23 篇 §3 双向对账）────────────────────────────────
+        if bidir and first_decl.get(decl.name) is decl:
+            succ = success_codes.get(decl.name, "")
+            if succ:                         # 基准集不完整 ⇒ 保守跳过
+                promised = set(declared_by_func.get(decl.name, set())) | {succ}
+                for code in sorted(got - promised):
+                    key = (decl.header, decl.name, code)
+                    if key in ex_index:
+                        # ★ 豁免生效 ⇒ 不判红，但**必须可见**（不可静默）
+                        used_ex.add(key)
+                        exempted_hits.append(ExemptedHit(
+                            decl.header, decl.line, decl.name, code,
+                            ex_index[key]))
+                        continue
+                    reds_bidir.append(RedBidir(
+                        decl.header, decl.line, decl.name, code,
+                        "实现可达 %s，但公共头未登记（@return 指名的成功码 %s；"
+                        "@retval 已登记 %s）"
+                        % (code, succ,
+                           "、".join(sorted(declared_by_func.get(decl.name, set()))) or "无")))
+    for e in (exemptions or ()):
+        if (e.header, e.name, e.code) not in used_ex:
+            stale_ex.append(e)
     return Report(headers_total=n_headers,
                   headers_with_retval=n_headers_retval,
                   exports_total=n_exports,
@@ -1085,8 +1195,13 @@ def run_criterion(root: str) -> Report:
                   undecidable=len(undecidables),
                   reds=reds,
                   undecidables=undecidables,
+                  reds_bidir=tuple(reds_bidir),
                   src_files=n_files,
-                  defs_total=n_defs)
+                  defs_total=n_defs,
+                  bidir=bidir,
+                  exempted=tuple(exempted_hits),
+                  stale_exemptions=tuple(stale_ex),
+                  exemption_errors=())
 
 
 # ── 报表 ───────────────────────────────────────────────────────────────────
@@ -1116,6 +1231,41 @@ def format_report(rep: Report, max_list: int) -> str:
                          % (len(rep.reds) - max_list))
     else:
         lines.append("  红项：无")
+    if rep.reds_bidir:
+        lines.append("  反向红项（实现可达某码，但公共头**未登记**）：")
+        for item in rep.reds_bidir[:max_list]:
+            lines.append("    %s:%d  %s  未登记 %s —— %s"
+                         % (item.header, item.line, item.name, item.code,
+                            item.reason))
+        if len(rep.reds_bidir) > max_list:
+            lines.append("    …… 另有 %d 条（--max-list 调整打印条数）"
+                         % (len(rep.reds_bidir) - max_list))
+    else:
+        lines.append("  反向红项：无")
+    if rep.bidir:
+        lines.append("  豁免（静态可达但实际不可达 ⇒ **不判红**，但逐条可见）：")
+        if rep.exempted:
+            for item in rep.exempted[:max_list]:
+                lines.append("    %s:%d  %s  豁免 %s —— %s"
+                             % (item.header, item.line, item.name, item.code,
+                                item.reason))
+            if len(rep.exempted) > max_list:
+                lines.append("    …… 另有 %d 条（--max-list 调整打印条数）"
+                             % (len(rep.exempted) - max_list))
+        else:
+            lines.append("    无")
+        if rep.stale_exemptions:
+            lines.append("  ★ **失效豁免**（对应命中已消失 ⇒ 清单已腐烂，**报告但不判红**）：")
+            for item in rep.stale_exemptions[:max_list]:
+                lines.append("    %s  %s  %s —— %s"
+                             % (item.header, item.name, item.code, item.reason))
+            if len(rep.stale_exemptions) > max_list:
+                lines.append("    …… 另有 %d 条（--max-list 调整打印条数）"
+                             % (len(rep.stale_exemptions) - max_list))
+        if rep.exemption_errors:
+            lines.append("  ★ **豁免表错误**（**必须判红**：量具坏了就不能判物）：")
+            for msg in rep.exemption_errors[:max_list]:
+                lines.append("    %s" % msg)
     lines.append("  不可判定（**不判红**，独立清单）：")
     if rep.undecidables:
         for item in rep.undecidables[:max_list]:
@@ -1147,8 +1297,68 @@ def report_to_json(rep: Report) -> str:
         "undecidables": [{"header": u.decl.header, "line": u.decl.line,
                           "name": u.decl.name, "code": u.decl.code,
                           "reason": u.reason} for u in rep.undecidables],
+        "reds_bidir": [{"header": r.header, "line": r.line,
+                        "name": r.name, "code": r.code,
+                        "reason": r.reason} for r in rep.reds_bidir],
     }
+    if rep.bidir:
+        # ★ 仅 bidir 下增键 ⇒ **默认 JSON 读数逐字不变**
+        data["bidir"] = True
+        data["exempted"] = [{"header": e.header, "line": e.line, "name": e.name,
+                             "code": e.code, "reason": e.reason} for e in rep.exempted]
+        data["stale_exemptions"] = [{"header": e.header, "name": e.name,
+                                     "code": e.code, "reason": e.reason}
+                                    for e in rep.stale_exemptions]
+        data["exemption_errors"] = list(rep.exemption_errors)
     return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+# ── 豁免清单（rev3）────────────────────────────────────────────────────────
+
+EXEMPT_REL = "tools/gates/retvallist-exempt.txt"
+"""豁免表路径（仓库相对）。格式：**制表符分隔**的 4 列：
+
+    <公共头仓库相对路径>\t<函数名>\t<状态码>\t<理由>
+
+- 理由**必填**：空理由 ⇒ 门禁判红（**量具坏了就不能判物**）。
+- 以 `#` 开头的行与空行是注释。
+- ★ 清单**只对 `--bidir` 生效** ⇒ **默认读数与 rev1/rev2 逐字一致**。
+"""
+
+
+def load_exemptions(path: str) -> Tuple[List[Exemption], List[str]]:
+    """读豁免表 ⇒ (豁免条目, 错误清单)。
+
+    **文件不存在** ⇒ (空, 无错)（不是错误：豁免表是可选的）。
+    **行格式错 / 理由为空** ⇒ 进错误清单 ⇒ 调用方**必须判红**。
+    """
+    ex: List[Exemption] = []
+    errs: List[str] = []
+    if not os.path.isfile(path):
+        return ex, errs
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as fh:
+            raw_lines = fh.read().split("\n")
+    except OSError as exc:
+        return ex, ["豁免表读取失败: %s" % exc]
+    for lineno, line in enumerate(raw_lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = line.rstrip("\r").split("\t")
+        if len(parts) != 4:
+            errs.append("豁免表第 %d 行：列数 = %d（应为 4，制表符分隔）"
+                        % (lineno, len(parts)))
+            continue
+        header, name, code, reason = (p.strip() for p in parts)
+        if not header or not name or not code:
+            errs.append("豁免表第 %d 行：头/函数/码不得为空" % lineno)
+            continue
+        if not reason:
+            errs.append("豁免表第 %d 行：**理由必填**（无理由的豁免 = 把判据关掉）"
+                        % lineno)
+            continue
+        ex.append(Exemption(header, name, code, reason))
+    return ex, errs
 
 
 # ── 自测（带阳性对照）──────────────────────────────────────────────────────
@@ -1279,7 +1489,104 @@ XmStatus XmCore_Probe(int32_t x)
                "不可判定对照：间接产生必须被记成不可判定（实得 %d 条）"
                % rep.undecidable)
 
-    print("retvallist selftest: %s（阳性对照命中 ⇒ 判红并指出文件:行；恢复 ⇒ 回绿）"
+    # ── 反向判据（rev2）：实现可达但公共头未登记 ⇒ 必须判红 ──────────────
+    src_with_oom = _FIXTURE_SRC.replace(
+        "    return XM_OK;\n",
+        "    if (x == 12345) {\n        return XM_OOM;\n    }\n    return XM_OK;\n")
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        # 公共头只登记 XM_BAD_PARAM（+ @return 的 XM_OK），**不登记** XM_OOM
+        _make_fixture(tmp, " * @retval XM_BAD_PARAM x 为负。\n", src_with_oom)
+        rep = run_criterion(tmp, bidir=True)
+        expect(len(rep.reds_bidir) == 1,
+               "反向阳性对照：实现可达 XM_OOM 而公共头未登记，必须恰好判红 1 条"
+               "（实得 %d）" % len(rep.reds_bidir))
+        if rep.reds_bidir:
+            b = rep.reds_bidir[0]
+            expect(b.code == "XM_OOM",
+                   "反向阳性对照：红项的码必须是 XM_OOM（实得 %s）" % b.code)
+            expect(b.header.endswith("include/XMath/Core/Probe.h"),
+                   "反向阳性对照：红项必须指向公共头（实得 %s）" % b.header)
+            expect(b.line > 0, "反向阳性对照：红项必须带行号")
+        expect(not rep.reds,
+               "反向阳性对照：正向判据不应因此判红（实得 %d 条）" % len(rep.reds))
+
+    # ── 反向阴性对照：公共头登记齐全 ⇒ 必须回绿 ──────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture(tmp,
+                      " * @retval XM_BAD_PARAM x 为负。\n"
+                      " * @retval XM_OOM 分配失败。\n", src_with_oom)
+        rep = run_criterion(tmp, bidir=True)
+        expect(not rep.reds_bidir,
+               "反向阴性对照：公共头登记齐全时必须回绿（实得 %d 条）"
+               % len(rep.reds_bidir))
+        expect(not rep.reds,
+               "反向阴性对照：正向判据也应回绿（实得 %d 条）" % len(rep.reds))
+
+    # ── 反向保守性对照：@return 未指名成功码 ⇒ 基准集不完整 ⇒ 保守跳过 ────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture(tmp, " * @retval XM_BAD_PARAM x 为负。\n", src_with_oom)
+        hdr = os.path.join(tmp, "include", "XMath", "Core", "Probe.h")
+        with open(hdr, "r", encoding="utf-8", newline="") as fh:
+            txt = fh.read()
+        txt = txt.replace("@return XmStatus 成功返回 XM_OK。", "@return 状态码")
+        with open(hdr, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(txt)
+        rep = run_criterion(tmp, bidir=True)
+        expect(not rep.reds_bidir,
+               "反向保守性对照：@return 未指名成功码时必须跳过（实得 %d 条）"
+               % len(rep.reds_bidir))
+
+    # ── rev3 豁免对照 ①：豁免命中 ⇒ 不判红，但**必须可见** ─────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture(tmp, " * @retval XM_BAD_PARAM x 为负。\n", src_with_oom)
+        ex = [Exemption("include/XMath/Core/Probe.h", "XmCore_Probe", "XM_OOM",
+                        "测试夹具：这条分支实际不可达")]
+        rep = run_criterion(tmp, bidir=True, exemptions=ex)
+        expect(not rep.reds_bidir,
+               "豁免对照①：命中被豁免时不得判红（实得 %d 条）" % len(rep.reds_bidir))
+        expect(len(rep.exempted) == 1,
+               "豁免对照①：被豁免的命中**必须可见**（实得 %d 条）" % len(rep.exempted))
+        expect(not rep.stale_exemptions,
+               "豁免对照①：豁免确实生效时不得报失效（实得 %d 条）"
+               % len(rep.stale_exemptions))
+
+    # ── rev3 豁免对照 ②：豁免缺理由 ⇒ 解析错误 ⇒ **门禁必须判红** ──────────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        exfile = os.path.join(tmp, "exempt.txt")
+        with open(exfile, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("include/XMath/Core/Probe.h\tXmCore_Probe\tXM_OOM\t\n")
+        _ex, errs = load_exemptions(exfile)
+        expect(len(errs) == 1,
+               "豁免对照②：缺理由的行必须被解析为错误（实得 %d 条错误）" % len(errs))
+
+    # ── rev3 豁免对照 ③：豁免失效（对应命中已消失）⇒ 报告但**不判红** ───────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture(tmp, " * @retval XM_BAD_PARAM x 为负。\n"
+                           " * @retval XM_OOM 分配失败。\n", src_with_oom)
+        ex = [Exemption("include/XMath/Core/Probe.h", "XmCore_Probe", "XM_OOM",
+                        "测试夹具：这条分支实际不可达")]
+        rep = run_criterion(tmp, bidir=True, exemptions=ex)
+        expect(not rep.reds_bidir,
+               "豁免对照③：登记齐全时不得判红（实得 %d 条）" % len(rep.reds_bidir))
+        expect(len(rep.stale_exemptions) == 1,
+               "豁免对照③：失效豁免**必须被报告**（实得 %d 条）"
+               % len(rep.stale_exemptions))
+
+    # ── rev3 豁免对照 ④：**默认（不带 --bidir）读数不受豁免影响** ───────────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture(tmp, " * @retval XM_BAD_PARAM x 为负。\n", src_with_oom)
+        ex = [Exemption("include/XMath/Core/Probe.h", "XmCore_Probe", "XM_OOM",
+                        "测试夹具：这条分支实际不可达")]
+        rep_plain = run_criterion(tmp)
+        rep_ex = run_criterion(tmp, exemptions=ex)
+        expect(rep_plain.reds_bidir == rep_ex.reds_bidir
+               and rep_plain.checks_total == rep_ex.checks_total
+               and rep_plain.decidable == rep_ex.decidable,
+               "豁免对照④：不带 --bidir 时豁免**不得**改变任何读数")
+
+    print("retvallist selftest: %s（阳性对照命中 ⇒ 判红并指出文件:行；恢复 ⇒ 回绿；"
+          "反向三组对照：阳性判红 / 阴性回绿 / 保守跳过；"
+          "豁免四组对照：豁免可见 / 缺理由判红 / 失效可见 / 默认读数不变）"
           % ("FAILED" if failures else "OK"))
     return 1 if failures else 0
 
@@ -1296,6 +1603,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="把完整读数（含红项与不可判定全清单）写成 JSON")
     ap.add_argument("--max-list", type=int, default=DEFAULT_MAX_LIST,
                     help="报表里逐条打印的条数上限（默认 %d）" % DEFAULT_MAX_LIST)
+    ap.add_argument("--bidir", action="store_true",
+                    help="启用**反向判据**（23 篇 §3 双向对账：实现可达但公共头未登记"
+                         " ⇒ 判红）。默认关闭：存量缺口未清零 ⇒ 先作测量工具用。")
+    ap.add_argument("--exempt-file", default="",
+                    help="豁免表路径（默认 <root>/%s；**仅 --bidir 生效**）"
+                         % EXEMPT_REL)
+    ap.add_argument("--no-exempt", action="store_true",
+                    help="**不使用**豁免表（反向判据的全量过近似都会判红）")
     args = ap.parse_args(list(argv) if argv is not None else None)
 
     if args.selftest:
@@ -1312,11 +1627,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               "未跑不等于通过" % PUBLIC_REL)
         return EXIT_SKIP
 
+    # 豁免表（**仅 --bidir 下加载与生效** ⇒ 默认读数逐字不变）
+    exemptions: List[Exemption] = []
+    ex_errors: List[str] = []
+    if args.bidir and not args.no_exempt:
+        exfile = args.exempt_file or os.path.join(root, EXEMPT_REL)
+        exemptions, ex_errors = load_exemptions(exfile)
+
     try:
-        rep = run_criterion(root)
+        rep = run_criterion(root, bidir=args.bidir, exemptions=exemptions)
     except OSError as exc:
         print("ERROR: 扫描失败: %s" % exc)
         return EXIT_USAGE
+    if ex_errors:
+        rep = rep._replace(exemption_errors=tuple(ex_errors))
 
     if not rep.status_codes:
         print("retvallist SKIPPED: 公共头里导不出状态码集合"
@@ -1341,6 +1665,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if rep.reds:
         print("retvallist FAIL: %d 条公共承诺无实现背书" % len(rep.reds))
         return EXIT_FAIL
+    if rep.exemption_errors:
+        print("retvallist FAIL: 豁免表有 %d 处错误（量具坏了就不能判物）"
+              % len(rep.exemption_errors))
+        return EXIT_FAIL
+    if rep.reds_bidir:
+        print("retvallist FAIL: %d 条实现可达但公共头未登记（反向判据）"
+              % len(rep.reds_bidir))
+        return EXIT_FAIL
+    if rep.bidir and rep.exempted:
+        print("retvallist PASS: 反向判据 0 红（其中 %d 条按豁免表豁免，"
+              "豁免理由逐条可见）" % len(rep.exempted))
+        return EXIT_PASS
     print("retvallist PASS: %d 条公共承诺全部有实现背书（不可判定 %d 条不计红）"
           % (rep.checks_total, rep.undecidable))
     return EXIT_PASS

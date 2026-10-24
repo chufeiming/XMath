@@ -8,13 +8,20 @@
  *------------------------------------------------------------------------------
  *  说明:
  *      **只测已实现的腿**：18 篇 §2 的 B-08 写"求积三腿（GL / tanh-sinh /
- *      自适应）"，但 tanh-sinh 在本版**未实现**（`XM_QUAD_TANH_SINH` 返回
- *      `XM_UNSUPPORTED`）⇒ 该腿**不出读数**，只登记说明行。**不伪造**。
- *      同理，B-09 的 FMM 形态（`XM_INTERP_FMM`）返回 `XM_NOT_IMPLEMENTED` ⇒ 不测。
+ *      自适应）"—— **tanh-sinh 已于 2026-10-23 落地**（`src/Numeric/Quadrature/
+ *      TanhSinh.cpp`）⇒ 三腿**全部真出读数**；仍不测的是 B-09 的 **FMM 形态**
+ *      （`XM_INTERP_FMM`）⇒ 返回 `XM_NOT_IMPLEMENTED` ⇒ 不测。**不伪造**。
+ *      ⚠ **B 样条已落地**（`XM_INTERP_BSPLINE = 4`）⇒ 插值腿的形态登记要跟着更新。
  *
- *      **ODE 必须按实际实现命名**：本层唯一实现的是 **RK45（显式 RK 5(4)，
- *      Dormand–Prince）**，18 篇 §2 的 B-11 写的是"DOP853 / LSODA / ARK"三格式
- *      ⇒ 本基准的套件名与说明行一律写 **rk45**，**不得**冒称 DOP853。
+ *      **ODE 按实际实现命名，腿随实现增删**：本层现已实现 **两条**格式 ——
+ *      **RK45（显式 RK 5(4)，Dormand–Prince）** 与 **DOP853（显式 RK 8(5,3)，
+ *      12 级 + FSAL + 7 阶稠密输出）**（2026-10-24 落地）⇒ B-11 出 **rk45_per_step**
+ *      与 **dop853_per_step** 两条腿的读数；18 篇 §2 的 B-11 写的是
+ *      "DOP853 / LSODA / ARK"三格式 ⇒ **LSODA 与 ARK-IMEX 仍未实现**
+ *      （返回 `XM_UNSUPPORTED`）⇒ **不出读数、不伪造**。
+ *      ⚠ **B-11 的「阶数」判据不在本基准拟合**（公共面**无定步长旋钮** ⇒ 用容差
+ *      阶梯反推会把**控制器**行为当成方法阶数）⇒ 阶数由**层内断言**承担
+ *      （10 篇 §4.6 锚点 13–16）；本基准只登记说明行。
  *
  *      **被积函数用纯代数有理函数**（`1/(1+25x²)`）：① 不用 libm ⇒ 被测的
  *      是求积器本身而不是被积函数的三角函数开销；② 非多项式 ⇒ 自适应腿真的会
@@ -32,6 +39,15 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev3  **DOP853 已落地**（2026-10-24，W-K1）⇒ B-11 由「只有
+ *                      rk45 一条腿」扩为 **rk45 + dop853 两条腿**（各自 ns/step +
+ *                      步数 + **每步求值次数** + 对解析解的观测全局误差）；
+ *                      **阶数不拟合**（公共面无定步长旋钮）⇒ 登记说明行并指向
+ *                      层内断言（10 篇 §4.6 锚点 13–16）；LSODA / ARK-IMEX 仍未实现
+ *                      ⇒ 不出读数。
+ *      2026-10-23  rev2  tanh-sinh 与 B 样条已落地（2026-10-23）⇒ B-08 的第三腿
+ *                      与 B-09 的第四形态**从「只登记说明」改为「真出读数」**；
+ *                      仍不测的只有 FMM 形态（XM_NOT_IMPLEMENTED）。
  *      2026-10-21  rev1  初版（B-08…B-12 黄金基准）
  *============================================================================*/
 
@@ -193,22 +209,16 @@ void benchB08(Report& rep)
         }
     }
 
-    /* ④ tanh-sinh：本版未实现 ⇒ 只登记，不出读数（不伪造） */
+    /* ④ tanh-sinh（双指数求积）：**2026-10-23 已落地** ⇒ 真出读数 */
     {
-        XmQuadOptions opt = {};
-        XmNumeric_QuadOptsInit(&opt);
-        opt.a = 0.0;
-        opt.b = 1.0;
-        opt.rule = static_cast<uint8_t>(XM_QUAD_TANH_SINH);
-        XmQuadResult res = {};
-        res.structSize = static_cast<uint32_t>(sizeof(XmQuadResult));
-        const XmStatus st = XmNumeric_Integrate(&opt, rungeIntegrand, nullptr, &res);
-        if ((st == XM_UNSUPPORTED) || (st == XM_NOT_IMPLEMENTED)) {
-            rep.addNote("B-08 tanh_sinh：**本版未实现**（XM_QUAD_TANH_SINH 返回 " +
-                        std::string(XmStatus_Text(st)) +
-                        "）⇒ 未出读数（18 篇 §2 的第三腿待补）");
+        /* tanh-sinh 的 `order` 语义是**层数**（<= 0 用默认 6，上限 16）⇒ 传 0 */
+        double shift = 1.0e-9;
+        const QuadReading r = measureQuad(static_cast<uint8_t>(XM_QUAD_TANH_SINH), 0, &shift);
+        if (r.evals >= 0) {
+            rep.addTime("B-08", "tanh_sinh", r.ns);
+            rep.addMetric("B-08", "tanh_sinh_evals", static_cast<double>(r.evals), "count");
         } else {
-            rep.addNote(failNote("B-08", "tanh_sinh", "调用未按契约返回未实现码", st));
+            rep.addNote("B-08 tanh_sinh：调用失败 ⇒ 未出读数");
         }
     }
 }
@@ -321,6 +331,9 @@ void benchB09(Report& rep)
         {static_cast<uint8_t>(XM_INTERP_PCHIP), "pchip"},
         {static_cast<uint8_t>(XM_INTERP_CHEBYSHEV), "chebyshev"},
         {static_cast<uint8_t>(XM_INTERP_CUBIC), "cubic_spline"},
+        /* B 样条：2026-10-23 已落地（`XM_INTERP_BSPLINE = 4`）；点数须 >= p+1 = 4
+           ⇒ 本 harness 的 64 点恒满足 */
+        {static_cast<uint8_t>(XM_INTERP_BSPLINE), "bspline"},
     };
 
     for (const Kind& k : kinds) {
@@ -414,41 +427,70 @@ void benchB11(Report& rep)
     opt.minStep = 1.0e-10;
     opt.n = n;
     opt.maxSteps = 100000;
-    opt.method = static_cast<uint8_t>(XM_ODE_RK45);
-
-    XmOdeResult res = {};
-    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
-    res.y = ybuf;
-    res.yCap = n;
-    res.n = n;
 
     Sink sink;
-    int64_t bad = 0;
-    double totalNs = 0.0;
-    auto fn = [&](int64_t iters) {
-        for (int64_t i = 0; i < iters; ++i) {
-            /* 初值微变（步数不变 ⇒ 工作量不变）：既防优化器外提整次求解，
-             * 又不改变步数（否则 ns/step 的分母会漂）。 */
-            y0[0] = 1.0 + (1.0e-9 * static_cast<double>(i));
-            const XmStatus st = XmNumeric_SolveOde(&opt, &res, nullptr);
-            if (st != XM_OK) {
-                ++bad;
+
+    /* ── 一条腿跑一个方法（RK45 与 DOP853 各一条）── */
+    /* base = 指标名前缀（**保留既有的 rk45_* 指标名原样** ⇒ 不扰动基线口径）
+       timeKey = 时间指标的键（形如 <base>_per_step，与既有 rk45_per_step 同形） */
+    auto runLeg = [&](uint8_t method, const char* base, const char* timeKey) {
+        opt.method = method;
+        XmOdeResult res = {};
+        res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+        res.y = ybuf;
+        res.yCap = n;
+        res.n = n;
+
+        int64_t legBad = 0;
+        double legNs = 0.0;
+        auto fn = [&](int64_t iters) {
+            for (int64_t i = 0; i < iters; ++i) {
+                /* 初值微变（步数不变 ⇒ 工作量不变）：既防优化器外提整次求解，
+                 * 又不改变步数（否则 ns/step 的分母会漂）。 */
+                y0[0] = 1.0 + (1.0e-9 * static_cast<double>(i));
+                const XmStatus st = XmNumeric_SolveOde(&opt, &res, nullptr);
+                if (st != XM_OK) {
+                    ++legBad;
+                }
+                sink.add(res.y[0]);
+                XmNumeric_OdeResultFree(&res);
             }
-            sink.add(res.y[0]);
-            XmNumeric_OdeResultFree(&res);
+        };
+        legNs = bestPerOpNs(fn);
+        if ((legBad == 0) && (res.steps > 0)) {
+            const double perStep = legNs / static_cast<double>(res.steps);
+            rep.addTime("B-11", timeKey, perStep);
+            rep.addMetric("B-11", (std::string(base) + "_total_ns").c_str(), legNs, "ns");
+            rep.addMetric("B-11", (std::string(base) + "_steps").c_str(),
+                          static_cast<double>(res.steps), "count");
+            rep.addMetric("B-11", (std::string(base) + "_rhs_per_step").c_str(),
+                          static_cast<double>(res.rhsEvals) / static_cast<double>(res.steps),
+                          "count");
+            /* 观测到的全局误差（对解析解）：y(t) = (cos t, −sin t)，t = 10 */
+            const double ex = std::cos(10.0);
+            const double ey = -std::sin(10.0);
+            const double err = std::sqrt((res.y[0] - ex) * (res.y[0] - ex) +
+                                         (res.y[1] - ey) * (res.y[1] - ey));
+            rep.addMetric("B-11", (std::string(base) + "_global_err").c_str(), err, "1");
+        } else {
+            rep.addNote(std::string("B-11 ") + base +
+                        "：调用失败或步数为 0 ⇒ 未出读数");
         }
     };
-    totalNs = bestPerOpNs(fn);
-    if ((bad == 0) && (res.steps > 0)) {
-        const double perStep = totalNs / static_cast<double>(res.steps);
-        rep.addTime("B-11", "rk45_per_step", perStep);
-        rep.addMetric("B-11", "rk45_total_ns", totalNs, "ns");
-        rep.addMetric("B-11", "rk45_steps", static_cast<double>(res.steps), "count");
-        rep.addMetric("B-11", "rk45_rhs_per_step",
-                      static_cast<double>(res.rhsEvals) / static_cast<double>(res.steps), "count");
-    } else {
-        rep.addNote("B-11 rk45：调用失败或步数为 0 ⇒ 未出读数");
-    }
+
+    runLeg(static_cast<uint8_t>(XM_ODE_RK45), "rk45", "rk45_per_step");
+    runLeg(static_cast<uint8_t>(XM_ODE_DOP853), "dop853", "dop853_per_step");
+
+    /* **阶数不在本基准里拟合**（诚实登记，不伪造）：18 篇 §2 的 B-11 判据含「阶数」，
+     * 但**公共面没有定步长旋钮**（`XmOdeOptions` 只有 rtol/atol/minStep/maxSteps，
+     * 其中 minStep 是**下界触底 ⇒ XM_CONVERGENCE** 的语义，不是「固定步长」）
+     * ⇒ 用容差阶梯反推阶数会把**控制器**的行为当成方法的阶数 ⇒ 不做。
+     * 阶数由**层内断言**承担：10 篇 §4.6 锚点 13–16（`tests/Unit/Numeric/
+     * TestNumericOde.cpp` 的 NumericOde 套件，白盒定步长实测 p ≈ 8.1）。
+     * 仍未实现的 LSODA / ARK-IMEX ⇒ 不出读数（不伪造）。 */
+    rep.addNote("B-11：**阶数不在本基准拟合**（公共面无定步长旋钮 ⇒ 容差阶梯会测到"
+                "控制器而非方法）⇒ 阶数由层内断言承担（10 篇 §4.6 锚点 13–16）；"
+                "LSODA / ARK-IMEX 本版未实现 ⇒ 不出读数");
 }
 
 // ── B-12 数值微分三后端 ─────────────────────────────────────────────────────
