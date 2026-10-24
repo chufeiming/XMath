@@ -32,10 +32,11 @@ tools/
     ├── nonl.py        G4 文本文件裸控制字节（裸 NUL ⇒ 整篇对 grep 类判据不可见）
     ├── deadopts.py    G9 死选项
     ├── ghostapi.py    G4 幽灵 API
+    ├── evolving.py    G4 公共头 `[EVOLVING]` 取级理由（当前为何不能冻结 + 冻结条件）
     ├── headercheck.py G4 公共头自足性
     ├── installcheck.py G10 安装导出与下游可消费性（find_package CONFIG）
     ├── numcheck.py    G7 数值正确性（oracle 交叉校验 + ULP + 收敛阶）
-    ├── retvallist.py  `@retval` 比对（公共头承诺 ↔ 实现背书；**反向判据 `--bidir` 默认关闭**）
+    ├── retvallist.py  `@retval` 比对（公共头承诺 ↔ 实现背书；**默认即双向**，弱化开关 `--rev1`）
     └── __init__.py    包标记
 ```
 
@@ -64,17 +65,17 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 本批次四件门禁按交付清单留在 `tools/` 根：当前 `tools/` 根只有 6 个 `.py`
 （4 件门禁 + 1 个编排器 + 1 个跨门禁共享基元 `xmfs.py`），扣除编排器豁免后计 4 件，
-**远未触及软阈 8**；其余 15 件门禁落在 `tools/gates/`（连同包标记 `__init__.py` 共 16 个 `.py`）。
+**远未触及软阈 8**；其余 16 件门禁落在 `tools/gates/`（连同包标记 `__init__.py` 共 17 个 `.py`）。
 ⚠ **2026-10-24 订正（本文件多处漂移，一次查齐）**：① 本文件此前多处写「13 件门禁」，
-实为 **19 件**（`tools/` 根 4 件 + `tools/gates/` 15 件）；② §1 的**目录树此前漏列 4 件**
+实为 **20 件**（`tools/` 根 4 件 + `tools/gates/` 16 件）；② §1 的**目录树此前漏列 4 件**
 （`boxheader.py` / `retvallist.py` / `asan_gate.py` / `covermatrix.py`）⇒ 已补全
-⇒ 树里的 `gates/` 条目数（15 + `__init__.py` = **16 个 `.py`**）与上面的计数**自洽**。
+⇒ 树里的 `gates/` 条目数（16 + `__init__.py` = **17 个 `.py`**）与上面的计数**自洽**。
 唯一真值源仍是 `verify.py --list`；⚠ **本文件是说明，不是清单** ⇒ 改完清单**必须回头扫一遍本文件**
 （与 26 篇 A-074 记的八处漂移同族）。
 
 ---
 
-## 2. 退出码语义（统一，全部 17 件门禁 + 编排器一律照此）
+## 2. 退出码语义（统一，全部 20 件门禁 + 编排器一律照此）
 
 | 码 | 含义 | 说明 |
 |---|---|---|
@@ -90,7 +91,7 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 ---
 
-## 3. 门禁清单（当前已落地 17 件；**唯一真值源 = `verify.py --list`**）
+## 3. 门禁清单（当前已落地 20 件；**唯一真值源 = `verify.py --list`**）
 
 ### 3.1 `verify.py` —— 门禁编排器
 
@@ -327,9 +328,10 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 - 各门禁的 `--selftest` 只覆盖**判据**的正反例，不覆盖"整仓真实树"——
   后者由编排器每次真跑给出。
 - **§3 只详述了五件门禁的判据口径**（`verify.py` / `lint.py` / `depscan.py` /
-  `plancheck.py` / `gbkscan.py`）；其余**十五件**（`abi` / `headercheck` / `numcheck` /
+  `plancheck.py` / `gbkscan.py`）；其余**十六件**（`abi` / `headercheck` / `numcheck` /
   `bitwise` / `ghostapi` / `deadopts` / `buildgraph` / `benchgate` / `installcheck` /
-  `boxheader` / `retvallist` / `asan` / `covermatrix` / `coverneg` / `nonl`）**只有清单条目**，
+  `boxheader` / `retvallist` / `asan` / `covermatrix` / `coverneg` / `nonl` /
+  `evolving`）**只有清单条目**，
   其判据口径**尚未在本文件展开** ⇒ 判据口径的正本在各脚本的**盒式文件头**与
   21 篇测试规范里。**本文件刻意不扩写**：扩写等于制造**第二份真值源**，违反本文件
   开头「任何门禁清单都不许写在第二个地方」的自陈纪律。

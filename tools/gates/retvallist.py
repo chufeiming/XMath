@@ -33,13 +33,13 @@ XMath — 工业级数学库内核引擎
         （注释/字符串扫描基元）+ tools/gates/ghostapi.py（公开声明抽取器的单一真值源）
 导出:   CLI：retvallist.py --root <源码根> [--selftest] [--json <路径>] [--max-list N]
 不变量: 1) 退出码 0=通过 / 1=判红 / 2=跳过（扫描面为空）/ 3=其它（判据失效）；
-        2) rev1 只判红"声明了但实现无返回路径"；**rev2 增补反向判据**
-       （实现可达但公共头未登记 ⇒ 判红）—— 23 篇 §3 要求**双向**对账，
-       rev1 的单向实现是**门禁本体盲区**；反向判据默认**关闭**（--bidir 开启），
-       待 26 篇台账登记的存量缺口清零后再翻为默认（受审计变更）；
+        2) **默认即双向对账**（2026-10-25 受审计变更，28 篇 D-98）：正向判红"声明了但
+       实现无返回路径"；反向判红"实现可达但公共头未登记"—— 23 篇 §3 要求**双向**对账；
+       ★ **弱化开关 = `--rev1`**（只跑正向判据）；`--bidir` 保留为**兼容别名**；
+       ★ 豁免机制（rev3）在双向判据下**生效**（理由必填 ⇒ 缺理由判红）；
         3) 不可判定项独立计数并列出，**绝不当成缺陷**；
         4) 判据失效（读不到 lint.py / ghostapi.py）⇒ 退出码 3，不静默放过；
-        5) rev3：豁免表**仅 --bidir 生效**；豁免**必须带理由**（缺理由 ⇒ 判红）；
+        5) rev3：豁免表**仅双向判据生效**；豁免**必须带理由**（缺理由 ⇒ 判红）；
            **失效豁免报告但不判红**（清单腐烂可见）
 线程:   单线程（离线工具）
 变更:
@@ -54,6 +54,10 @@ XMath — 工业级数学库内核引擎
    2026-10-24  rev2  增补**反向判据**（实现可达但公共头未登记 ⇒ 判红）：
                  23 篇 §3 要求双向对账，rev1 单向 ⇒ 盲区；反向判据默认**关闭**
                  （--bidir 开启），存量缺口清零后再翻默认（受审计变更）
+   2026-10-25  rev4  **反向判据翻为默认**（28 篇 D-98 受审计变更）：存量**已清零**
+                 （实测 --bidir 口径 rc=0、反向红项 0；豁免表 96 条 / 0 错误）⇒ ⇒
+                 默认即双向对账；新增**弱化开关 `--rev1`**（只跑正向判据）；
+                 `--bidir` 保留为**兼容别名**（旧脚本不破）
 ==============================================================================*/
 """
 
@@ -1113,13 +1117,14 @@ def _merge_env(a: Dict[str, Optional[frozenset]],
 
 # ── ⑤ 判据主流程 ──────────────────────────────────────────────────────────
 
-def run_criterion(root: str, bidir: bool = False,
+def run_criterion(root: str, bidir: bool = True,
                   exemptions: Optional[Sequence[Exemption]] = None) -> Report:
     """跑一遍判据，返回全部读数。
 
-    **bidir=True** ⇒ 追加**反向判据**（23 篇 §3 要求双向对账）：实现可达的码若
-    **未被公共头登记** ⇒ 判红。默认关闭：存量缺口尚未清零 ⇒ 先作**测量工具**用，
-    清零后再翻为默认（受审计变更）。
+    **bidir=True**（**默认**）⇒ 追加**反向判据**（23 篇 §3 要求双向对账）：实现可达的码若
+    **未被公共头登记** ⇒ 判红。★ **2026-10-25 受审计变更（28 篇 D-98）**：反向判据的
+    存量**已清零**（实测 `--bidir` 口径 rc=0、反向红项 0）⇒ ⇒ **翻为默认**；
+    弱化开关 = `--rev1`（只跑正向判据）。
     """
     codes, _where = discover_status_codes(root)
     decls, n_headers, n_headers_retval, n_exports, success_codes = \
@@ -1572,21 +1577,36 @@ XmStatus XmCore_Probe(int32_t x)
                "豁免对照③：失效豁免**必须被报告**（实得 %d 条）"
                % len(rep.stale_exemptions))
 
-    # ── rev3 豁免对照 ④：**默认（不带 --bidir）读数不受豁免影响** ───────────
+    # ── rev4 豁免对照 ④：**弱化口径（`--rev1`）下豁免不改变任何读数；**
+    #    **默认口径（双向）下豁免必须生效** —— D-98 翻转后的新语义 ──────────
+    # （rev3 的旧形态是「默认不带 --bidir 时读数不受豁免影响」；D-98 把双向判据
+    #   翻为默认后，该形态的前提已不成立 ⇒ 旧写法会在翻转后**必然判红** ⇒ 同步改写。）
     with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
         _make_fixture(tmp, " * @retval XM_BAD_PARAM x 为负。\n", src_with_oom)
         ex = [Exemption("include/XMath/Core/Probe.h", "XmCore_Probe", "XM_OOM",
                         "测试夹具：这条分支实际不可达")]
-        rep_plain = run_criterion(tmp)
-        rep_ex = run_criterion(tmp, exemptions=ex)
-        expect(rep_plain.reds_bidir == rep_ex.reds_bidir
-               and rep_plain.checks_total == rep_ex.checks_total
-               and rep_plain.decidable == rep_ex.decidable,
-               "豁免对照④：不带 --bidir 时豁免**不得**改变任何读数")
+        # ④a：弱化口径（只跑正向判据）⇒ 豁免**不得**改变任何读数
+        rep_weak = run_criterion(tmp, bidir=False)
+        rep_weak_ex = run_criterion(tmp, bidir=False, exemptions=ex)
+        expect(rep_weak.reds == rep_weak_ex.reds
+               and rep_weak.checks_total == rep_weak_ex.checks_total
+               and rep_weak.decidable == rep_weak_ex.decidable
+               and rep_weak.reds_bidir == rep_weak_ex.reds_bidir,
+               "豁免对照④a：弱化口径（--rev1）下豁免**不得**改变任何读数")
+        # ④b：默认口径（双向）⇒ 豁免**必须生效**（反向红项被豁免掉且豁免可见）
+        rep_def = run_criterion(tmp)
+        rep_def_ex = run_criterion(tmp, exemptions=ex)
+        expect(len(rep_def.reds_bidir) == 1
+               and len(rep_def_ex.reds_bidir) == 0
+               and len(rep_def_ex.exempted) == 1,
+               "豁免对照④b：默认口径（双向）下豁免**必须生效**（实得 %d → %d 条反向红、"
+               "豁免可见 %d 条）"
+               % (len(rep_def.reds_bidir), len(rep_def_ex.reds_bidir),
+                  len(rep_def_ex.exempted)))
 
     print("retvallist selftest: %s（阳性对照命中 ⇒ 判红并指出文件:行；恢复 ⇒ 回绿；"
           "反向三组对照：阳性判红 / 阴性回绿 / 保守跳过；"
-          "豁免四组对照：豁免可见 / 缺理由判红 / 失效可见 / 默认读数不变）"
+          "豁免四组对照：豁免可见 / 缺理由判红 / 失效可见 / 弱化口径读数不变 + 默认口径豁免生效）"
           % ("FAILED" if failures else "OK"))
     return 1 if failures else 0
 
@@ -1604,10 +1624,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--max-list", type=int, default=DEFAULT_MAX_LIST,
                     help="报表里逐条打印的条数上限（默认 %d）" % DEFAULT_MAX_LIST)
     ap.add_argument("--bidir", action="store_true",
-                    help="启用**反向判据**（23 篇 §3 双向对账：实现可达但公共头未登记"
-                         " ⇒ 判红）。默认关闭：存量缺口未清零 ⇒ 先作测量工具用。")
+                    help="启用**反向判据**（23 篇 §3 双向对账）—— **默认已启用**"
+                         "（28 篇 D-98 受审计变更：存量已清零）⇒ 本参数仅作**兼容别名**保留。")
+    ap.add_argument("--rev1", action="store_true",
+                    help="**弱化开关**：只跑正向判据（rev1 单向：公共头声明了某码"
+                         "但实现里没有返回该码的路径 ⇒ 判红）。默认**不**弱化。")
     ap.add_argument("--exempt-file", default="",
-                    help="豁免表路径（默认 <root>/%s；**仅 --bidir 生效**）"
+                    help="豁免表路径（默认 <root>/%s；**仅双向判据生效**）"
                          % EXEMPT_REL)
     ap.add_argument("--no-exempt", action="store_true",
                     help="**不使用**豁免表（反向判据的全量过近似都会判红）")
@@ -1627,15 +1650,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               "未跑不等于通过" % PUBLIC_REL)
         return EXIT_SKIP
 
-    # 豁免表（**仅 --bidir 下加载与生效** ⇒ 默认读数逐字不变）
+    # 双向判据**默认启用**（28 篇 D-98 受审计变更：存量已清零）；`--rev1` 弱化。
+    bidir = not args.rev1
+    # 豁免表（**仅双向判据下加载与生效**）
     exemptions: List[Exemption] = []
     ex_errors: List[str] = []
-    if args.bidir and not args.no_exempt:
+    if bidir and not args.no_exempt:
         exfile = args.exempt_file or os.path.join(root, EXEMPT_REL)
         exemptions, ex_errors = load_exemptions(exfile)
 
     try:
-        rep = run_criterion(root, bidir=args.bidir, exemptions=exemptions)
+        rep = run_criterion(root, bidir=bidir, exemptions=exemptions)
     except OSError as exc:
         print("ERROR: 扫描失败: %s" % exc)
         return EXIT_USAGE
