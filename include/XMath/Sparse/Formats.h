@@ -46,11 +46,13 @@
  *          XmSparse_CooAllocValues、XmSparse_AssembleAsk、XmSparse_Assemble、
  *          XmSparse_CsrToCoo、XmSparse_BandAlloc、XmSparse_BandFree、XmSparse_BandGet、
  *          XmSparse_BandSet、XmSparse_ValidateBand、XmSparse_BsrAlloc、XmSparse_BsrFree、
- *          XmSparse_BsrGet、XmSparse_BsrSet、XmSparse_ValidateBsr
+ *          XmSparse_BsrGet、XmSparse_BsrSet、XmSparse_ValidateBsr、
+ *          XmSparse_BandToCsrAsk、XmSparse_BandToCsr、XmSparse_BsrToCsrAsk、XmSparse_BsrToCsr
  *  不变量: ① 转换路径不改变编号（非零元位置逐位不变）；② 失败路径不写任何出参；
  *          ③ `XM_OVERFLOW` 路径必写需求数；④ I32 判据留一格（各项 ≤ INT32_MAX−1）；
  *          ⑤ 目标矩阵在成功前保持调用方原值（事务性）；
- *          ⑥ 带状 `ld >= max(cols, lower + upper + 1)`；⑦ 块稀疏块行内列索引严格升序
+ *          ⑥ 带状 `ld >= max(cols, lower + upper + 1)`；⑦ 块稀疏块行内列索引严格升序；
+ *          ⑧ 带状 / 块稀疏转 CSR 是**位精确搬运**（误差恒为 0 ⇒ 逐元素位模式相等）
  *  线程:   immutable（纯函数；缓冲区由调用方提供）
  *------------------------------------------------------------------------------
  *  变更:
@@ -68,6 +70,12 @@
  *                             枚举值**未动**（只增不改），仅把「本批未实现」的措辞
  *                             改为如实措辞（有独立结构 ⇒ 在 `XmSparseMatrix` 中
  *                             仍返回 `XM_UNSUPPORTED`）
+ *      2026-10-24  rev4  L4 第三波：新增**带状 / 块稀疏 → CSR 的格式转换**四个入口
+ *                             （`_BandToCsrAsk` / `_BandToCsr` / `_BsrToCsrAsk` /
+ *                             `_BsrToCsr`）。**既有声明与既有结构零字段改动**
+ *                             ⇒ 只增不改；`XM_SPARSE_BAND` / `XM_SPARSE_BSR` 在
+ *                             `XmSparseMatrix` 中**仍**返回 `XM_UNSUPPORTED`
+ *                             （本波只提供**独立结构 → CSR** 的转换入口）
  *============================================================================*/
 #ifndef XMATH_SPARSE_FORMATS_H
 #define XMATH_SPARSE_FORMATS_H
@@ -562,6 +570,80 @@ XmStatus XmSparse_BsrSet(XmSparseBsr* b, int64_t i, int64_t j, double value);
  * @see XmSparse_BsrAlloc()
  */
 XmStatus XmSparse_ValidateBsr(const XmSparseBsr* b);
+
+/**
+ * @brief 带状 → CSR 的**两段式第一段**：查询目标 CSR 的需求量。[STABLE]
+ * @param[in]  b              源带状结构（只读；须通过 `XmSparse_ValidateBand`）。
+ * @param[in]  type           目标 CSR 的索引宽度（I32 或 I64）。
+ * @param[out] requiredNnz    需求的非零元个数（失败时不写）。
+ * @param[out] requiredBytes  需求的索引 + 值字节数（可为 NULL；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b 为空 / 结构非法、requiredNnz 为空、索引宽度非法，
+ *                    或行数大到行指针长度（`rows + 1`）溢出。
+ * @note **需求数 = 带内位置数**（不是"值非零的个数"）：带状存储在带上是**稠密**的
+ *       ⇒ 转换**不丢弃带内的零值** ⇒ 目标 CSR 的 `nnz` 与带内位置数**逐项相等**。
+ * @note `requiredBytes` 按 `type` 给出的**目标索引宽度**计（行指针 `rows + 1` 项 +
+ *       列索引 `requiredNnz` 项 + 值 `requiredNnz` 项 × 8 字节）。
+ * @see XmSparse_BandToCsr()
+ */
+XmStatus XmSparse_BandToCsrAsk(const XmSparseBand* b, XmIndexType type, int64_t* requiredNnz,
+                                int64_t* requiredBytes);
+
+/**
+ * @brief 带状 → CSR 的**两段式第二段**：转换本体。[STABLE]
+ * @param[in]  b       源带状结构（只读；须通过 `XmSparse_ValidateBand`）。
+ * @param[out] dst     目标 CSR（须由调用方按 `XmSparse_BandToCsrAsk` 的需求预分配）。
+ * @param[out] written 实际写入的非零元个数（成功时写；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b / dst / written 为空，b 非法，目标不是 CSR，维度不匹配，
+ *                    目标缓冲长度不足，或"有值 / 仅结构"状态不一致。
+ * @retval XM_OVERFLOW dst 的容量 < 需求数 ⇒ **在 `written` 写需求数**，dst 不被写入。
+ * @retval XM_UNSUPPORTED dst 的格式不是 CSR。
+ * @note **位精确搬运**（03 篇 §8 范式 1）：只复制元素、不做任何算术与舍入 ⇒ 误差恒为 0
+ *       ⇒ 目标 CSR 的每个元素与源带状元素**逐元素位模式相等**。
+ * @note **带内零值不丢弃**：带状在带上稠密 ⇒ 目标 CSR 收录**全部带内位置**
+ *       （含值为 0 的位置）⇒ `nnz` = 带内位置数（丢弃零值需要浮点相等判断，22 篇 §4 禁之）。
+ * @note **不改变编号**（08 篇 §4.4 前提 2）：转换前后非零元位置逐位相同。
+ * @see XmSparse_BandToCsrAsk()
+ */
+XmStatus XmSparse_BandToCsr(const XmSparseBand* b, XmSparseMatrix* dst, int64_t* written);
+
+/**
+ * @brief 块稀疏 → CSR 的**两段式第一段**：查询目标 CSR 的需求量。[STABLE]
+ * @param[in]  b              源块稀疏结构（只读；须通过 `XmSparse_ValidateBsr`）。
+ * @param[in]  type           目标 CSR 的索引宽度（I32 或 I64）。
+ * @param[out] requiredNnz    需求的非零元个数（失败时不写）。
+ * @param[out] requiredBytes  需求的索引 + 值字节数（可为 NULL；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b 为空 / 结构非法、requiredNnz 为空、索引宽度非法，
+ *                    或逻辑行数大到行指针长度（`logicalRows + 1`）溢出。
+ * @note **需求数 = 已存块覆盖的逻辑位置数**（含块内值为 0 的位置；**未存块不计入**
+ *       —— 未存块是结构性零，与"块内的一个 0"不是同一件事）。
+ * @note `requiredBytes` 按 `type` 给出的**目标索引宽度**计（行指针 `logicalRows + 1` 项 +
+ *       列索引 `requiredNnz` 项 + 值 `requiredNnz` 项 × 8 字节）。
+ * @see XmSparse_BsrToCsr()
+ */
+XmStatus XmSparse_BsrToCsrAsk(const XmSparseBsr* b, XmIndexType type, int64_t* requiredNnz,
+                               int64_t* requiredBytes);
+
+/**
+ * @brief 块稀疏 → CSR 的**两段式第二段**：转换本体。[STABLE]
+ * @param[in]  b       源块稀疏结构（只读；须通过 `XmSparse_ValidateBsr`）。
+ * @param[out] dst     目标 CSR（须由调用方按 `XmSparse_BsrToCsrAsk` 的需求预分配）。
+ * @param[out] written 实际写入的非零元个数（成功时写；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM b / dst / written 为空，b 非法，目标不是 CSR，维度不匹配，
+ *                    目标缓冲长度不足，或"有值 / 仅结构"状态不一致。
+ * @retval XM_OVERFLOW dst 的容量 < 需求数 ⇒ **在 `written` 写需求数**，dst 不被写入。
+ * @retval XM_UNSUPPORTED dst 的格式不是 CSR。
+ * @note **位精确搬运**（03 篇 §8 范式 1）：只复制元素、不做任何算术与舍入 ⇒ 误差恒为 0
+ *       ⇒ 目标 CSR 的每个元素与源块稀疏元素**逐元素位模式相等**。
+ * @note **尾部残块的填充部分不进入目标**（它是填充，不是矩阵元素）：只收录
+ *       `i < logicalRows` 且 `j < logicalCols` 的位置。
+ * @note **块行内列索引升序 ⇒ 目标每行的列索引严格升序**（`dst->sorted = 1`）。
+ * @see XmSparse_BsrToCsrAsk()
+ */
+XmStatus XmSparse_BsrToCsr(const XmSparseBsr* b, XmSparseMatrix* dst, int64_t* written);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -17,6 +17,13 @@
 #                         `src/Sparse/Storage/Bsr.cpp`（带状 / 块稀疏存储第一版：
 #                         分配 / 释放 / 逐元素读写 / 结构校验；08 篇 §2.2 订正 ——
 #                         带状 `ld` 由库计算，下界为 max(cols, lower+upper+1)）
+#          2026-10-24  rev5  登记 `src/Sparse/Storage/BandBsrConvert.cpp`
+#                         （带状 / 块稀疏 → CSR 的格式转换：两段式 Ask + 转换本体；
+#                         08 篇 §7.4 —— 转换是位精确搬运，误差恒为 0）
+#          2026-10-24  rev6  登记 `src/Sparse/Graph/GraphTransitive.cpp` 与
+#                         `src/Sparse/Graph/GraphCut.cpp`（传递闭包 = 自反传递闭包，
+#                         位集 Warshall 位并行；割点与桥 = 迭代式 Tarjan，禁深递归；
+#                         08 篇 §7.5 —— 两项都是结构型量 ⇒ 不带 XmErrBound 出参）
 # ==============================================================================
 
 set(XM_SRC_L4_SPARSE
@@ -26,9 +33,12 @@ set(XM_SRC_L4_SPARSE
     src/Sparse/Storage/Coo.cpp
     src/Sparse/Storage/Band.cpp
     src/Sparse/Storage/Bsr.cpp
+    src/Sparse/Storage/BandBsrConvert.cpp
     src/Sparse/Ordering/Ordering.cpp
     src/Sparse/Graph/Graph.cpp
     src/Sparse/Graph/GraphComponents.cpp
+    src/Sparse/Graph/GraphTransitive.cpp
+    src/Sparse/Graph/GraphCut.cpp
     src/Sparse/Path/GraphShortest.cpp
     src/Sparse/Path/GraphMatching.cpp
     src/Sparse/Solver/SolverIface.cpp

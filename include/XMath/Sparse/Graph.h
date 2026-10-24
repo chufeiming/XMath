@@ -50,16 +50,38 @@
  *      选用 `XM_NOT_IMPLEMENTED` 而非 `XM_UNSUPPORTED`：前者语义是"未实现"
  *      （AGENTS.md §2 的骨架期口径），后者语义是"该能力未编进本构型（后端缺失）"
  *      —— 本层**没有任何**最大匹配后端，属"未实现"而非"后端缺失"。
+ *
+ *      **R6 传递闭包取「自反」口径（本波裁定）**：位集的第 (u, v) 位为 1 ⇔ **v 可由
+ *      u 到达**（长度 ≥ 1 的路径）**或 u == v** ⇒ 这是**自反传递闭包**（RTC）。
+ *      **为什么不是非自反的标准闭包**：① 非自反闭包在"自身复合"下**不幂等**
+ *      （单边 u→v 的闭包 R = {(u,v)}，R∘R = ∅ ⊊ R）⇒ 与"闭包自身仍是传递闭包"的
+ *      幂等要求直接冲突；② 无向图下 RTC 恰是"同一连通分量"的**等价关系**（含
+ *      u == v）⇒ 语义最干净；③ 有向图下 RTC 是"可达或自身"的**预序**（preorder）
+ *      ⇒ 传递性与幂等性同时成立。判据是**结构恒等式**（传递 / 自反 / 幂等），
+ *      **不是点值对账** ⇒ **不带 `XmErrBound` 出参**（03 篇 §8 范式 1 的适用性裁定）。
+ *
+ *      **R7 割点与桥：迭代式 Tarjan，判据在头注释里写死**：① **迭代式**（显式工作
+ *      栈）——递归深度由用户数据决定，递归会爆栈，而爆栈在调用方看来像"数值错误"
+ *      （段错误），实则是实现选型问题（08 篇 §4.5）；② **平行边**：判桥时**只跳过
+ *      一条父边**（DFS 树边），**不跳过所有连向父亲的边** ⇒ 两条平行边删掉任意一条
+ *      都不断开 ⇒ 二者**都不是桥**；③ **自环**既不是桥、也不影响割点；④ **孤立顶点
+ *      不是割点**（删掉它只是减少一个连通分量）。这四条是 Tarjan 的经典坑，**写在
+ *      公共头而不是实现注释里**——调用方要能据此判自己的结果对不对。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、sparse/formats
- *  导出:   XmGraph、XmGraphBuildOpts、XmSparse_GraphBuild、XmSparse_GraphFree、
- *          XmSparse_GraphDegrees、XmSparse_GraphComponents、
- *          XmSparse_GraphTopologicalOrder、XmSparse_MaximumMatching
+ *  依赖:   core/mem、core/status、sparse/formats
+ *  导出:   XmGraph、XmGraphBuildOpts、XmSparseReachability、XmSparseCutResult、
+ *          XmSparse_GraphBuild、XmSparse_GraphFree、XmSparse_GraphDegrees、
+ *          XmSparse_GraphComponents、XmSparse_GraphTopologicalOrder、
+ *          XmSparse_MaximumMatching、XmSparse_TransitiveClosure、
+ *          XmSparse_ReachabilityFree、XmSparse_CutVerticesAndBridges、
+ *          XmSparse_CutResultFree
  *  不变量: ① 图的邻接行内邻居**按编号升序**（`sorted == 1`）；② 无向图的邻接
  *          是对称的（每条边两个方向各存一次）；③ 连通分量编号从 0 起、按分量内
  *          最小顶点编号升序；④ 拓扑序在有环图上**不写任何出参**；
  *          ⑤ `XmSparse_MaximumMatching` **恒**返回 `XM_NOT_IMPLEMENTED` 且**恒不写**
- *          任何出参（含 `g` 为 NULL 时）
+ *          任何出参（含 `g` 为 NULL 时）；⑥ 传递闭包是**自反**的（对角线恒 1）且
+ *          **传递**（R∘R = R）；⑦ 割点 / 桥**只对无向图定义**（有向图判坏参数）；
+ *          ⑧ 本波新增的两个入口在失败时**一律不写**出参（22 篇 §3.1）
  *  线程:   immutable（纯函数；结果缓冲由调用方提供）
  *------------------------------------------------------------------------------
  *  变更:
@@ -81,6 +103,15 @@
  *                      的「调用方填 structSize」契约不可内嵌存活 / ABI 解耦 / 所有权
  *                      不变）。**公共面零变更**：签名、稳定级、失败语义、所有权全部
  *                      未动 ⇒ 无 ABI 影响。
+ *      2026-10-24  rev5  L4 第四波（W-J4）：新增**传递闭包**（自反传递闭包 RTC，
+ *                      位集 Warshall 位并行）与**割点 / 桥**（迭代式 Tarjan）两个能力，
+ *                      公共面**新增 4 个函数 + 2 个结构体 + 1 个规模上限宏**：
+ *                      `XmSparse_TransitiveClosure` / `XmSparse_ReachabilityFree` /
+ *                      `XmSparse_CutVerticesAndBridges` / `XmSparse_CutResultFree`，
+ *                      结构体 `XmSparseReachability` / `XmSparseCutResult`，宏
+ *                      `XM_SPARSE_REACH_MAX_NODES`。**既有声明与既有结构零字段改动**
+ *                      ⇒ ABI **只增不改**；两项能力都是**结构型**量 ⇒ **不带
+ *                      `XmErrBound` 出参**（判据是结构恒等式，不是点值对账）。
  *============================================================================*/
 #ifndef XMATH_SPARSE_GRAPH_H
 #define XMATH_SPARSE_GRAPH_H
@@ -113,6 +144,34 @@ typedef struct XmGraphBuildOpts {
     uint8_t  weighted;   ///< 1 = 边带权（edgeWeight 有效）；0 = 全部边权取 1.0
     uint8_t  reserved[6];///< 保留；必须置 0
 } XmGraphBuildOpts;
+
+/// 传递闭包的**顶点规模上限**（超出 ⇒ `XM_UNSUPPORTED`）
+/// @note 08 篇 §4.5 的失败语义表把"传递闭包规模超限"判为 `XM_UNSUPPORTED`。
+/// @note **本版工程取值**（来源等级：工程估算）：4096 ⇒ 位集内存
+///       `4096 * 64 * 8 = 2 MiB`；位并行 Warshall 的最坏时间是 O(V³/64) ⇒ 稠密图上
+///       约 1.1e9 次字操作 ⇒ **本入口定位在"V 中等（≤ 数千）"的规模上**
+///       （08 篇 §4.5 同款边界），更大的图请改用按需可达性查询而非全量闭包。
+#define XM_SPARSE_REACH_MAX_NODES 4096
+
+/// 传递闭包（可达性位集；**行主序**）
+typedef struct XmSparseReachability {
+    uint32_t  structSize;  ///< 调用方必须填 sizeof(XmSparseReachability)
+    int64_t   nodeCount;   ///< 顶点数（= 图的顶点数）
+    int64_t   wordsPerRow; ///< 每行的 64 位字数（= ceil(nodeCount / 64)）
+    uint64_t* bits;        ///< 位集（长度 = nodeCount * wordsPerRow）；**本层拥有并释放**
+    uint8_t   reserved[8]; ///< 保留；必须置 0
+} XmSparseReachability;
+
+/// 割点与桥的结果（数组**由本层拥有并释放**）
+typedef struct XmSparseCutResult {
+    uint32_t structSize;     ///< 调用方必须填 sizeof(XmSparseCutResult)
+    int64_t  cutVertexCount; ///< 割点个数
+    int64_t* cutVertices;    ///< 割点编号（**升序**）；长度 = cutVertexCount
+    int64_t  bridgeCount;    ///< 桥边个数
+    int64_t* bridgeFrom;     ///< 桥边起点（**升序**；起点 <= 终点）；长度 = bridgeCount
+    int64_t* bridgeTo;       ///< 桥边终点（与 bridgeFrom **逐项配对**）；长度 = bridgeCount
+    uint8_t  reserved[8];    ///< 保留；必须置 0
+} XmSparseCutResult;
 
 /**
  * @brief 由边表构图（邻接按 CSR 存储）。[STABLE]
@@ -208,6 +267,75 @@ XmStatus XmSparse_GraphTopologicalOrder(const XmGraph* g, int64_t* order, int64_
  * @see XmSparse_GraphComponents()
  */
 XmStatus XmSparse_MaximumMatching(const XmGraph* g, int64_t* matchingSize);
+
+/**
+ * @brief 传递闭包（**自反传递闭包 RTC**；位集 Warshall 位并行）。[STABLE]
+ * @param[in]  g       图（只读；邻接结构须合法）。
+ * @param[out] closure 闭包结果（`bits` **由本层拥有并释放**；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM g 或 closure 为空，或图的邻接结构非法。
+ * @retval XM_UNSUPPORTED 顶点数 > `XM_SPARSE_REACH_MAX_NODES`（08 篇 §4.5 的
+ *                       "传递闭包规模超限"语义）。
+ * @retval XM_OOM       位集缓冲分配失败。
+ * @note **自反口径**：位集的第 (u, v) 位为 1 ⇔ **v 可由 u 到达**（存在长度 >= 1 的
+ *       路径）**或 u == v** ⇒ 对角线**恒为 1**。理由见盒式头 R6（非自反闭包在自身
+ *       复合下不幂等；无向图下 RTC 恰是"同一连通分量"的等价关系）。
+ * @note **位集布局**：行主序；第 u 行的第 v 位在 `bits[u * wordsPerRow + v / 64]` 的
+ *       `v % 64` 位（`v / 64` 用整数除法）。`wordsPerRow = ceil(nodeCount / 64)`。
+ * @note **无误差上界**：本入口给的是**结构型**量（布尔可达关系）⇒ 判据是**结构恒等式**
+ *       （传递性 / 自反性 / 幂等性），不是点值对账 ⇒ **不带 `XmErrBound` 出参**
+ *       （03 篇 §8 范式 1；带误差界会把结构量误登记进数值族）。
+ * @note **确定性**：同一输入两次调用 ⇒ 位集**逐位相同**（08 篇 §1.4：精确整数算法
+ *       可逐位复现）；邻接行内邻居升序 ⇒ 装载顺序唯一。
+ * @note **有向图**：只沿**出边**求可达 ⇒ `bits[u][v]` 表示"v 可由 u 到达"；
+ *       **无向图**：邻接对称 ⇒ 位集对称，且恰是"同一连通分量"的关系（含 u == v）。
+ * @note **失败不写出参**（22 篇 §3.1）：失败时 `closure` 的内容**保持调用方的原值**
+ *       ⇒ 调用方**必须**先把它零初始化（`XmSparseReachability c = {};`），
+ *       否则随后的释放动作会读到野指针。
+ * @note 内存需求 = `nodeCount * wordsPerRow * 8` 字节（O(V²/8)）。
+ * @see XmSparse_ReachabilityFree()
+ */
+XmStatus XmSparse_TransitiveClosure(const XmGraph* g, XmSparseReachability* closure);
+
+/**
+ * @brief 释放传递闭包持有的位集并清零结构。[STABLE]
+ * @param[in,out] closure 目标闭包；可为 NULL（无操作）。
+ * @note 只可释放由 `XmSparse_TransitiveClosure` 产出的 `bits`；重复调用安全。
+ * @see XmSparse_TransitiveClosure()
+ */
+void XmSparse_ReachabilityFree(XmSparseReachability* closure);
+
+/**
+ * @brief 割点与桥（**迭代式 Tarjan**；禁深递归）。[STABLE]
+ * @param[in]  g      图（只读；**必须是无向图**）。
+ * @param[out] result 结果（数组**由本层拥有并释放**；失败时不写）。
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM g 或 result 为空，图非法，或**图是有向图**
+ *                    （割点 / 桥只对无向图定义；口径与 `XmSparse_GraphTopologicalOrder`
+ *                    对无向图的处理一致）。
+ * @retval XM_OOM       结果缓冲分配失败。
+ * @note **平行边**：判桥时**只跳过一条父边**（DFS 树边），**不跳过所有连向父亲的边**
+ *       ⇒ 两条平行边 u-v 中删掉任意一条都**不断开** ⇒ 二者**都不是桥**。
+ * @note **自环**：自环**既不是桥**、也**不影响割点**（删掉自环不改变连通性）。
+ * @note **孤立顶点不是割点**（删掉它只会减少一个连通分量 ⇒ 分量数不增）。
+ * @note **输出顺序**：割点按编号**升序**；桥按 (起点, 终点) **升序**且**起点 <= 终点**
+ *       （同一条无向边的两个方向归一为一条）。
+ * @note **无误差上界**：结构型量（两个布尔集合）⇒ 判据是**结构恒等式**（与暴力法的
+ *       连通分量计数逐点一致），不是点值对账 ⇒ **不带 `XmErrBound` 出参**。
+ * @note **确定性**：同一输入两次调用 ⇒ 输出**逐项相同**（08 篇 §1.4）。
+ * @note **失败不写出参**（22 篇 §3.1）：失败时 `result` 的内容**保持调用方的原值**
+ *       ⇒ 调用方**必须**先把它零初始化（`XmSparseCutResult r = {};`）。
+ * @see XmSparse_CutResultFree()
+ */
+XmStatus XmSparse_CutVerticesAndBridges(const XmGraph* g, XmSparseCutResult* result);
+
+/**
+ * @brief 释放割点 / 桥结果持有的数组并清零结构。[STABLE]
+ * @param[in,out] result 目标结果；可为 NULL（无操作）。
+ * @note 只可释放由 `XmSparse_CutVerticesAndBridges` 产出的数组；重复调用安全。
+ * @see XmSparse_CutVerticesAndBridges()
+ */
+void XmSparse_CutResultFree(XmSparseCutResult* result);
 
 #ifdef __cplusplus
 } /* extern "C" */

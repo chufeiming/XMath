@@ -35,6 +35,8 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev2  最短路族两条入口加 `XmErrBound* err` 出参（**必填**）：
+ *                      失败路径断言"误差界出参逐字节未变"；新增"err 为空 ⇒ 坏参数"
  *      2026-10-21  rev1  初版（W4-L4-01：L4 稀疏与图层第一批 —— 契约套件）
  *============================================================================*/
 #include "Framework/Case.h"
@@ -593,14 +595,23 @@ void RunPathContract(xmt::Case& c)
 
         std::vector<double>  dist(3, kSentinel);
         std::vector<int64_t> pred(3, kSentinelI64);
-        c.Status(XmSparse_ShortestPathDijkstra(&g, 0, dist.data(), pred.data()), XM_DOMAIN,
+        XmErrBound err = {};
+        err.abs = kSentinel;
+        err.rel = kSentinel;
+        c.Status(XmSparse_ShortestPathDijkstra(&g, 0, dist.data(), pred.data(), &err), XM_DOMAIN,
                  "含负权图上 Dijkstra 判值域外");
         c.Check(dist[0] == kSentinel && pred[0] == kSentinelI64, "Dijkstra 失败时不写出参");
+        c.Check(err.abs == kSentinel && err.rel == kSentinel, "Dijkstra 失败时不写误差界出参");
 
         // 源点越界 ⇒ 坏参数且不写出参
-        c.Status(XmSparse_ShortestPathDijkstra(&g, 9, dist.data(), pred.data()), XM_BAD_PARAM,
+        c.Status(XmSparse_ShortestPathDijkstra(&g, 9, dist.data(), pred.data(), &err), XM_BAD_PARAM,
                  "Dijkstra 源点越界判坏参数");
         c.Check(dist[0] == kSentinel && pred[0] == kSentinelI64, "Dijkstra 坏参数路径不写出参");
+        c.Check(err.abs == kSentinel && err.rel == kSentinel, "Dijkstra 坏参数路径不写误差界出参");
+
+        // 误差界出参为空 ⇒ 坏参数（03 篇 §3.3：err 必填）
+        c.Status(XmSparse_ShortestPathDijkstra(&g, 0, dist.data(), pred.data(), nullptr),
+                 XM_BAD_PARAM, "Dijkstra 的误差界出参为空判坏参数");
         XmSparse_GraphFree(&g);
     }
 
@@ -621,10 +632,18 @@ void RunPathContract(xmt::Case& c)
 
         std::vector<double>  dist(3, kSentinel);
         std::vector<int64_t> pred(3, kSentinelI64);
-        c.Status(XmSparse_ShortestPathBellmanFord(&g, 0, dist.data(), pred.data()),
+        XmErrBound err = {};
+        err.abs = kSentinel;
+        err.rel = kSentinel;
+        c.Status(XmSparse_ShortestPathBellmanFord(&g, 0, dist.data(), pred.data(), &err),
                  XM_SPARSE_NEGATIVE_CYCLE, "含负环图上 Bellman-Ford 判负环检出");
         c.Check(dist[0] == kSentinel && pred[0] == kSentinelI64, "负环失败时不写出参");
+        c.Check(err.abs == kSentinel && err.rel == kSentinel, "负环失败时不写误差界出参");
         c.Check(XM_SPARSE_NEGATIVE_CYCLE != XM_DOMAIN, "负环码与 XM_DOMAIN 可区分");
+
+        // 误差界出参为空 ⇒ 坏参数（03 篇 §3.3：err 必填）
+        c.Status(XmSparse_ShortestPathBellmanFord(&g, 0, dist.data(), pred.data(), nullptr),
+                 XM_BAD_PARAM, "Bellman–Ford 的误差界出参为空判坏参数");
         XmSparse_GraphFree(&g);
     }
 }
