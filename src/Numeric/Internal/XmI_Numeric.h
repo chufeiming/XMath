@@ -673,15 +673,24 @@ void StepControlFactor(double err, double errPrev, double* factor);
 ///       safety⁵ = 0.59 ⇒ 下一次尝试必被接受。
 void StepControlRejectFactor(double err, double* factor);
 
-/// 稠密输出状态（三次 Hermite：步首/步末的值与导数）
+/// 稠密输出状态（**形态标签 + 形态相关的数据块**）
+/// @note 形态 0 = 三次 Hermite（RK45 路径；用前 4 块）；形态 1 = DOP853 的
+///       7 阶连续延拓（用全部 8 块：`y0`…`f1` 装 C₁…C₄，`c5`…`c8` 装 C₅…C₈）。
+/// @note ⚠ 新字段**追加在尾部** ⇒ 既有偏移（`t0`/`h`/`n`/`y0`）不变 ⇒
+///       `Events.cpp` 的读取路径不受影响（无需改动该文件）。
 struct OdeDenseState {
-    double t0;  ///< 步起点时刻
-    double h;   ///< 步长
-    int64_t n;  ///< 分量数
-    double* y0; ///< 步起点状态（长度 n）
-    double* f0; ///< 步起点导数（长度 n）
-    double* y1; ///< 步末状态（长度 n）
-    double* f1; ///< 步末导数（长度 n）
+    double t0;   ///< 步起点时刻
+    double h;    ///< 步长
+    int64_t n;   ///< 分量数
+    double* y0;  ///< 步起点状态（Hermite）／系数块 C₁（DOP853）（长度 n）
+    double* f0;  ///< 步起点导数（Hermite）／系数块 C₂（DOP853）（长度 n）
+    double* y1;  ///< 步末状态（Hermite）／系数块 C₃（DOP853）（长度 n）
+    double* f1;  ///< 步末导数（Hermite）／系数块 C₄（DOP853）（长度 n）
+    int32_t kind;///< 形态标签：0 = 三次 Hermite；1 = DOP853 的 7 阶连续延拓
+    double* c5;  ///< 系数块 C₅（仅 DOP853 形态；长度 n）
+    double* c6;  ///< 系数块 C₆（仅 DOP853 形态；长度 n）
+    double* c7;  ///< 系数块 C₇（仅 DOP853 形态；长度 n）
+    double* c8;  ///< 系数块 C₈（仅 DOP853 形态；长度 n）
 };
 
 /// 分配稠密输出状态
@@ -690,12 +699,27 @@ struct OdeDenseState {
 /// @return XM_OK 成功；XM_OOM 分配失败
 XmStatus OdeDenseCreate(int64_t n, void** state);
 
+/// 分配指定**形态**的稠密输出状态
+/// @param[in]  n     分量数
+/// @param[in]  kind  形态：0 = 三次 Hermite（4 个数据块）；1 = DOP853 的
+///                   7 阶连续延拓（8 个数据块）
+/// @param[out] state 状态指针（失败时不写）
+/// @return XM_OK 成功；XM_BAD_PARAM 形态未知；XM_OOM 分配失败
+XmStatus OdeDenseCreateKind(int64_t n, int32_t kind, void** state);
+
 /// 释放稠密输出状态（NULL 安全）
 void OdeDenseDestroy(void* state);
 
 /// 写入稠密输出状态（步首/步末的值与导数）
 void OdeDenseSet(void* state, double t0, double h, const double* y0, const double* f0,
                  const double* y1, const double* f1);
+
+/// 写入 DOP853 形态的稠密输出状态（7 阶连续延拓的 8 个系数块）
+/// @param[in] state 状态（须由 `OdeDenseCreateKind(n, 1, …)` 创建）
+/// @param[in] t0    步起点时刻
+/// @param[in] h     步长
+/// @param[in] src   8 个系数块（长度 8n，连续存放：C₁…C₈）
+void OdeDenseSet7(void* state, double t0, double h, const double* src);
 
 /// 稠密输出求值（Hermite 插值）
 /// @return XM_OK 成功；XM_DOMAIN t 不在步内；XM_NUMERIC 非有限值

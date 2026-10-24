@@ -38,9 +38,17 @@
  *
  *      **R5 因子必须限幅**：单步步长跳变会让误差估计失去意义（下一步的误差
  *      与上一步不可比）⇒ 因子钳在 [0.2, 5.0]。
+ *
+ *      **R6 阶标度是「参数」而不是「第二套控制器」**：DOP853 路径的误差估计
+ *      局部阶实测为 6（全局阶 5）⇒ 其 PI 的阶标度是 1/6，而 RK45 的是 1/5 ⇒
+ *      两者不同 ⇒ 把「根次数 d + 两个整数幂」做成**入参**（`StepExponents`），
+ *      **实现、限幅、安全因子、拒步满阶路径全部共用** ⇒ 不存在两套控制器
+ *      各自漂移的可能。RK45 档（d = 25、幂 4 与 1）与改造前**逐位一致**
+ *      （同一表达式、同一求和顺序）。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、numeric/internal/XmI_Numeric.h
- *  导出:   xm::numeric::StepControlFactor、xm::numeric::StepControlRejectFactor
+ *  导出:   xm::numeric::StepControlFactor、xm::numeric::StepControlRejectFactor、
+ *          xm::numeric::StepControlFactorEx、xm::numeric::StepControlRejectFactorEx
  *  不变量: 输出因子恒 ∈ [0.2, 5.0] 且为有限正数
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
@@ -48,6 +56,9 @@
  *      2026-10-21  rev1  初版（W6-O604：L6 数值方法层首批落地）
  *      2026-10-21  rev2  步长控制器修复：补 safety = 0.9、历史项改负指数、
  *                      拒步路径改用满阶指数 1/5（B-11 的 rk45 RHS/步 20.71 ⇒ 7.15）
+ *      2026-10-24  rev3  W-K1：阶标度**参数化**（`StepExponents`：根次数 + 两个
+ *                      整数幂）⇒ DOP853 路径复用**同一套**控制器（阶标度 1/6）；
+ *                      新增 6 次根（纯算术）以支持 30 次根档；RK45 档逐位不变
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -55,6 +66,7 @@
 #include <cmath>
 #include <cstdint>
 #include "../Internal/XmI_Numeric.h"
+#include "XmI_OdeDop853.h"
 
 
 namespace xm {
@@ -74,6 +86,11 @@ constexpr int32_t kHistoryPow = 1;
 
 /// 拒步路径的满阶缩放指数 1/(p+1) = 5/25 = 0.2（p = 误差估计阶 5）
 constexpr int32_t kFullOrderPow = 5;
+
+/// RK45 路径的指数档（误差估计的局部阶为 5 ⇒ 阶标度 1/5 = 4/25 + 1/25）
+/// @note DOP853 路径用**同一套控制器**，只把阶标度换成 1/6（根次数 30、幂 4 与 1）
+///       ⇒ 见 `XmI_OdeDop853.h` 的 `StepExponents` 与 `Dop853.cpp` 的档位定义。
+constexpr StepExponents kRk45Exponents = {25, kCurrentPow, kHistoryPow};
 
 /// 结构约束（10 篇 §4.6）：PI 的两指数之和 = 1/(p+1) 的阶标度 ⇒ 编译期钉死
 static_assert(kCurrentPow + kHistoryPow == kFullOrderPow,
@@ -129,6 +146,65 @@ double TwentyFifthRoot(double x)
     return FifthRoot(FifthRoot(x));
 }
 
+/// 6 次根（纯算术实现：frexp 分解 + 牛顿迭代，不调用任何超越函数）
+/// @param[in] x 正数
+/// @return x^(1/6)；x <= 0 时返回 0
+/// @note 与盒式头 R4 的 5 次根同构：指数分解 exp2 = 6q + r（r ∈ [0,6)）⇒
+///       目标值落在 [0.5, 32)；牛顿迭代 g ← (5g + target/g⁵)/6。
+double SixthRoot(double x)
+{
+    if (!(x > 0.0)) {
+        return 0.0;
+    }
+    int exp2 = 0;
+    const double mant = std::frexp(x, &exp2);  /* x = mant·2^exp2，mant ∈ [0.5, 1) */
+    /* 指数分解 exp2 = 6q + r（r ∈ [0,6)）：C++ 的整数除法向零取整，负指数需修正 */
+    int q = exp2 / 6;
+    int r = exp2 - (6 * q);
+    if (r < 0) {
+        r += 6;
+        q -= 1;
+    }
+    const double target = mant * std::ldexp(1.0, r);  /* ∈ [0.5, 32) */
+    /* 牛顿迭代：g ← (5g + target/g⁵)/6（一阶展开作初值，二次收敛） */
+    double g = 1.0 + ((target - 1.0) / 6.0);
+    if (!(g > 0.0)) {
+        g = 1.0;
+    }
+    for (int32_t i = 0; i < 64; ++i) {
+        const double g2 = g * g;
+        const double g4 = g2 * g2;
+        const double g5 = g4 * g;
+        const double next = ((5.0 * g) + (target / g5)) / 6.0;
+        if (!(next > 0.0)) {
+            break;
+        }
+        const double delta = std::fabs(next - g);
+        g = next;
+        if (delta <= (2.0 * kUnitRoundoff * g)) {
+            break;
+        }
+    }
+    /* x^(1/6) = target^(1/6)·2^q */
+    return std::ldexp(g, q);
+}
+
+/// 按「根次数」取 d 次根（纯算术；本层只用 25 与 30 两个档）
+/// @param[in] x     正数
+/// @param[in] degree 根次数（25 或 30；其余 ⇒ 0）
+/// @return x^(1/degree)；x <= 0 或档位未知时返回 0
+/// @note 25 = 5²、30 = 5·6 ⇒ 都可由 5 次根与 6 次根复合得到（无超越函数）。
+double RootByDegree(double x, int32_t degree)
+{
+    if (degree == 25) {
+        return TwentyFifthRoot(x);
+    }
+    if (degree == 30) {
+        return SixthRoot(FifthRoot(x));  /* x^(1/5) 再 ^(1/6) = x^(1/30) */
+    }
+    return 0.0;
+}
+
 /// 把因子钳进 [0.2, 5.0]（R5）
 /// @param[in] f 待钳的因子
 /// @return 钳位后的因子
@@ -148,7 +224,7 @@ double ClampFactor(double f)
 
 } /* namespace */
 
-void StepControlFactor(double err, double errPrev, double* factor)
+void StepControlFactorEx(double err, double errPrev, const StepExponents& ex, double* factor)
 {
     if (factor == nullptr) {
         return;
@@ -158,17 +234,17 @@ void StepControlFactor(double err, double errPrev, double* factor)
         *factor = kMaxFactor;
         return;
     }
-    /* err^(−k1) = (err^(1/25))^(−kCurrentPow)；errPrev^(−k2) = (errPrev^(1/25))^(−kHistoryPow) */
-    const double u = TwentyFifthRoot(err);
+    /* err^(−k1) = (err^(1/d))^(−currentPow)；errPrev^(−k2) = (errPrev^(1/d))^(−historyPow) */
+    const double u = RootByDegree(err, ex.rootDegree);
     double inv = 1.0;
-    for (int32_t i = 0; i < kCurrentPow; ++i) {
+    for (int32_t i = 0; i < ex.currentPow; ++i) {
         inv *= u;
     }
     double f = 1.0 / inv;
     if (errPrev > 0.0) {
-        const double v = TwentyFifthRoot(errPrev);
+        const double v = RootByDegree(errPrev, ex.rootDegree);
         double invPrev = 1.0;
-        for (int32_t i = 0; i < kHistoryPow; ++i) {
+        for (int32_t i = 0; i < ex.historyPow; ++i) {
             invPrev *= v;
         }
         f /= invPrev;
@@ -177,7 +253,7 @@ void StepControlFactor(double err, double errPrev, double* factor)
     *factor = ClampFactor(f);
 }
 
-void StepControlRejectFactor(double err, double* factor)
+void StepControlRejectFactorEx(double err, const StepExponents& ex, double* factor)
 {
     if (factor == nullptr) {
         return;
@@ -187,15 +263,27 @@ void StepControlRejectFactor(double err, double* factor)
         *factor = kMinFactor;
         return;
     }
-    /* err^(−1/5) = (err^(1/25))^(−kFullOrderPow)：满阶指数 ⇒ 一次拒步即把
-     * 估计拉回 1 以下 */
-    const double u = TwentyFifthRoot(err);
+    /* 满阶指数 1/(p+1)：以根次数 d 的整数幂表达（RK45 档 d = 25 ⇒ 幂 5 ⇒ 1/5；
+     * DOP853 档 d = 30 ⇒ 幂 5 ⇒ 1/6） */
+    const double u = RootByDegree(err, ex.rootDegree);
     double inv = 1.0;
     for (int32_t i = 0; i < kFullOrderPow; ++i) {
         inv *= u;
     }
     const double f = kSafety / inv;
     *factor = ClampFactor(f);
+}
+
+void StepControlFactor(double err, double errPrev, double* factor)
+{
+    /* RK45 档：误差估计的局部阶为 5 ⇒ 阶标度 1/5 = 4/25 + 1/25（盒式头 R1） */
+    StepControlFactorEx(err, errPrev, kRk45Exponents, factor);
+}
+
+void StepControlRejectFactor(double err, double* factor)
+{
+    /* RK45 档：满阶指数 1/5（盒式头 R3） */
+    StepControlRejectFactorEx(err, kRk45Exponents, factor);
 }
 
 } /* namespace numeric */

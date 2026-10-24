@@ -22,6 +22,18 @@
  *      工作量（`rhsEvals ≤ 1 + 14·steps`、拒步率 ≤ 25%）。这两组判据是从
  *      **实现形态**推导的（不是拍脑袋的阈值），且对"步长控制过保守 ⇒ 拒步
  *      率畸高"这个缺陷**咬得住**（修前实测 20.71 次/步 vs 判据 14）。
+ *
+ *      **DOP853 的四条断言（10 篇 §6 锚点 13–16）**：① `y' = −y` 到 t = 1 ⇒
+ *      相对差 ≤ rtol 且**每接受步 12 次 RHS**（18 篇 B-11）；② 步长减半检验 +
+ *      **白盒定步长**的收敛阶实测 + **误差估计（嵌入对）的阶实测**；③ 稠密输出
+ *      的步内 / 步端误差；④ 事件定位（符号变化可检出、切向零点不可检出、步数
+ *      上限触顶不写出参）。
+ *
+ *      **★ 判据侧的纪律（21 篇 §4.1）**：收敛阶与误差估计阶的参照**不是**另一个
+ *      double 实现，而是① 解析闭式（e^{−t}、1/(1−t)、ln 1、ln 2）与② **实测
+ *      收敛比**（定步长下相邻误差之比）；且**误差估计的阶判据是「嵌入对阶数写
+ *      错 ⇒ 必须红」的锚点**（把实现的误差估计换成 3 阶辅助支 ⇒ 实测局部阶掉到
+ *      ≈ 4 ⇒ 该判据转红）⇒ 量具与被测物**咬得住**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Numeric/Ode.h、Numeric/Internal/XmI_Numeric.h
  *  导出:   XmTest_NumericOde_Run
@@ -32,10 +44,15 @@
  *      2026-10-21  rev1  初版（W6-O607：L6 数值方法层单元测试）
  *      2026-10-21  rev2  步长控制器的工作量判据（白盒结构约束 + 黑盒 RHS 上界
  *                      与拒步率阈值）与精度不退化的反向断言
+ *      2026-10-24  rev3  W-K1（DOP853）：新增四条 DOP853 断言（10 篇 §6 锚点
+ *                      13–16：精度与 RHS 计数口径 / 步长减半 + 收敛阶实测 +
+ *                      嵌入对阶数实测 / 稠密输出 / 事件定位）；「DOP853 判未实现」
+ *                      的负例改为「枚举外的格式判未实现」（LSODA / ARK-IMEX 不变）
  *============================================================================*/
 #include "Framework/Case.h"
 
 #include "Numeric/Internal/XmI_Numeric.h"
+#include "Numeric/Ode/XmI_OdeDop853.h"
 
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
@@ -109,6 +126,72 @@ XmStatus RhsOsc(double t, const double* y, double* dy, void* userData)
     (void)userData;
     dy[0] = y[1];
     dy[1] = -y[0];
+    return XM_OK;
+}
+
+/// y' = −y（解析解 e^{−t}；判据用闭式常量，不调用超越函数）
+XmStatus RhsNegExp(double t, const double* y, double* dy, void* userData)
+{
+    (void)t;
+    (void)userData;
+    dy[0] = -y[0];
+    return XM_OK;
+}
+
+/// y' = y（事件定位用例；解析解 e^t）
+XmStatus RhsExp2(double t, const double* y, double* dy, void* userData)
+{
+    (void)t;
+    (void)userData;
+    dy[0] = y[0];
+    return XM_OK;
+}
+
+/// y' = y²（稠密输出用例；解析解 1/(1−t) ⇒ **有理闭式**，不引入超越函数）
+/// @note 用 y² 而不是 y' = −y 的原因：稠密输出的**插值误差**只有对**非多项式**
+///       的解才非零 ⇒ 若用多项式解，7 阶连续延拓会精确复现它 ⇒ 判据变空转。
+XmStatus RhsSquare(double t, const double* y, double* dy, void* userData)
+{
+    (void)t;
+    (void)userData;
+    dy[0] = y[0] * y[0];
+    return XM_OK;
+}
+
+/// 事件函数 g(t, y) = y − 2（y' = y ⇒ 事件时刻 ln 2）
+XmStatus EventTwo(double t, const double* y, int64_t n, double* g, void* userData)
+{
+    (void)t;
+    (void)userData;
+    if (n < 1) {
+        return XM_BAD_PARAM;
+    }
+    *g = y[0] - 2.0;
+    return XM_OK;
+}
+
+/// 事件函数 g(t, y) = y − 1（y' = y 且 y(0) = 1 ⇒ 事件时刻 ln 1 = 0）
+XmStatus EventOne(double t, const double* y, int64_t n, double* g, void* userData)
+{
+    (void)t;
+    (void)userData;
+    if (n < 1) {
+        return XM_BAD_PARAM;
+    }
+    *g = y[0] - 1.0;
+    return XM_OK;
+}
+
+/// 事件函数 g(t) = (t − 0.5)²（**切向零点**：相切、不变号 ⇒ 不应被检出）
+XmStatus EventTangent(double t, const double* y, int64_t n, double* g, void* userData)
+{
+    (void)y;
+    (void)userData;
+    if (n < 1) {
+        return XM_BAD_PARAM;
+    }
+    const double d = t - 0.5;
+    *g = d * d;
     return XM_OK;
 }
 
@@ -257,16 +340,16 @@ void RunNegPath(xmt::Case& c)
     nanOpt.tEnd = std::numeric_limits<double>::quiet_NaN();
     c.Status(XmNumeric_SolveOde(&nanOpt, &res, &reason), XM_BAD_PARAM, "NaN 时刻判坏参数");
 
-    /* 未实现的格式：明确拒绝 */
-    XmOdeOptions dop = opt;
-    dop.method = static_cast<uint8_t>(XM_ODE_DOP853);
-    c.Status(XmNumeric_SolveOde(&dop, &res, &reason), XM_UNSUPPORTED, "DOP853 判未实现");
+    /* 仍未实现的格式：明确拒绝（DOP853 已于 W-K1 落地 ⇒ 不再判未实现） */
     XmOdeOptions lsoda = opt;
     lsoda.method = static_cast<uint8_t>(XM_ODE_LSODA);
     c.Status(XmNumeric_SolveOde(&lsoda, &res, &reason), XM_UNSUPPORTED, "LSODA 判未实现");
     XmOdeOptions ark = opt;
     ark.method = static_cast<uint8_t>(XM_ODE_ARK_IMEX);
     c.Status(XmNumeric_SolveOde(&ark, &res, &reason), XM_UNSUPPORTED, "ARK-IMEX 判未实现");
+    XmOdeOptions bogus = opt;
+    bogus.method = static_cast<uint8_t>(9);
+    c.Status(XmNumeric_SolveOde(&bogus, &res, &reason), XM_UNSUPPORTED, "枚举外的格式判未实现");
 
     /* 刚性声明：明确拒绝（本版只实现非刚性显式格式） */
     XmOdeOptions stiff = opt;
@@ -428,6 +511,300 @@ void RunToleranceContract(xmt::Case& c)
     XmNumeric_OdeResultFree(&resRepeat);
 }
 
+/// 造一份 DOP853 选项
+void MakeOptsDop853(XmOdeOptions* opt, XmOdeRhs rhs, const double* y0, double t0, double tEnd)
+{
+    MakeOpts(opt, rhs, y0, t0, tEnd);
+    opt->method = static_cast<uint8_t>(XM_ODE_DOP853);
+}
+
+/// 定步长推进（DOP853 **白盒**：实测收敛阶用）
+/// @param[in]  h       步长（定步长 ⇒ 误差由截断误差支配，不受步长控制干扰）
+/// @param[in]  nSteps  步数
+/// @param[out] yEnd    末步的解（长度 1）
+/// @param[out] errLast 末步的误差估计的绝对值（标量）
+/// @return XM_OK 成功
+/// @note 直接调用层内原语 `Dop853Step` ⇒ 量的是**方法本身**的阶，而不是控制器
+///       自适应过程的残留（自适应过程里误差被控制器钉在容差线上 ⇒ 量不出阶）。
+XmStatus Dop853FixedRun(double h, int64_t nSteps, double* yEnd, double* errLast)
+{
+    double y[1] = {1.0};
+    double k1[1] = {0.0};
+    double y8[1] = {0.0};
+    double err[1] = {0.0};
+    double k[12] = {0.0};
+    XmStatus st = RhsNegExp(0.0, y, k1, nullptr);
+    if (st != XM_OK) {
+        return st;
+    }
+    double t = 0.0;
+    double last = 0.0;
+    for (int64_t s = 0; s < nSteps; ++s) {
+        st = xm::numeric::Dop853Step(t, y, k1, h, &RhsNegExp, nullptr, 1, y8, k, err);
+        if (st != XM_OK) {
+            return st;
+        }
+        /* FSAL：步末导数（下一步的阶段 1） */
+        st = RhsNegExp(t + h, y8, k1, nullptr);
+        if (st != XM_OK) {
+            return st;
+        }
+        y[0] = y8[0];
+        t += h;
+        last = std::fabs(err[0]);
+    }
+    *yEnd = y[0];
+    *errLast = last;
+    return XM_OK;
+}
+
+/// 在**最后一步**内取一个内部时刻（用**域判定**二分出该步的起点）
+/// @param[in]  r    求解结果（含稠密输出状态）
+/// @param[in]  tEnd 终止时刻
+/// @param[out] tMid 步内中点
+/// @return XM_OK 成功；XM_DOMAIN 找不到域外的点
+XmStatus FindStepInterior(const XmOdeResult* r, double tEnd, double* tMid)
+{
+    double y[1] = {0.0};
+    XmErrBound err = {0.0, 0.0};
+    double out = tEnd;
+    double span = 1.0;
+    bool found = false;
+    for (int32_t i = 0; i < 200; ++i) {
+        const double cand = tEnd - span;
+        if (XmNumeric_OdeDense(r, cand, y, &err) == XM_DOMAIN) {
+            out = cand;
+            found = true;
+            break;
+        }
+        span *= 2.0;
+    }
+    if (!found) {
+        return XM_DOMAIN;
+    }
+    double lo = tEnd;  /* 域内 */
+    for (int32_t i = 0; i < 80; ++i) {
+        const double mid = 0.5 * (lo + out);
+        if (XmNumeric_OdeDense(r, mid, y, &err) == XM_DOMAIN) {
+            out = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    *tMid = 0.5 * (lo + tEnd);
+    return XM_OK;
+}
+
+/// DOP853 断言 13：`y' = −y` 积到 t = 1 ⇒ 与解析解 e^{−1} 的相对差 ≤ rtol；
+/// 每步 RHS 求值次数 = 12（18 篇 B-11）
+void RunDop853Accuracy(xmt::Case& c)
+{
+    const double kExpMinus1 = 0.36787944117144232159552377016146086744581113103177; /* e^{−1} */
+    const double y0[1] = {1.0};
+    double y[1] = {kSentinel};
+    XmOdeOptions opt = {};
+    MakeOptsDop853(&opt, &RhsNegExp, y0, 0.0, 1.0);
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = y;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "DOP853 求解 y'=−y 成功");
+    c.Rel("y(1) = e^{−1}：相对差 ≤ rtol", y[0], kExpMinus1, opt.rtol,
+          "来源：10 篇 §6 锚点 13（相对差 ≤ rtol，默认 rtol = 1e-10）+ 解析闭式 e^{−1}");
+    c.Check(res.steps > 0, "接受步数 > 0");
+    /* RHS 计数口径：阶段 2..12 共 11 次 + FSAL 的步末 1 次 = **每接受步 12 次**；
+     * 拒步没有 FSAL（FSAL 只在接受之后发生）⇒ 11 次；初始另有 1 次；
+     * 稠密输出（7 阶连续延拓的 3 个附加级）**恰好构造一次** ⇒ 3 次。 */
+    c.Check(res.rhsEvals == (1 + (12 * res.steps) + (11 * res.rejected) + 3),
+            "RHS 计数口径恒为 1 + 12·接受步 + 11·拒步 + 3（每接受步 12 次；稠密输出 3 次）");
+    c.Check(res.rhsEvals >= (12 * res.steps), "RHS 次数 ≥ 12·接受步数");
+    c.Check(reason == XM_ODE_END_TIME, "停止原因为积分到目标时刻");
+    c.Check(std::fabs(res.tEnd - 1.0) <= 1.0e-15, "终止时刻为 1（与目标时刻的差 ≤ 1e-15）");
+    c.Check(res.cert == XM_CERT_UNVERIFIED, "cert 恒为 UNVERIFIED（全局误差不可认证）");
+    c.Check(res.err.abs >= 0.0 && Xm_IsFinite(res.err.abs), "E1 舍入量是有限非负值");
+    c.Check(res.errEstimateAbs > 0.0, "全局截断误差估计为正（不得为 0）");
+    c.Check(res.eventTime != res.eventTime, "无事件时事件时刻为 NaN");
+    XmNumeric_OdeResultFree(&res);
+}
+
+/// DOP853 断言 14：① 步长减半检验 ② 收敛阶实测（**白盒定步长**）
+/// ③ 误差估计（嵌入对）的阶实测 —— ③ 是「嵌入对阶数写错 ⇒ 判据必须红」的锚点
+void RunDop853OrderContract(xmt::Case& c)
+{
+    const double kExpMinus1 = 0.36787944117144232159552377016146086744581113103177; /* e^{−1} */
+    const double kExpMinus2 = 0.13533528323661269189399949497248440340763154590958; /* e^{−2} */
+
+    /* ① 步长减半检验：同一问题以 rtol/4 重跑，两次解的差 ≤ 阶数 × 容差 */
+    const double y0[1] = {1.0};
+    double yA[1] = {0.0};
+    double yB[1] = {0.0};
+    XmOdeOptions optA = {};
+    MakeOptsDop853(&optA, &RhsNegExp, y0, 0.0, 1.0);
+    optA.rtol = 1.0e-8;
+    optA.atol = 1.0e-10;
+    XmOdeResult resA = {};
+    resA.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resA.y = yA;
+    resA.yCap = 1;
+    resA.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&optA, &resA, &reason), XM_OK, "DOP853 在 rtol=1e-8 下求解成功");
+    XmOdeOptions optB = optA;
+    optB.rtol = optA.rtol / 4.0;
+    optB.atol = optA.atol / 4.0;
+    XmOdeResult resB = {};
+    resB.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resB.y = yB;
+    resB.yCap = 1;
+    resB.n = 1;
+    c.Status(XmNumeric_SolveOde(&optB, &resB, &reason), XM_OK, "DOP853 在 rtol=rtol/4 下求解成功");
+    const double diff = std::fabs(yB[0] - yA[0]);
+    c.Check(diff <= (8.0 * optB.rtol * kExpMinus1),
+            "步长减半检验：两次解的差 ≤ 阶数(8) × 容差（10 篇 §6 锚点 14①）");
+    /* 收紧容差必须让解更准（否则「减半检验」只是一句空话） */
+    const double errA = std::fabs(yA[0] - kExpMinus1);
+    const double errB = std::fabs(yB[0] - kExpMinus1);
+    c.Check(errB <= errA, "收紧容差 4 倍 ⇒ 误差不劣化（rtol/4 的解不比 rtol 的差）");
+    XmNumeric_OdeResultFree(&resA);
+    XmNumeric_OdeResultFree(&resB);
+
+    /* ② 收敛阶实测（白盒定步长；声明阶 8，判据 p ≥ 8 − 0.5） */
+    double yEnd = 0.0;
+    double errLast = 0.0;
+    c.Status(Dop853FixedRun(0.5, 4, &yEnd, &errLast), XM_OK, "定步长 h=0.5 推进成功");
+    const double e1 = std::fabs(yEnd - kExpMinus2);
+    c.Status(Dop853FixedRun(0.25, 8, &yEnd, &errLast), XM_OK, "定步长 h=0.25 推进成功");
+    const double e2 = std::fabs(yEnd - kExpMinus2);
+    const double pSol = std::log(e1 / e2) / std::log(2.0);
+    c.Check(pSol >= 7.5,
+            "实测收敛阶 ≥ 7.5（声明阶 8，ε = 0.5）：8 阶解的全局误差 ∝ h^8");
+    c.Check(e2 > 0.0, "定步长误差非零（否则阶数判据空转）");
+
+    /* ③ 误差估计（嵌入对）的阶：局部阶实测 p_est ⇒ 嵌入解的阶 = p_est − 1；
+     *    声明的嵌入阶是 5 ⇒ 判据 p_est ≥ 5.5。
+     *    ★ 这条是「**故意写错嵌入对阶数 ⇒ 判据必须红**」的锚点：
+     *    把实现的误差估计换成 3 阶辅助支后，本条的实测 p_est 掉到 ≈ 4 ⇒ 红。 */
+    c.Status(Dop853FixedRun(0.2, 5, &yEnd, &errLast), XM_OK, "定步长 h=0.2 推进成功");
+    const double d1 = errLast;
+    c.Status(Dop853FixedRun(0.1, 10, &yEnd, &errLast), XM_OK, "定步长 h=0.1 推进成功");
+    const double d2 = errLast;
+    const double pEst = std::log(d1 / d2) / std::log(2.0);
+    c.Check(pEst >= 5.5,
+            "误差估计的局部阶 ≥ 5.5 ⇒ 嵌入解的阶 ≥ 4.5（声明嵌入阶 5 ⇒ 局部阶 6）");
+    c.Check(d2 > 0.0, "误差估计非零（否则阶数判据空转）");
+}
+
+/// DOP853 断言 15：稠密输出在步内的取值误差 ≤ 10×rtol；步端取值误差 ≤ rtol
+void RunDop853DenseOutput(xmt::Case& c)
+{
+    /* y' = y² ⇒ 解析解 1/(1−t)（**有理闭式**；不用超越函数）
+     * ⇒ 7 阶连续延拓**不精确复现**它 ⇒ 插值误差可见 ⇒ 判据不空转 */
+    const double y0[1] = {1.0};
+    double y[1] = {0.0};
+    XmOdeOptions opt = {};
+    MakeOptsDop853(&opt, &RhsSquare, y0, 0.0, 0.5);
+    opt.rtol = 1.0e-10;
+    opt.atol = 1.0e-12;
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = y;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "DOP853 求解 y'=y² 成功（取稠密输出）");
+
+    /* 步端：稠密输出恒等于步端值（插值式在端点取端点值） */
+    double dense[1] = {0.0};
+    XmErrBound err = {0.0, 0.0};
+    c.Status(XmNumeric_OdeDense(&res, 0.5, dense, &err), XM_OK, "稠密输出在步端可求值");
+    c.Rel("步端取值误差 ≤ rtol", dense[0], res.y[0], opt.rtol,
+          "来源：10 篇 §6 锚点 15（步端 ≤ rtol）；端点处插值恒等于端点值");
+    c.Check(err.abs >= 0.0, "稠密输出的 E1 误差上界非负");
+
+    /* 步内：二分出最后一步的起点，取其中点，与解析闭式 1/(1−t) 对账 */
+    double tMid = 0.0;
+    c.Status(FindStepInterior(&res, 0.5, &tMid), XM_OK, "二分出最后一步的内部时刻");
+    c.Status(XmNumeric_OdeDense(&res, tMid, dense, &err), XM_OK, "稠密输出在步内可求值");
+    const double exactMid = 1.0 / (1.0 - tMid);  /* 解析闭式 1/(1−t) */
+    c.Rel("步内取值误差 ≤ 10×rtol", dense[0], exactMid, 10.0 * opt.rtol,
+          "来源：10 篇 §6 锚点 15（步内 ≤ 10×rtol）+ 解析闭式 1/(1−t)");
+    /* 步外求值被判定义域外 */
+    c.Status(XmNumeric_OdeDense(&res, 0.1, dense, &err), XM_DOMAIN,
+             "稠密输出在最后一步之外判定义域外");
+    XmNumeric_OdeResultFree(&res);
+}
+
+/// DOP853 断言 16：事件定位（符号变化可检出 / 切向零点不可检出 / 步数上限触顶）
+void RunDop853Event(xmt::Case& c)
+{
+    /* ① y' = y、y(0) = 1、事件 g = y − 1 ⇒ 事件时刻 ln(1) = 0 */
+    const double y0[1] = {1.0};
+    double y[1] = {kSentinel};
+    XmOdeOptions opt = {};
+    MakeOptsDop853(&opt, &RhsExp2, y0, 0.0, 1.0);
+    opt.event = &EventOne;
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = y;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "带事件的 DOP853 求解成功");
+    c.Check(reason == XM_ODE_EVENT, "停止原因为事件触发");
+    c.Near("事件时刻 = ln(1) = 0（差 ≤ 10×rtol）", res.eventTime, 0.0, 10.0 * opt.rtol,
+           "来源：10 篇 §6 锚点 16（定位时刻与 ln(1) 的差 ≤ 10×rtol）+ 解析闭式 ln 1 = 0");
+    XmNumeric_OdeResultFree(&res);
+
+    /* ② y' = y、事件 g = y − 2 ⇒ 事件时刻 ln 2（符号变化 ⇒ Brent 定位） */
+    XmOdeOptions opt2 = {};
+    MakeOptsDop853(&opt2, &RhsExp2, y0, 0.0, 2.0);
+    opt2.event = &EventTwo;
+    XmOdeResult res2 = {};
+    res2.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res2.y = y;
+    res2.yCap = 1;
+    res2.n = 1;
+    c.Status(XmNumeric_SolveOde(&opt2, &res2, &reason), XM_OK, "带事件的 DOP853 求解成功（y = 2）");
+    c.Check(reason == XM_ODE_EVENT, "停止原因为事件触发（y = 2）");
+    c.Near("事件时刻 = ln 2（差 ≤ 10×rtol）", res2.eventTime,
+           0.69314718055994530941723212145817656807550013436026, 10.0 * opt2.rtol,
+           "来源：10 篇 §6 锚点 16（定位时刻与解析值的差 ≤ 10×rtol）+ 解析闭式 ln 2");
+    XmNumeric_OdeResultFree(&res2);
+
+    /* ③ 切向零点 g(t) = (t − 0.5)² ⇒ **不被检出**（不变号；10 篇 §4.6 的限制） */
+    XmOdeOptions opt3 = {};
+    MakeOptsDop853(&opt3, &RhsNegExp, y0, 0.0, 1.0);
+    opt3.event = &EventTangent;
+    XmOdeResult res3 = {};
+    res3.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res3.y = y;
+    res3.yCap = 1;
+    res3.n = 1;
+    c.Status(XmNumeric_SolveOde(&opt3, &res3, &reason), XM_OK, "带切向零点事件的求解成功");
+    c.Check(reason == XM_ODE_END_TIME, "切向零点不被检出 ⇒ 积分到目标时刻而非事件");
+    c.Check(res3.eventTime != res3.eventTime, "切向零点不被检出 ⇒ 事件时刻仍为 NaN");
+    XmNumeric_OdeResultFree(&res3);
+
+    /* ④ 步数上限触顶 ⇒ XM_CONVERGENCE 且**不写出参**（22 篇 §3.1） */
+    XmOdeOptions opt4 = {};
+    MakeOptsDop853(&opt4, &RhsNegExp, y0, 0.0, 1.0);
+    opt4.maxSteps = 1;
+    /* ⚠ 用**独立**的哨兵缓冲：前面的用例已把 y[0] 写成事件时刻的解，
+     *   复用同一数组会让「哨兵不变」这条断言空转/假红。 */
+    double yFail[1] = {kSentinel};
+    XmOdeResult res4 = {};
+    res4.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res4.y = yFail;
+    res4.yCap = 1;
+    res4.n = 1;
+    reason = XM_ODE_END_TIME;
+    c.Status(XmNumeric_SolveOde(&opt4, &res4, &reason), XM_CONVERGENCE, "步数上限耗尽判未收敛");
+    c.Check(reason == XM_ODE_MAX_STEPS, "失败时停止原因仍可观测（步数上限）");
+    c.Check(res4.y[0] == kSentinel, "失败不写 result.y（哨兵值不变）");
+}
+
 } /* namespace */
 
 int XmTest_NumericOde_Run(void)
@@ -440,5 +817,9 @@ int XmTest_NumericOde_Run(void)
     RunStepControlContract(c);
     RunStepControlWorkload(c);
     RunToleranceContract(c);
+    RunDop853Accuracy(c);
+    RunDop853OrderContract(c);
+    RunDop853DenseOutput(c);
+    RunDop853Event(c);
     return c.Report("NumericOde");
 }

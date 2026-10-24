@@ -29,6 +29,23 @@
  *                        订正后的 `@retval` 一致）**且出参未被写入**（22 篇 §3.1）
  *                        ⇒ 把"公共头的承诺 == 实现的实际"钉成可执行的；**旧断言
  *                        一条未删**（既有那条钉的正是同一个码 ⇒ 仍然成立）
+ *      2026-10-24  rev3  W-N1b（导数阶数的逐形态契约）：新增 `RunDerivOrderContract`
+ *                        —— ① **Chebyshev 的 `order == 3`** 返回真三阶导（**旧实现
+ *                        返回的是函数值 ⇒ 静默给出错值** ⇒ 本条用**精确多项式数据**
+ *                        把那条错值钉死，并附一条「不得退化成函数值」的反向断言）；
+ *                        ② 其余三种形态（PCHIP / 自然三次样条 / B 样条）的
+ *                        `order == 3` 返回 `XM_UNSUPPORTED` 且**不写出参**；
+ *                        ③ `order == 4` 任何形态都返回 `XM_UNSUPPORTED`。
+ *                        **旧断言一条未删**
+ *      2026-10-24  rev4  W-L6c（Chebyshev 的 `err.abs` 恢复为**真上界**）：新增两组
+ *                        断言 —— ① `RunChebyshevErrBoundCoverage`：**「实测误差 ≤ 库报
+ *                        有效上界 max(err.abs, err.rel·|value|)」逐点成立**（节点数
+ *                        8/16/32/64/128/256 × 阶数 0/1/2/3 × 函数 多项式/sin/exp）；
+ *                        ② `RunChebyshevFactorScope`：**作用范围守卫**（条件数因子
+ *                        **只**属于 Chebyshev 形态 ⇒ PCHIP 的界口径一字未改）。
+ *                        oracle 用 `long double`（本套件**不链接 MPFR** —— 层内 MPFR
+ *                        参照是独立可执行文件，`tests/CMakeLists.txt` 是共享点）。
+ *                        **旧断言一条未删**
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -38,11 +55,54 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <vector>
 
 namespace {
 
 /// 哨兵值：验证「失败路径不写出参」（22 篇 §3.1）
 constexpr double kSentinel = -98765.4321;
+
+/// Chebyshev 覆盖矩阵的区间（与 10 篇 §4.9 下注的历史读数同区间）
+constexpr double kChebLo = -0.96;
+constexpr double kChebHi = 0.96;
+
+/// 被测函数（0 = 多项式、1 = sin、2 = exp）
+enum ChebFunc { kChebPoly = 0, kChebSin = 1, kChebExp = 2 };
+
+/// 数据函数（**double**，与调用方一致：数据本身的舍入属于调用方）
+double ChebData(ChebFunc f, double x)
+{
+    switch (f) {
+        case kChebPoly: return 1.0 + x + (0.5 * x * x);
+        case kChebSin: return std::sin(x);
+        default: return std::exp(x);
+    }
+}
+
+/// 真函数值与其 0..3 阶导（**long double** 口径 ⇒ x87 80 位、64 位尾数、相对精度 ~1e-19）
+/// @note 这是本套件的**独立 oracle**：被测误差量级 1e-16…1e-07 ⇒ oracle 噪声
+///       （~1e-19 相对）低三个数量级以上 ⇒ 不淹没被测量。
+long double ChebTruth(ChebFunc f, long double x, int order)
+{
+    switch (f) {
+        case kChebPoly:
+            /* f(x) = 1 + x + x²/2 ⇒ f' = 1 + x、f'' = 1、f''' = 0 */
+            if (order == 0) { return 1.0L + x + ((x * x) / 2.0L); }
+            if (order == 1) { return 1.0L + x; }
+            if (order == 2) { return 1.0L; }
+            return 0.0L;
+        case kChebSin:
+            /* f' = cos、f'' = −sin、f''' = −cos */
+            if (order == 0) { return std::sin(x); }
+            if (order == 1) { return std::cos(x); }
+            if (order == 2) { return -std::sin(x); }
+            return -std::cos(x);
+        default:
+            /* exp 的各阶导都是 exp 本身 */
+            return std::exp(x);
+    }
+}
 
 /// 造一份插值规格
 void MakeSpec(XmInterp* spec, uint8_t kind, int64_t n, const double* x, const double* y)
@@ -286,6 +346,218 @@ void RunFmmContract(xmt::Case& c)
      *   不可信，强行释放会把"契约失守"变成二次崩溃 ⇒ 如实报红即可。 */
 }
 
+/// 导数阶数的**逐形态契约**（2026-10-24 W-N1b）
+/// @note 公共头的 `order` 取值域是**逐形态**的：**只有 `XM_INTERP_CHEBYSHEV`
+///       支持三阶导**（导数由逼近多项式解析求导）；PCHIP / 自然三次样条 / B 样条是
+///       **分段三次**形态 ⇒ 三阶导是**跳变函数** ⇒ `order == 3` 返回
+///       `XM_UNSUPPORTED`（**不返回错值**）。
+/// @note ★ 本组断言同时钉住 **W-N1b 修掉的那条静默错值路径**：Chebyshev 的
+///       `order == 3` 原先返回的是**函数值**（0 阶导）⇒ 这里用**精确多项式数据**
+///       （拟合精确 ⇒ 三阶导的真值是解析式）把它钉死。
+void RunDerivOrderContract(xmt::Case& c)
+{
+    /* ── ① Chebyshev：精确多项式数据 ⇒ 拟合精确 ⇒ 三阶导真值是解析式 ── */
+    const int64_t n = 17;
+    double x[17];
+    double y[17];
+    for (int64_t i = 0; i < n; ++i) {
+        const double t = -std::cos(3.14159265358979323846 * static_cast<double>(i) /
+                                   static_cast<double>(n - 1));
+        x[i] = 0.5 * (1.0 + t);
+        /* f(x) = x⁵/120 ⇒ f'''(x) = x²/2（拟合精确 ⇒ 真值可解析对照） */
+        y[i] = std::pow(x[i], 5.0) / 120.0;
+    }
+    XmInterp spec = {};
+    MakeSpec(&spec, static_cast<uint8_t>(XM_INTERP_CHEBYSHEV), n, x, y);
+    XmInterp* interp = nullptr;
+    c.Status(XmInterp_Create(&spec, &interp), XM_OK, "Chebyshev 对象创建成功（三阶导契约）");
+    if (interp == nullptr) {
+        return;
+    }
+    const double px = 0.3123456789;
+    XmInterpResult d3 = {};
+    d3.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+    c.Status(XmInterp_Deriv(interp, px, 3, &d3), XM_OK,
+             "Chebyshev 三阶导成功（唯一支持 order == 3 的形态）");
+    c.Near("Chebyshev 三阶导 = x²/2", d3.value, px * px / 2.0, 1.0e-12,
+           "拟合精确（数据是五次多项式）⇒ 三阶导的真值是 x²/2；容差 1e-12 取自"
+           "「系数舍入 + 三阶导链式因子」的量级");
+    /* ★ 反例自证：旧实现在此返回**函数值**（0 阶导）⇒ 本条把那条静默错值钉死 */
+    c.Check(std::fabs(d3.value - (std::pow(px, 5.0) / 120.0)) > 1.0e-6,
+            "Chebyshev 三阶导**不得**退化成函数值（0 阶导）——那是 W-N1b 修掉的静默错值");
+    c.Check(d3.errEstimateAbs > 0.0, "三阶导入口的逼近误差估计不得为 0（D-29）");
+    c.Check(d3.err.abs > 0.0, "三阶导入口的 E1 上界为正（可证的舍入部分）");
+    c.Check(d3.cert == XM_CERT_UNVERIFIED, "插值族的 cert 恒为 UNVERIFIED");
+
+    /* 四阶导：任何形态都不支持 */
+    XmInterpResult d4 = {};
+    d4.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+    d4.value = kSentinel;
+    c.Status(XmInterp_Deriv(interp, px, 4, &d4), XM_UNSUPPORTED, "四阶导判不支持");
+    c.Check(d4.value == kSentinel, "四阶导失败不写 result");
+    XmInterp_Destroy(interp);
+
+    /* ── ② 其余三种形态：order == 3 ⇒ XM_UNSUPPORTED（分段三次 ⇒ 三阶导是跳变函数） ── */
+    const uint8_t kinds[3] = {static_cast<uint8_t>(XM_INTERP_PCHIP),
+                              static_cast<uint8_t>(XM_INTERP_CUBIC),
+                              static_cast<uint8_t>(XM_INTERP_BSPLINE)};
+    const char* kindNames[3] = {"PCHIP", "自然三次样条", "B 样条"};
+    for (int k = 0; k < 3; ++k) {
+        XmInterp kspec = {};
+        MakeSpec(&kspec, kinds[k], n, x, y);
+        XmInterp* kinterp = nullptr;
+        c.Status(XmInterp_Create(&kspec, &kinterp), XM_OK, "分段三次形态对象创建成功");
+        if (kinterp == nullptr) {
+            continue;
+        }
+        XmInterpResult kd = {};
+        kd.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+        kd.value = kSentinel;
+        c.Status(XmInterp_Deriv(kinterp, px, 3, &kd), XM_UNSUPPORTED,
+                 kindNames[k]);
+        c.Check(kd.value == kSentinel, "order == 3 失败不写 result");
+        /* 二阶导仍支持（三形态都到二阶） */
+        XmInterpResult kd2 = {};
+        kd2.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+        c.Status(XmInterp_Deriv(kinterp, px, 2, &kd2), XM_OK,
+                 "order == 2 在分段三次形态上仍支持");
+        XmInterp_Destroy(kinterp);
+    }
+}
+
+/// **Chebyshev 形态的 `err.abs` 必须是真上界**（03 篇 §3.1；10 篇 §4.9 的 📌 注）
+/// @note 判据 = 「实测误差 ≤ 库报有效上界 `max(err.abs, err.rel·|value|)`」（D-22 口径）
+///       ⇒ **逐点**成立。覆盖矩阵：节点数 **8/16/32/64/128/256** × 阶数 **0/1/2/3**
+///       × 函数 **多项式 / sin / exp**。
+/// @note ★ **这条断言是「实现欠账」的钉子**：实现原先的 `err.abs` 只含 E1 的量级
+///       （`Γ_k·Σ|c_j|`），**未乘**谱微分算子的条件数因子 ⇒ n ≳ 16 起 `err.abs`
+///       **低于**真实误差（实测最大偏离 3.7e+04 倍）⇒ 违反 03 篇 §3.1 ⇒ **去掉因子
+///       本组断言必须转红**（阳性对照）；把因子改成 `nodes²` 的 **0.5 倍**亦转红
+///       （反向自证）；把容差放宽一点点则保持绿（阴性对照）。
+/// @note **oracle**：本套件**不链接 MPFR**（层内 MPFR 参照是**独立可执行文件**
+///       `xmath_numeric_ref_tests`；`tests/CMakeLists.txt` 是**共享点**，本组不碰）
+///       ⇒ 这里用 `long double` 作独立 oracle（相对精度 ~1e-19）。
+/// @note ⚠ **矩阵按「逼近误差是否可忽略」分档（不是按 n 的大小硬切）**：
+///       - **多项式档（1 + x + x²/2，任意 n）**：拟合**精确** ⇒ 逼近误差 ≡ 0 ⇒ 实测
+///         误差**就是** E1 ⇒ 严格判据在 **n = 8…256 全部**成立。
+///       - **sin / exp 档（n ≥ 16）**：Chebyshev 截断误差 ≤ 1e−18（远小于 E1 的
+///         1e−16…1e−07）⇒ 严格判据成立。
+///       - **sin / exp 的 n = 8**：截断误差 ~1e−07（值）…1e−04（三阶导）**主导**
+///         ⇒ 严格判据**不适用**（逼近误差按设计**不进** `err.abs`，10 篇 §4.9 纪律 1
+///         / 03 篇 §3.4）⇒ 该档**不在本组断言内**，改由层内 MPFR 参照测量程序按
+///         **E1 口径**逐点覆盖（读数见交付报告的覆盖倍数表）。
+void RunChebyshevErrBoundCoverage(xmt::Case& c)
+{
+    const int64_t nodeCounts[6] = {8, 16, 32, 64, 128, 256};
+    const ChebFunc funcs[3] = {kChebPoly, kChebSin, kChebExp};
+    const int kSamples = 9;
+
+    for (int fi = 0; fi < 3; ++fi) {
+        const ChebFunc func = funcs[fi];
+        for (int32_t ni = 0; ni < 6; ++ni) {
+            const int64_t n = nodeCounts[ni];
+            /* 逼近主导档（n = 8 的 sin / exp）不在本组断言内（理由见上方 @note） */
+            if ((func != kChebPoly) && (n < 16)) {
+                continue;
+            }
+            std::vector<double> x(static_cast<size_t>(n));
+            std::vector<double> y(static_cast<size_t>(n));
+            for (int64_t k = 0; k < n; ++k) {
+                /* Chebyshev–Lobatto 节点（升序；与 10 篇 §4.9 下注的历史读数同套节点） */
+                const double t = -std::cos(3.14159265358979323846 * static_cast<double>(k) /
+                                           static_cast<double>(n - 1));
+                x[static_cast<size_t>(k)] = kChebLo + ((t + 1.0) * 0.5 * (kChebHi - kChebLo));
+                y[static_cast<size_t>(k)] = ChebData(func, x[static_cast<size_t>(k)]);
+            }
+            XmInterp spec = {};
+            MakeSpec(&spec, static_cast<uint8_t>(XM_INTERP_CHEBYSHEV), n, x.data(), y.data());
+            XmInterp* interp = nullptr;
+            c.Status(XmInterp_Create(&spec, &interp), XM_OK, "Chebyshev 覆盖矩阵对象创建成功");
+            if (interp == nullptr) {
+                continue;
+            }
+            for (int32_t order = 0; order <= 3; ++order) {
+                char tag[64];
+                std::snprintf(tag, sizeof tag, "Cheb%d n=%lld ord=%d",
+                              static_cast<int>(func), static_cast<long long>(n), order);
+                for (int32_t si = 0; si < kSamples; ++si) {
+                    const double px = kChebLo +
+                                      ((static_cast<double>(si) + 0.5) / static_cast<double>(kSamples)) *
+                                          (kChebHi - kChebLo);
+                    XmInterpResult res = {};
+                    res.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+                    const XmStatus st = (order == 0) ? XmInterp_Eval(interp, px, &res)
+                                                    : XmInterp_Deriv(interp, px, order, &res);
+                    if (si == 0) {
+                        c.Status(st, XM_OK, "Chebyshev 覆盖矩阵求值/求导成功");
+                    }
+                    if (st != XM_OK) {
+                        continue;
+                    }
+                    /* 实测误差（**long double** 里作差 ⇒ 不吃 double 的舍入地板） */
+                    const long double truth = ChebTruth(func, static_cast<long double>(px), order);
+                    const double measured = static_cast<double>(
+                        std::fabs(static_cast<long double>(res.value) - truth));
+                    /* 库报有效上界（03 篇 §3.1 的 D-22 口径：取宽松者） */
+                    const double bound =
+                        std::fmax(res.err.abs, res.err.rel * std::fabs(res.value));
+                    c.NearT(tag, px, measured, 0.0, bound,
+                            "容差 = 库报有效上界 max(err.abs, err.rel·|value|)（03 篇 §3.1 的 D-22 口径）；"
+                            "Chebyshev 形态的 err.abs 含谱微分算子的条件数因子 nodes²（10 篇 §4.9 的 📌 注）"
+                            "⇒ 去掉该因子本条即转红；本档逼近误差可忽略（多项式档拟合精确；sin/exp 档 n ≥ 16）"
+                            "⇒ 实测误差即 E1");
+                }
+            }
+            XmInterp_Destroy(interp);
+        }
+    }
+}
+
+/// **作用范围的守卫**：条件数因子**只**属于 Chebyshev 形态
+/// @note PCHIP / 自然三次样条 / B 样条是分段多项式形态 ⇒ 不涉及谱微分算子 ⇒
+///       它们的界口径**一字未改**（10 篇 §4.9 表的对应行）⇒ 本组断言钉住这一点，
+///       防止「因子被误加到全部分形态」。
+void RunChebyshevFactorScope(xmt::Case& c)
+{
+    const int64_t n = 17;
+    std::vector<double> x(static_cast<size_t>(n));
+    std::vector<double> y(static_cast<size_t>(n));
+    for (int64_t k = 0; k < n; ++k) {
+        const double t = -std::cos(3.14159265358979323846 * static_cast<double>(k) /
+                                   static_cast<double>(n - 1));
+        x[static_cast<size_t>(k)] = kChebLo + ((t + 1.0) * 0.5 * (kChebHi - kChebLo));
+        y[static_cast<size_t>(k)] = ChebData(kChebSin, x[static_cast<size_t>(k)]);
+    }
+    double chebAbs = 0.0;
+    double pchipAbs = 0.0;
+    const uint8_t kinds[2] = {static_cast<uint8_t>(XM_INTERP_CHEBYSHEV),
+                              static_cast<uint8_t>(XM_INTERP_PCHIP)};
+    for (int32_t k = 0; k < 2; ++k) {
+        XmInterp spec = {};
+        MakeSpec(&spec, kinds[k], n, x.data(), y.data());
+        XmInterp* interp = nullptr;
+        c.Status(XmInterp_Create(&spec, &interp), XM_OK, "形态对比对象创建成功");
+        if (interp == nullptr) {
+            continue;
+        }
+        XmInterpResult res = {};
+        res.structSize = static_cast<uint32_t>(sizeof(XmInterpResult));
+        c.Status(XmInterp_Eval(interp, 0.1, &res), XM_OK, "形态对比求值成功");
+        if (kinds[k] == static_cast<uint8_t>(XM_INTERP_CHEBYSHEV)) {
+            chebAbs = res.err.abs;
+        } else {
+            pchipAbs = res.err.abs;
+        }
+        XmInterp_Destroy(interp);
+    }
+    c.Check(pchipAbs > 0.0 && pchipAbs <= 1.0e-12,
+            "PCHIP 的 err.abs 仍是 **E1 量级**（≤ 1e−12）⇒ 条件数因子**没有**被误加到"
+            "分段多项式形态（10 篇 §4.9 表：Chebyshev 行与 PCHIP 行的口径不同）");
+    c.Check(chebAbs > pchipAbs,
+            "Chebyshev 的 err.abs **含**谱微分算子的条件数因子 nodes² ⇒ 明显大于同数据的 "
+            "PCHIP 界（实测 PCHIP ~1e−16、Chebyshev ~1e−13 量级）");
+}
+
 } /* namespace */
 
 int XmTest_NumericInterpolation_Run(void)
@@ -295,6 +567,9 @@ int XmTest_NumericInterpolation_Run(void)
     RunPchipMonotone(c);
     RunCubicSplineLinear(c);
     RunChebyshevFit(c);
+    RunDerivOrderContract(c);
+    RunChebyshevErrBoundCoverage(c);
+    RunChebyshevFactorScope(c);
     RunCopySemantics(c);
     RunNegPath(c);
     RunFmmContract(c);

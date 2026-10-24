@@ -11,6 +11,9 @@
 #                             全部登记完毕
 #           2026-10-23  rev4  R7-WB（L6 补齐 tanh-sinh 与 B 样条）：登记两个新
 #                             实现 TU（双指数求积 / B 样条插值），本层 23 个实现 TU
+#           2026-10-24  rev5  W-K1（DOP853 落地）：登记新实现 TU
+#                             src/Numeric/Ode/Dop853.cpp（12 级显式 RK 8(5,3)
+#                             + 7 阶稠密输出），本层 24 个实现 TU
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -42,6 +45,7 @@ set(XM_SRC_L6_NUMERIC
     src/Numeric/Root/Brent.cpp
     src/Numeric/Ode/StepControl.cpp
     src/Numeric/Ode/Rk45.cpp
+    src/Numeric/Ode/Dop853.cpp
     src/Numeric/Ode/DenseOutput.cpp
     src/Numeric/Ode/Events.cpp
     src/Numeric/Ode/Solve.cpp

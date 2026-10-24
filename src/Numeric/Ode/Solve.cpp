@@ -29,6 +29,12 @@
  *      估计 O(h⁵) ⇒ 拒步要一次把估计拉回 1 以下必须用满阶指数 1/5；沿用接受步
  *      拆分后的 0.16 只消掉 80% 的超出量（err ↦ err^0.2）⇒ 连续拒步，且在 PI 形
  *      下拒步循环永不终止。两条路径的分工由 StepControl.cpp 的盒式头 R3 承担。
+ *
+ *      **R6 格式分派在「入参校验之后、结果提交之前」**：本文件只做**共用**的
+ *      校验（空指针 / structSize / 容差 / 分量数上界 / 容量）与分派 ⇒ RK45 与
+ *      DOP853 两条路径的失败语义一致（22 篇 §3.1：除 XM_OVERFLOW 写需求数外，
+ *      其余失败一律不写出参）。DOP853 的实现整体在 `Dop853.cpp`（含它自己的
+ *      求解循环）⇒ 本文件的 RK45 循环**一字未改** ⇒ 既有行为逐位不变。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、numeric/internal/XmI_Numeric.h
  *  导出:   XmNumeric_SolveOde、XmNumeric_OdeDense、XmNumeric_OdeResultFree
@@ -46,6 +52,9 @@
  *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
  *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞；**另**
  *                      把分量数上界判红**前移到 NaN 扫描之前**（避免虚报 n 时越界读）
+ *      2026-10-24  rev5  W-K1：格式分派扩展为 **RK45 + DOP853**（LSODA / ARK-IMEX
+ *                      仍诚实返回 XM_UNSUPPORTED）；DOP853 的实现与求解循环在
+ *                      `Dop853.cpp`；本文件的 RK45 循环未改
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -56,6 +65,7 @@
 #include <limits>
 #include <vector>
 #include "../Internal/XmI_Numeric.h"
+#include "XmI_OdeDop853.h"
 
 
 namespace {
@@ -129,8 +139,11 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
             return XM_BAD_PARAM;
         }
     }
-    /* 未实现的格式与刚性声明：明确拒绝，不静默换后端 */
-    if (opt->method != static_cast<uint8_t>(XM_ODE_RK45)) {
+    /* 格式与刚性声明：明确拒绝，不静默换后端。
+     * ⚠ **LSODA / ARK-IMEX 仍未实现** ⇒ 继续诚实返回 XM_UNSUPPORTED
+     *   （本版只实现 RK45 与 DOP853 两条显式非刚性路径）。 */
+    if ((opt->method != static_cast<uint8_t>(XM_ODE_RK45)) &&
+        (opt->method != static_cast<uint8_t>(XM_ODE_DOP853))) {
         return XM_UNSUPPORTED;
     }
     if (opt->stiffHint != 0) {
@@ -139,6 +152,12 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
     if ((result->y == nullptr) || (result->yCap < n)) {
         result->n = n;  /* XM_OVERFLOW：写需求数，调用方扩容后重试 */
         return XM_OVERFLOW;
+    }
+
+    /* DOP853 路径（12 级显式 RK 8(5,3) + 7 阶稠密输出；见 Dop853.cpp）。
+     * ⚠ 入参校验与结果提交口径与本文件的 RK45 路径**共用**：校验在上、提交在下。 */
+    if (opt->method == static_cast<uint8_t>(XM_ODE_DOP853)) {
+        return xm::numeric::SolveOdeDop853(opt, result, reason);
     }
 
     const double dir = (opt->tEnd > opt->t0) ? 1.0 : -1.0;

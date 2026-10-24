@@ -3,8 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   Ode.h
  *  模块:   numeric（L6 数值方法） / ode（常微分方程初值问题）
- *  职责:   显式 Runge–Kutta 初值积分：PI 步长控制、嵌入对误差估计、稠密输出
- *          与事件零穿越定位
+ *  职责:   显式 Runge–Kutta 初值积分（**RK45 5(4)** 与 **DOP853 8(5,3)** 两条
+ *          路径）：PI 步长控制、嵌入对误差估计、稠密输出与事件零穿越定位
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -21,12 +21,18 @@
  *      **R3 事件检测只认「符号变化」**：切向零点（相切、不变号）**不会被发现**
  *      （10 篇 §4.6 的明确限制）⇒ 头注释必须声明；一步内多次穿越只可靠地检出
  *      奇数次 ⇒ 需要时由调用方细分步长。
+ *
+ *      **R4 DOP853 路径的系数有唯一可查来源**：12 级 tableau、8(5,3) 误差估计
+ *      权与 7 阶稠密输出的连续延拓系数，全部取自 Hairer & Wanner 的 `dop853.f`
+ *      （官方发布版）⇒ 头注释声明「哪条路径给哪种稠密输出」，避免调用方把两种
+ *      形态的精度混用。
  *------------------------------------------------------------------------------
  *  依赖:   core/precision、core/status、numeric/chebyshev（取三个上界宏）
  *  导出:   XmOdeMethod、XmOdeStopReason、XmOdeRhs、XmOdeEventFn、XmOdeOptions、
  *          XmOdeResult、XmNumeric_SolveOde、XmNumeric_OdeDense、
  *          XmNumeric_OdeResultFree
- *  不变量: 成功时 result->steps > 0 且 result->rhsEvals >= 7·result->steps；
+ *  不变量: 成功时 result->steps > 0 且 result->rhsEvals >= 7·result->steps
+ *          （**DOP853 路径更强**：>= 12·result->steps，每接受步 12 次 RHS）；
  *          result->cert 恒为 XM_CERT_UNVERIFIED；失败时 result 不被改写
  *  线程:   confined（一次求解内的状态在求解器对象里；不同求解互不共享）
  *------------------------------------------------------------------------------
@@ -40,6 +46,11 @@
  *                             公共宏名（XM_NUMERIC_MAX_WORK_ELEMS，定义在
  *                             numeric/chebyshev）；并按裁定二订正 rev2 条目「分配失败
  *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
+ *      2026-10-24  rev4  W-K1（DOP853 落地）：`XM_ODE_DOP853` 由「本版未实现」
+ *                             改为**已实现**（12 级显式 RK 8(5,3) + 7 阶稠密输出）；
+ *                             声明面（导出符号名 / 结构体字段序列 / 枚举值 /
+ *                             函数签名）**逐字节未变** ⇒ 零 ABI 漂移；本次只改注释
+ *                             与措辞：LSODA / ARK-IMEX 仍诚实标「本版未实现」
  *============================================================================*/
 #ifndef XMATH_NUMERIC_ODE_H
 #define XMATH_NUMERIC_ODE_H
@@ -56,10 +67,10 @@ extern "C" {
 
 /// ODE 积分格式（枚举即 ABI；值一经发布不改）
 typedef enum XmOdeMethod {
-    XM_ODE_DOP853   = 0, ///< 显式 RK 8(5,3)；**本版未实现**
+    XM_ODE_DOP853   = 0, ///< 显式 RK 8(5,3)（12 级 + FSAL；7 阶稠密输出）✅ 已实现
     XM_ODE_LSODA    = 1, ///< Stiff / 非 Stiff 自动切换；**本版未实现**
     XM_ODE_ARK_IMEX = 2, ///< 成对隐式-显式（刚性 + 多物理场）；**本版未实现**
-    XM_ODE_RK45     = 3  ///< 显式 RK 5(4)（Dormand–Prince）；**本版唯一实现**
+    XM_ODE_RK45     = 3  ///< 显式 RK 5(4)（Dormand–Prince）；参照基线 ✅ 已实现
 } XmOdeMethod;
 
 /// ODE 停止原因（枚举即 ABI；值一经发布不改）
@@ -154,18 +165,28 @@ typedef struct XmOdeResult {
  *                故此处**不写派生裸值** ⇒ 宏一改，注释不会静默变陈旧）。
  * @retval XM_OVERFLOW result->y 为空或 result->yCap < n（此时写入 result->n
  *                = 所需元素数，调用方扩容后重试）。
- * @retval XM_UNSUPPORTED 请求的格式本版未实现（XM_ODE_DOP853 / LSODA /
- *                ARK_IMEX），或 stiffHint = 1（本版只实现非刚性显式格式）。
+ * @retval XM_UNSUPPORTED 请求的格式本版未实现（XM_ODE_LSODA / XM_ODE_ARK_IMEX），
+ *                或 stiffHint = 1（本版只实现非刚性显式格式）。
  * @retval XM_CONVERGENCE 步数上限耗尽，或步长触及 minStep 下限。
  * @retval XM_NUMERIC 右端项或事件函数产生非有限值，或回调返回非 XM_OK
  *                （该状态码**原样传播**）。
- * @note **分量数上限是「分配失败必须被处理」的落点**：求解器的层内工作区是
- *       **7n** 个阶段导数槽（加 6 块 n 元缓冲）⇒ 上界让分配量有**可证上界**
+ * @note **分量数上限是「分配失败必须被处理」的落点**：上界让分配量有**可证上界**
  *       ⇒ 超出上界在**分配之前**就被判红（`XM_BAD_PARAM`）⇒ 分配失败被限制在
  *       **有界的小额申请**上（25 篇 §3；28 篇 D-45 ①「有界分配」；⚠ 裁定二：①
  *       **不承诺**字面返回 `XM_OOM`）。上限 = XM_NUMERIC_MAX_WORK_ELEMS / 7
  *       （受约束的是 7n 这个**元素数**，不是 n 本身；⚠ 此处**不写派生裸值**
  *       ⇒ 宏一改，注释不会静默变陈旧）。
+ * @note ⚠ **两条路径的层内工作区不同**（本上限是**共用的判红门槛**）：RK45 路径
+ *       是 **7n** 个阶段导数槽（加 6 块 n 元缓冲）；DOP853 路径是 **12n** 个阶段
+ *       导数槽（加 13n 的状态/导数/稠密输出系数块，另有稠密输出状态自身的 8n
+ *       与构造时的 4n 暂存）⇒ DOP853 路径的实际分配量是该门槛的**有界倍数**
+ *       （仍为可证上界 ⇒ 分配失败仍被限制在有界申请上）。
+ * @note **DOP853 的误差估计口径**（03 篇 §8 范式 7：归约类算法必须声明口径）：
+ *       逐分量混合容差 `sc_i = atol + rtol·max(|y_i^起点|, |y_i^终点|)`；
+ *       误差估计 `Δ_i = y₈,i − y₅,i`（5 阶嵌入对；**估计**，**非上界**）；
+ *       归约取**逐分量混合容差的最大值**（∞-范数）`max_i |Δ_i| / sc_i`。
+ *       步长控制的阶标度随之取 1/(p+1) = 1/6（p = 嵌入解阶 5；误差估计的
+ *       局部阶实测为 6）。
  * @note **`err` 只含 E1 舍入量**（各步局部舍入上界的累加，**不含**误差沿解的
  *       传播放大 ⇒ 严格意义上**不是**全局误差上界）；全局截断误差在
  *       `errEstimateAbs`（**估计**），`cert` 恒为 `XM_CERT_UNVERIFIED`
@@ -193,9 +214,11 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
  * @retval XM_BAD_PARAM r / y / err 为空，或 r->n <= 0。
  * @retval XM_DOMAIN    t 不在最后一步的时间跨度内。
  * @retval XM_NUMERIC   插值过程中出现非有限值。
- * @note 稠密输出为**三次 Hermite** 插值（端点值 + 端点导数）⇒ 精度为 O(h⁴)，
- *       **步内最大误差出现在步中**（端点处等于端点值）⇒ 步内取值的精度**劣于
- *       步端**（盒式头 R2）。
+ * @note **稠密输出的形态由求解格式决定**：① `XM_ODE_RK45` ⇒ **三次 Hermite**
+ *       插值（端点值 + 端点导数），插值误差 O(h⁴)；② `XM_ODE_DOP853` ⇒
+ *       **7 阶连续延拓**（连续延拓系数表取自 Hairer & Wanner 的 `dop853.f`），
+ *       步内插值误差 O(h⁸)。两者的**端点处插值值恒等于端点值** ⇒ **步内取值的
+ *       精度劣于步端**（盒式头 R2）。
  * @note `err` 只含**插值运算的 E1 舍入上界**；插值本身的截断误差属 E4 离散化，
  *       **不可认证** ⇒ 本接口不宣称误差界（`cert` 恒 UNVERIFIED）。
  * @see XmNumeric_SolveOde

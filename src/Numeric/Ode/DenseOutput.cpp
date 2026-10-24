@@ -17,6 +17,12 @@
  *
  *      **R3 内存只走 XmMem**：01 篇 §5 禁裸 new/delete ⇒ 状态与四个分量缓冲
  *      全部经 `XmMem_Alloc` / `XmMem_Free`，创建失败时逐块释放。
+ *
+ *      **R4 两种形态共用一个状态，按 `kind` 分派**：① 三次 Hermite（RK45 路径，
+ *      4 个数据块）；② **DOP853 的 7 阶连续延拓**（8 个数据块：C₁…C₈）。分派
+ *      放在**求值与误差界**两处 ⇒ 调用方（`Solve.cpp` / `Dop853.cpp` / 事件定位）
+ *      不必知道形态。⚠ 新字段**追加在 `OdeDenseState` 尾部** ⇒ `Events.cpp`
+ *      （事件定位，只读 `t0`/`h`/`n`/`y0`）**一字未改**。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、core/mem、numeric/internal/XmI_Numeric.h
  *  导出:   xm::numeric::OdeDenseCreate、OdeDenseDestroy、OdeDenseSet、OdeDenseEval
@@ -31,6 +37,9 @@
  *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
  *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞
  *                      （① **不承诺**字面返回 XM_OOM）
+ *      2026-10-24  rev4  W-K1（DOP853）：增「7 阶连续延拓」形态（8 个数据块）
+ *                      ⇒ 状态带 `kind` 标签；求值与误差界按形态分派；RK45 的
+ *                      Hermite 形态行为不变
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -46,12 +55,31 @@
 namespace xm {
 namespace numeric {
 
+namespace {
+
+/// 稠密输出形态：三次 Hermite（RK45 路径）
+constexpr int32_t kKindHermite = 0;
+
+/// 稠密输出形态：DOP853 的 7 阶连续延拓
+constexpr int32_t kKindDop853 = 1;
+
+} /* namespace */
+
 XmStatus OdeDenseCreate(int64_t n, void** state)
+{
+    /* Hermite 形态（RK45 路径）；DOP853 路径走 OdeDenseCreateKind(n, 1, …) */
+    return OdeDenseCreateKind(n, kKindHermite, state);
+}
+
+XmStatus OdeDenseCreateKind(int64_t n, int32_t kind, void** state)
 {
     if ((state == nullptr) || (n < 1)) {
         return XM_BAD_PARAM;
     }
-    /* D-45 ①「有界分配」：四块分量缓冲的分配量是 4n 个 double ⇒ 上界先判红
+    if ((kind != kKindHermite) && (kind != kKindDop853)) {
+        return XM_BAD_PARAM;
+    }
+    /* D-45 ①「有界分配」：分量缓冲的分配量是（4 或 8）n 个 double ⇒ 上界先判红
      * ⇒ 分配量有可证上界（且 `n * sizeof(double)` 不会溢出 size_t）⇒ 分配失败
      * 走 `XmMem_Alloc` 的 NULL 路径 ⇒ 返回 XM_OOM（25 篇 §3、22 篇 §3.1：
      * 失败不写出参）。唯一调用方 `XmNumeric_SolveOde` 已按 7n 判过一次。 */
@@ -64,6 +92,7 @@ XmStatus OdeDenseCreate(int64_t n, void** state)
         return st;
     }
     OdeDenseState* s = static_cast<OdeDenseState*>(raw);
+    s->kind = kind;
     s->t0 = 0.0;
     s->h = 0.0;
     s->n = n;
@@ -71,9 +100,14 @@ XmStatus OdeDenseCreate(int64_t n, void** state)
     s->f0 = nullptr;
     s->y1 = nullptr;
     s->f1 = nullptr;
-    /* 四个分量缓冲：步首/步末的值与导数 */
-    double* blocks[4] = {nullptr, nullptr, nullptr, nullptr};
-    for (int32_t k = 0; k < 4; ++k) {
+    s->c5 = nullptr;
+    s->c6 = nullptr;
+    s->c7 = nullptr;
+    s->c8 = nullptr;
+    /* 分量缓冲：Hermite 4 块；DOP853 的 7 阶连续延拓 8 块 */
+    const int32_t nBlocks = (kind == kKindHermite) ? 4 : 8;
+    double* blocks[8] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    for (int32_t k = 0; k < nBlocks; ++k) {
         void* buf = nullptr;
         st = XmMem_Alloc(static_cast<size_t>(n) * sizeof(double), &buf);
         if (st != XM_OK) {
@@ -89,6 +123,12 @@ XmStatus OdeDenseCreate(int64_t n, void** state)
     s->f0 = blocks[1];
     s->y1 = blocks[2];
     s->f1 = blocks[3];
+    if (nBlocks == 8) {
+        s->c5 = blocks[4];
+        s->c6 = blocks[5];
+        s->c7 = blocks[6];
+        s->c8 = blocks[7];
+    }
     *state = s;
     return XM_OK;
 }
@@ -103,6 +143,10 @@ void OdeDenseDestroy(void* state)
     XmMem_Free(s->f0);
     XmMem_Free(s->y1);
     XmMem_Free(s->f1);
+    XmMem_Free(s->c5);
+    XmMem_Free(s->c6);
+    XmMem_Free(s->c7);
+    XmMem_Free(s->c8);
     XmMem_Free(s);
 }
 
@@ -124,6 +168,30 @@ void OdeDenseSet(void* state, double t0, double h, const double* y0, const doubl
     }
 }
 
+void OdeDenseSet7(void* state, double t0, double h, const double* src)
+{
+    if ((state == nullptr) || (src == nullptr)) {
+        return;
+    }
+    OdeDenseState* s = static_cast<OdeDenseState*>(state);
+    if (s->kind != kKindDop853) {
+        return;  /* 形态不符 ⇒ 不写（避免把 8n 的源写进 4n 的块） */
+    }
+    s->t0 = t0;
+    s->h = h;
+    const int64_t n = s->n;
+    for (int64_t i = 0; i < n; ++i) {
+        s->y0[i] = src[i];                  /* C₁ = 步首值 */
+        s->f0[i] = src[n + i];              /* C₂ = y₁ − y₀ */
+        s->y1[i] = src[(2 * n) + i];        /* C₃ = h·f₀ − (y₁ − y₀) */
+        s->f1[i] = src[(3 * n) + i];        /* C₄ */
+        s->c5[i] = src[(4 * n) + i];        /* C₅ */
+        s->c6[i] = src[(5 * n) + i];        /* C₆ */
+        s->c7[i] = src[(6 * n) + i];        /* C₇ */
+        s->c8[i] = src[(7 * n) + i];        /* C₈ */
+    }
+}
+
 XmStatus OdeDenseEval(const void* state, double t, double* y)
 {
     if ((state == nullptr) || (y == nullptr)) {
@@ -136,6 +204,25 @@ XmStatus OdeDenseEval(const void* state, double t, double* y)
     const double s01 = (t - s->t0) / s->h;
     if (!(s01 >= 0.0) || !(s01 <= 1.0)) {
         return XM_DOMAIN;
+    }
+    if (s->kind == kKindDop853) {
+        /* DOP853 的 7 阶连续延拓：y = C₁ + s·(C₂ + s₁·(C₃ + s·(C₄ + s₁·CONPAR)))，
+         * 其中 CONPAR = C₅ + s·(C₆ + s₁·(C₇ + s·C₈))（源实现的 CONTD8） */
+        if ((s->c5 == nullptr) || (s->c6 == nullptr) || (s->c7 == nullptr) || (s->c8 == nullptr)) {
+            return XM_BAD_PARAM;
+        }
+        const double s1 = 1.0 - s01;
+        for (int64_t i = 0; i < s->n; ++i) {
+            const double conpar =
+                s->c5[i] + (s01 * (s->c6[i] + (s1 * (s->c7[i] + (s01 * s->c8[i])))));
+            const double v = s->y0[i] +
+                             (s01 * (s->f0[i] + (s1 * (s->y1[i] + (s01 * (s->f1[i] + (s1 * conpar)))))));
+            if (!Xm_IsFinite(v)) {
+                return XM_NUMERIC;
+            }
+            y[i] = v;
+        }
+        return XM_OK;
     }
     const double s2 = s01 * s01;
     const double s3 = s2 * s01;
@@ -168,6 +255,24 @@ XmStatus OdeDenseErrBound(const void* state, double t, double* bound)
     if (!(s01 >= 0.0) || !(s01 <= 1.0)) {
         return XM_DOMAIN;
     }
+    if (s->kind == kKindDop853) {
+        /* 连续延拓的项数：CONPAR 4 项 + 外层 4 项 + 1 次乘加 ⇒ 约 24 次运算 */
+        if ((s->c5 == nullptr) || (s->c6 == nullptr) || (s->c7 == nullptr) || (s->c8 == nullptr)) {
+            return XM_BAD_PARAM;
+        }
+        const double s1 = 1.0 - s01;
+        double mag = 0.0;
+        for (int64_t i = 0; i < s->n; ++i) {
+            const double conpar =
+                s->c5[i] + (s01 * (s->c6[i] + (s1 * (s->c7[i] + (s01 * s->c8[i])))));
+            mag += std::fabs(s->y0[i]) + (s01 * std::fabs(s->f0[i])) +
+                   (s1 * std::fabs(s->y1[i])) + (s01 * std::fabs(s->f1[i])) +
+                   (s1 * std::fabs(conpar)) + std::fabs(s->c5[i]) + (s01 * std::fabs(s->c6[i])) +
+                   (s1 * std::fabs(s->c7[i])) + (s01 * std::fabs(s->c8[i]));
+        }
+        *bound = GammaK(24.0) * mag;
+        return XM_OK;
+    }
     const double s2 = s01 * s01;
     const double s3 = s2 * s01;
     const double b00 = (2.0 * s3) - (3.0 * s2) + 1.0;
@@ -180,7 +285,7 @@ XmStatus OdeDenseErrBound(const void* state, double t, double* bound)
                (std::fabs(b01 * s->y1[i]) + std::fabs(b11 * s->h * s->f1[i]));
     }
     /* E1：四项各一次乘加 + 三次求和 ⇒ γ₈ 量级 */
-    *bound = GammaK(8) * mag;
+    *bound = GammaK(8.0) * mag;
     return XM_OK;
 }
 

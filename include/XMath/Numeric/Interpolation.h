@@ -20,7 +20,9 @@
  *
  *      **R3 插值逼近误差是估计不是上界**：插值误差依赖数据光滑性，调用方给不
  *      出 ⇒ `err` 只承载**可算的 E1 舍入部分**，逼近误差走独立字段
- *      `errEstimateAbs`（与求积族同款，10 篇 §4.9）。
+ *      `errEstimateAbs`（与求积族同款，10 篇 §4.9）。⚠ **Chebyshev 形态的 `err`
+ *      另含「谱微分算子的条件数因子 `nodes²`」**（10 篇 §4.9 的 📌 注）⇒ 它仍是
+ *      **舍入**部分（不是逼近误差）⇒ 逼近误差仍归 `errEstimateAbs`（口径不变）。
  *
  *      **R4 B 样条形态（`XM_INTERP_BSPLINE`）是「精确插值」的局部支撑形态**：
  *       节点向量由**库**从 x 构造（两端夹持、内部节点取数据点）⇒ 样条在数据点
@@ -72,6 +74,32 @@
  *                             同时订正 `errEstimateAbs` 的口径说明：**值路径**
  *                             （h²/8·|f''|）与**导数路径**（h·|f''|/2）不同。
  *                             **只改注释 ⇒ ABI 零漂移**
+ *      2026-10-24  rev7  W-N1b（FMM 裁定落盘 + 导数阶数契约订正）：①
+ *                             `XM_INTERP_FMM` 的枚举注释改为「**预留位：本版不实现**」
+ *                             （10 篇 §4.4 的负责人裁定；28 篇 D-77）⇒ **枚举值
+ *                             `= 2` 不变 ⇒ ABI 零漂移**；② `XmInterp_Deriv` 的
+ *                             `order` **取值域**按形态写明：**只有
+ *                             `XM_INTERP_CHEBYSHEV` 支持三阶导**（PCHIP / 自然三次
+ *                             样条 / B 样条是分段三次形态 ⇒ 三阶导是跳变函数 ⇒
+ *                             `order == 3` 返回 `XM_UNSUPPORTED`）。
+ *                             ⚠ **此前头承诺 `0 ≤ order ≤ 3` 对全部形态**，而实现
+ *                             对非 Chebyshev 形态的 `order == 3` 返回
+ *                             `XM_UNSUPPORTED` ⇒ **头承诺比实现宽**；且实现侧
+ *                             **Chebyshev 的 `order == 3` 原先返回的是函数值**
+ *                             （静默给出错值）⇒ 公共头与实现**同步**订正。
+ *                             **只改注释 ⇒ ABI 零漂移**
+ *      2026-10-24  rev8  W-L6c（Chebyshev 路径的 `err.abs` 恢复为**真上界**）：
+ *                             ★ **行为变更（界的数值会变）**：Chebyshev 形态的
+ *                             `err.abs` 原先**未乘**谱微分算子的条件数因子 ⇒ n ≳ 16
+ *                             起**低于**真实误差（实测最大偏离 3.7e+04 倍）⇒ 违反
+ *                             03 篇 §3.1（上界语义）⇒ 实现已按 **10 篇 §4.9 的
+ *                             📌 注**乘上 `nodes²`（**正本早已写明要求 ⇒ 实现欠账，
+ *                             不是契约变更**）。
+ *                             ⇒ **公共头的 `@note` 同步写明** ① `err.abs` 含条件数
+ *                             因子 `nodes²`（**仅 Chebyshev 形态**）② `err.abs` 的
+ *                             **覆盖范围**（只含舍入部分，**不含逼近误差** ⇒ 逼近误差
+ *                             仍走 `errEstimateAbs`，口径未动）⇒ 头与实现不分叉。
+ *                             **只改注释 ⇒ ABI 零漂移**
  *============================================================================*/
 #ifndef XMATH_NUMERIC_INTERPOLATION_H
 #define XMATH_NUMERIC_INTERPOLATION_H
@@ -90,7 +118,7 @@ extern "C" {
 typedef enum XmInterpKind {
     XM_INTERP_PCHIP     = 0, ///< 保形三次 Hermite（Fritsch–Carlson 限幅）
     XM_INTERP_CHEBYSHEV = 1, ///< Chebyshev 谱逼近（可求导，谱精度）
-    XM_INTERP_FMM       = 2, ///< de Boor–FMM spline（任意节点）；**本版未实现**
+    XM_INTERP_FMM       = 2, ///< **预留位：本版不实现**（见 10 篇 §4.4 的负责人裁定段）；**枚举值不变**
     XM_INTERP_CUBIC     = 3, ///< 自然三次样条（经典参照基线）
     XM_INTERP_BSPLINE   = 4  ///< B 样条（Cox–de Boor 基；**精确插值**；可求一/二阶导）
 } XmInterpKind;
@@ -143,7 +171,8 @@ typedef struct XmInterp {
 typedef struct XmInterpResult {
     uint32_t   structSize;     ///< 调用方必须填 sizeof(XmInterpResult)
     double     value;          ///< 求值 / 导数值；失败时不写
-    XmErrBound err;            ///< 误差**上界**：只含 E1 舍入部分；失败时不写
+    XmErrBound err;            ///< 误差**上界**：E1 舍入部分（**Chebyshev 形态另含谱微分算子的
+                               ///< 条件数因子 `nodes²`**）；**不含逼近误差**；失败时不写
     double     errEstimateAbs; ///< 逼近误差**估计**（**非上界**，D-29：不得为 0）；失败时不写
     XmCert     cert;           ///< 恒为 XM_CERT_UNVERIFIED（逼近误差不可认证）
     uint8_t    reserved[4];    ///< 保留；调用方必须置 0
@@ -199,6 +228,17 @@ void XmInterp_Destroy(XmInterp* interp);
  * @retval XM_NUMERIC   求值过程中出现 NaN / ±Inf。
  * @note `err` 只含**求值运算的 E1 舍入上界**；**逼近误差**（数据光滑性不足
  *       带来的偏差）在 `errEstimateAbs` 里，是**估计**不是上界。
+ * @note ⚠ **`err.abs` 的覆盖范围（逐形态写明；10 篇 §4.9 纪律 2「`err` 的覆盖范围
+ *       必须在每个公共头的 `@note` 里写明」）**：
+ *       - **`XM_INTERP_CHEBYSHEV`**：`err.abs` = **E1 舍入上界 × 谱微分算子的条件数
+ *         因子 `nodes²`**（`nodes` = 节点数）⇒ 覆盖「拟合系数合成 + Clenshaw 求值」
+ *         整条链路的舍入放大（导数系数由 `2j·a_j` 组合而来 ⇒ 系数里的舍入被放大
+ *         ~O(nodes²) 倍；**不乘**这个因子则 `err.abs` 会**低于**真实误差 ⇒ 违反
+ *         03 篇 §3.1 的上界语义）。
+ *       - **`XM_INTERP_PCHIP` / `XM_INTERP_CUBIC` / `XM_INTERP_BSPLINE`**：`err.abs`
+ *         = **只含 E1 舍入上界**（分段多项式形态不涉及谱微分算子 ⇒ **无**此因子）。
+ *       - **三种分段形态与 Chebyshev 形态都**：**不含逼近误差**（逼近误差走
+ *         `errEstimateAbs`，是**估计**不是上界；03 篇 §3.4：上界与估计必须分字段）。
  * @see XmInterp_Deriv, XmInterp_Create
  */
 XmStatus XmInterp_Eval(const XmInterp* interp, double x, XmInterpResult* result);
@@ -207,15 +247,32 @@ XmStatus XmInterp_Eval(const XmInterp* interp, double x, XmInterpResult* result)
  * @brief 插值求导。[STABLE]
  * @param[in]  interp 插值对象；不可为 NULL。
  * @param[in]  x      求值点；须落在节点范围内（**禁止外插**）。
- * @param[in]  order  导数阶数（0 ≤ order ≤ 3；> 3 ⇒ XM_UNSUPPORTED）。
+ * @param[in]  order  导数阶数（**逐形态**：PCHIP / 自然三次样条 / B 样条 = 0…2；
+ *                       `XM_INTERP_CHEBYSHEV` = 0…3；order > 3 ⇒ XM_UNSUPPORTED）。
  * @param[out] result 结果；失败时**不写任何字段**。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM interp / result 为空，或 result->structSize 不匹配。
  * @retval XM_DOMAIN    x 超出节点范围（外插被拒）。
- * @retval XM_UNSUPPORTED order > 3。
+ * @retval XM_UNSUPPORTED order > 3；或 **order == 3 且形态不是 `XM_INTERP_CHEBYSHEV`**。
  * @retval XM_NUMERIC   求值过程中出现 NaN / ±Inf。
+ * @note **逐形态的导数阶数上限**（10 篇 §4.4：「各形态的导数一致性强度不同，必须在
+ *       头注释分别写明」）：**只有 `XM_INTERP_CHEBYSHEV` 支持三阶导** —— 它的导数由
+ *       **逼近多项式解析求导** ⇒ 高阶导仍有意义；PCHIP / 自然三次样条 / B 样条都是
+ *       **分段三次**形态 ⇒ 二阶导已是最多连续的一阶导，**三阶导是分段常量的跳变
+ *       函数**（在节点处不连续）⇒ 本层**不承诺**其三阶导 ⇒ 这三种形态的
+ *       `order == 3` 返回 `XM_UNSUPPORTED`（**不返回错值**）。
  * @note **导数的误差语义与函数值不同**（10 篇 §2.2）：高阶导的 E1 放大更显著
  *       （每次求导把相对误差放大约一个阶），故 `err` 的口径按阶数分别给出。
+ * @note ⚠ **`err.abs` 的覆盖范围（逐形态写明；10 篇 §4.9 纪律 2）**：
+ *       - **`XM_INTERP_CHEBYSHEV`**：`err.abs` = **E1 舍入上界（随阶数放大）× 谱微分
+ *         算子的条件数因子 `nodes²`**（`nodes` = 节点数）⇒ 覆盖「拟合系数合成 →
+ *         导数系数组合（`2j·a_j`）→ Clenshaw 求值」整条链路的舍入放大；**不乘**这个
+ *         因子则 `err.abs` 会**低于**真实误差 ⇒ 违反 03 篇 §3.1 的上界语义。
+ *         （`order == 3` 另按「拟合系数舍入 + 三阶导系数的绝对值和 + 条件数因子」
+ *         的口径给出。）
+ *       - **`XM_INTERP_PCHIP` / `XM_INTERP_CUBIC` / `XM_INTERP_BSPLINE`**：`err.abs`
+ *         = **只含 E1 舍入上界**（分段多项式形态不涉及谱微分算子 ⇒ **无**此因子）。
+ *       - **全部形态都**：**不含逼近误差**（逼近误差走 `errEstimateAbs`）。
  * @note **逼近误差的「估计」走 `errEstimateAbs`（D-29：不得为 0）**：导数逼近
  *       原函数的误差**既不进 `err.abs`**（它不是可证的舍入上界），**也不允许被
  *       报成 0**（0 会被读成「这里没有误差」——与 A-036 的 `Xm_UlpSize` 同类缺陷）。
