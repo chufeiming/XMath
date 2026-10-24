@@ -7,10 +7,12 @@
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **R1 实对称路径已落地，非对称路径仍诚实地留桩**：07 篇 §4.5 规定第一版只
- *      实现实对称路径 ⇒ 本文件实现 `XmLinalg_SymEigen`；而 `XmLinalg_NonsymEigen`
- *      仍恒返回 `XM_NOT_IMPLEMENTED` —— **不得**用实对称路径冒充非对称路径
- *      （复特征值需要复数值的布局变更，属下一波裁决；07 篇 §6 验收锚点 23）。
+ *      **R1 本文件只实现实对称路径；非对称路径在另一文件**：07 篇 §4.5.1 规定实对称
+ *      路径走 Householder 三对角化 + 隐式移位 QL 迭代 ⇒ 本文件实现
+ *      `XmLinalg_SymEigen`；非对称路径（平衡 + 上 Hessenberg 化 + Francis 双移位
+ *      隐式 QR 迭代 ⇒ 实 Schur 形式）走**另一条算法路径** ⇒ **不与本路径共用
+ *      实现**（D-73 ②：算法结构、收敛判据、误差口径全不同 ⇒ 「同一算法多档同一
+ *      骨架」纪律在此不适用）⇒ 落在 `src/Linalg/Factor/NonsymEigen.cpp`。
  *
  *      **R2 特征向量的符号约定是位级可复现的前提**：特征向量的符号在数学上不确定
  *      （± 等价）⇒ 每个特征向量按「首个达到最大绝对值的分量非负」归一
@@ -29,7 +31,7 @@
  *      （后者语义是"调用成功、结果有效、只是判定不充分"，03 篇 §4.2）。
  *------------------------------------------------------------------------------
  *  依赖:   linalg/eigen、linalg/internal/XmI_Linalg.h
- *  导出:   XmLinalg_EigenQuery、XmLinalg_SymEigen、XmLinalg_NonsymEigen；
+ *  导出:   XmLinalg_EigenQuery、XmLinalg_SymEigen；
  *          层内私有：xm::linalg::SymEigenImpl（迭代预算可注入，白盒测试用）
  *  不变量: T = qᵀ·A·q（T 三对角）；q 的列 2-范数为 1 且两两正交；特征值升序；
  *          每个特征向量的首个最大绝对值分量非负；失败路径不写出参；
@@ -37,6 +39,11 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev5  非对称路径另立文件（D-73）：本文件只保留实对称路径 ⇒
+ *                      `XmLinalg_NonsymEigen` 的实现迁到 `Factor/NonsymEigen.cpp`
+ *                      （**签名同时改**：第三个形参类型改为 `XmLinalgNonsymResult*`）；
+ *                      缩放范数助手 ScaledNorm2 / ScaledHypot 上提到层内共享头
+ *                      （02 篇 §4.1 单一实现点：两条路径需同一口径）
  *      2026-10-23  rev4  D-71 裁定落地：QL 迭代未完全收敛 ⇒ 返回 XM_CONVERGENCE
  *                      且不写出参（原为 XM_OK + XM_CERT_INCONCLUSIVE + err.abs=+inf）；
  *                      迭代预算改为层内私有形参（公共入口用层内默认预算），
@@ -56,6 +63,8 @@
 namespace {
 
 using xm::linalg::IsZero;
+using xm::linalg::ScaledHypot;
+using xm::linalg::ScaledNorm2;
 using xm::linalg::Workspace;
 
 /// 误差界的保守常数 c：err.abs = c·n·eps·‖A‖₂（见文件头 R3 与公共头注释）
@@ -75,47 +84,6 @@ const int64_t kEigenMaxStepsPerValue = 60;
 /// @note 容差来源与 Cholesky 路径同口径（07 篇 §5 要求对称性容差显式给出）：
 ///       Cholesky 后向稳定界 γ_n 的保守取用，n 的上界取 100。
 const double kEigenSymTolFactor = 100.0;
-
-/// 缩放求 2-范数：‖x‖₂ = scale·√(Σ(x_i/scale)²)
-/// @param[in] x      首元素地址
-/// @param[in] count  元素个数
-/// @param[in] stride 相邻元素的间隔（元素个数；1 = 连续）
-/// @note **为什么要缩放**（03 篇 §5.1 的「可缩放则缩放」裁定）：直接累加 x_i² 在
-///       |x_i| ≳ 1e154 时会溢出成 Inf ⇒ 良态矩阵被误判成「数值失效」。
-/// @note 归约顺序固定为下标递增（03 篇 §6.2）⇒ 位级可复现。
-double ScaledNorm2(const double* x, int64_t count, int64_t stride)
-{
-    double scale = 0.0;
-    for (int64_t i = 0; i < count; ++i) {
-        const double v = std::fabs(x[i * stride]);
-        if (v > scale) {
-            scale = v;
-        }
-    }
-    if (IsZero(scale)) {
-        return 0.0;
-    }
-    double sum = 0.0;
-    for (int64_t i = 0; i < count; ++i) {
-        const double t = x[i * stride] / scale;
-        sum += t * t;
-    }
-    return scale * std::sqrt(sum);
-}
-
-/// 缩放求 √(a² + b²)（口径同 ScaledNorm2：避免 a²+b² 中间量溢出）
-double ScaledHypot(double a, double b)
-{
-    const double aa = std::fabs(a);
-    const double ab = std::fabs(b);
-    const double scale = (aa > ab) ? aa : ab;
-    if (IsZero(scale)) {
-        return 0.0;
-    }
-    const double ta = a / scale;
-    const double tb = b / scale;
-    return scale * std::sqrt((ta * ta) + (tb * tb));
-}
 
 /// Householder 三对角化：mat（n×n 行主序工作副本）→ 三对角 T；q 累积正交阵
 /// @param[in,out] mat 工作副本（就地三对角化）
@@ -510,13 +478,7 @@ XmStatus XmLinalg_SymEigen(const XmMatrixView* a, void* work, XmLinalgEigenResul
     return xm::linalg::SymEigenImpl(a, work, result, kEigenMaxStepsPerValue);
 }
 
-XmStatus XmLinalg_NonsymEigen(const XmMatrixView* a, void* work, XmLinalgEigenResult* result)
-{
-    (void)a;
-    (void)work;
-    (void)result;
-    /* 非对称 / 复特征值路径：在范围内（20 篇 §2.5）但本版不实现 ⇒ 恒返回
-     * XM_NOT_IMPLEMENTED 且**不写出参**；**不得**用实对称路径冒充（07 篇 §4.5、
-     * §6 验收锚点 23）。 */
-    return XM_NOT_IMPLEMENTED;
-}
+/* 非对称路径的公共入口 `XmLinalg_NonsymEigen` **不在本文件**：它走的是另一条算法
+ * 路径（平衡 + 上 Hessenberg 化 + Francis 双移位隐式 QR 迭代 ⇒ 实 Schur 形式），
+ * 与本文件的实对称路径**不共用实现**（D-73 ②：算法结构、收敛判据、误差口径全不同）
+ * ⇒ 实现落在 `src/Linalg/Factor/NonsymEigen.cpp`。 */

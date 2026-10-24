@@ -4,7 +4,7 @@
  *  文件:   XmI_Linalg.h
  *  模块:   linalg（L3 稠密线性代数） / internal（层内私有辅助）
  *  职责:   层内共享的行主序工作副本、工作区分配器、范数与块内核辅助、秩判定规则、
- *          实对称特征值的层内私有入口（迭代预算可注入）
+ *          实对称 / 非对称特征值的层内私有入口（迭代预算可注入）
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -28,12 +28,18 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、core/mem、linalg/matrix、linalg/opts、
  *          linalg/rank
- *  导出:   xm::linalg 命名空间下的 Workspace、Dense 与数值辅助、DecideRank、
- *          SymEigenImpl（实对称特征值的层内私有入口）
+ *  导出:   xm::linalg 命名空间下的 Workspace、Dense 与数值辅助（含 ScaledNorm2 /
+ *          ScaledHypot）、DecideRank、SymEigenImpl（实对称特征值的层内私有入口）、
+ *          NonsymEigenImpl（非对称特征值的层内私有入口）
  *  不变量: Dense 的 data 恒为行主序连续缓冲；Workspace 的 Alloc 恒返回不重叠的块
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev4  增补非对称特征值的层内私有入口 NonsymEigenImpl（预算可注入
+ *                      + 可选输出 Schur 形式 T 与变换 Q ⇒ 白盒验证相似性残差）；
+ *                      并把缩放范数助手 ScaledNorm2 / ScaledHypot **上提**到本共享头
+ *                      （02 篇 §4.1 单一实现点：两条特征值路径需同一口径 ⇒ 不可各写
+ *                      一份；实对称路径的实现文件改为调用本处）
  *      2026-10-23  rev3  增补实对称特征值的层内私有入口 SymEigenImpl（迭代预算可注入）：
  *                      D-71 裁定要求「未收敛 ⇒ XM_CONVERGENCE 且不写出参」可被确定性
  *                      触发 ⇒ 预算做成层内私有形参，公共面不动（ABI 零漂移）
@@ -45,6 +51,8 @@
 #define XMATH_LINALG_INTERNAL_XMI_LINALG_H
 
 #include <stdint.h>
+
+#include <cmath>
 
 #include "XMath/Core/Mem.h"
 #include "XMath/Core/Precision.h"
@@ -209,6 +217,50 @@ inline bool IsZero(double x)
     return (x <= 0.0) && (x >= 0.0);
 }
 
+/// 缩放求 2-范数：‖x‖₂ = scale·√(Σ(x_i/scale)²)
+/// @param[in] x      首元素地址
+/// @param[in] count  元素个数
+/// @param[in] stride 相邻元素的间隔（元素个数；1 = 连续）
+/// @note **为什么要缩放**（03 篇 §5.1 的「可缩放则缩放」裁定）：直接累加 x_i² 在
+///       |x_i| ≳ 1e154 时会溢出成 Inf ⇒ 良态矩阵被误判成「数值失效」。
+/// @note 归约顺序固定为下标递增（03 篇 §6.2）⇒ 位级可复现。
+/// @note **放在层内共享头**而不是各实现各写一份（02 篇 §4.1 的单一实现点纪律）：
+///       实对称路径（`Factor/Eigen.cpp`）与非对称路径（`Factor/NonsymEigen.cpp`）
+///       需要**同一口径**的缩放范数 ⇒ 两份实现会漂移。
+inline double ScaledNorm2(const double* x, int64_t count, int64_t stride)
+{
+    double scale = 0.0;
+    for (int64_t i = 0; i < count; ++i) {
+        const double v = std::fabs(x[i * stride]);
+        if (v > scale) {
+            scale = v;
+        }
+    }
+    if (IsZero(scale)) {
+        return 0.0;
+    }
+    double sum = 0.0;
+    for (int64_t i = 0; i < count; ++i) {
+        const double t = x[i * stride] / scale;
+        sum += t * t;
+    }
+    return scale * std::sqrt(sum);
+}
+
+/// 缩放求 √(a² + b²)（口径同 ScaledNorm2：避免 a²+b² 中间量溢出）
+inline double ScaledHypot(double a, double b)
+{
+    const double aa = std::fabs(a);
+    const double ab = std::fabs(b);
+    const double scale = (aa > ab) ? aa : ab;
+    if (IsZero(scale)) {
+        return 0.0;
+    }
+    const double ta = a / scale;
+    const double tb = b / scale;
+    return scale * std::sqrt((ta * ta) + (tb * tb));
+}
+
 /// C = alpha·A·B + beta·C（行主序；内积按下标递增串行累加；beta=0 表示覆写）
 /// @param[in]  a    左矩阵（ar×ac，行距 lda）
 /// @param[in]  lda  a 的行距（元素个数）
@@ -277,6 +329,25 @@ void DecideRank(const double* sigma, int64_t count, int64_t maxDim, XmLinalgRank
 ///       = 本入口 + 层内默认预算（公共面因此零变化）。
 XmStatus SymEigenImpl(const XmMatrixView* a, void* work, XmLinalgEigenResult* result,
                        int64_t maxStepsPerValue);
+
+/// 非对称特征值分解（实 Schur 路径；层内私有入口：迭代预算可注入）
+/// @param[in]  a                  输入方阵视图（只读；**不要求对称**）
+/// @param[in]  work               工作区缓冲（至少容纳 2·n² + 6·n 个 double；
+///                                 可为 NULL ⇒ 由实现内部分配）
+/// @param[out] result             结果结构（**失败时一个字段都不写**）
+/// @param[in]  maxStepsPerBlock   每个活动块的 QR 步数上限（< 0 视作 0）
+/// @param[out] schurOut           Schur 形式 T（n×n 行主序；可为 NULL ⇒ 不输出）
+/// @param[out] transformOut       相似变换 Q（n×n 行主序；`A ≈ Q·T·Q⁻¹`；可为 NULL
+///                                 ⇒ 不输出）
+/// @return XmStatus 成功返回 XM_OK；未收敛返回 XM_CONVERGENCE（不写出参）
+/// @note **为什么暴露 T 与 Q**：相似性残差 `‖A·Q − Q·T‖` 是本路径的**主判据**
+///       （07 篇 §6 锚点 44），而公共面**不返回** Schur 形式与变换（D-73 ⑦：公共面
+///       最小化）⇒ 该判据只能由**白盒**断言验证 ⇒ 本入口给白盒测试留出口。
+/// @note **为什么留这个层内入口**：与 `SymEigenImpl` 同理 —— 「未收敛 ⇒
+///       XM_CONVERGENCE 且不写出参」必须能被**确定性**触发（D-71 / D-73 ⑤）⇒
+///       预算作层内私有形参，公共面零变化。
+XmStatus NonsymEigenImpl(const XmMatrixView* a, void* work, XmLinalgNonsymResult* result,
+                         int64_t maxStepsPerBlock, double* schurOut, double* transformOut);
 
 } /* namespace linalg */
 } /* namespace xm */
