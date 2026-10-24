@@ -38,6 +38,8 @@
 #ifndef XMATH_AUTODIFF_INTERNAL_OPS_H
 #define XMATH_AUTODIFF_INTERNAL_OPS_H
 
+#include "Autodiff/Internal/Taylor.h"
+
 #include "XMath/Autodiff/Registry.h"
 #include "XMath/Core/Status.h"
 #include "XMath/Special/Bessel.h"
@@ -97,6 +99,10 @@ inline T ConstZero()
     if constexpr (IsJet<T>::value) {
         using S = typename Inner<T>::Type;
         return T{ConstZero<S>(), ConstZero<S>()};
+    } else if constexpr (IsTaylor<T>::value) {
+        T r{};
+        r.c[0] = static_cast<typename T::Scalar>(0);
+        return r;
     } else {
         return static_cast<T>(0);
     }
@@ -108,6 +114,10 @@ inline T ConstOne()
     if constexpr (IsJet<T>::value) {
         using S = typename Inner<T>::Type;
         return T{ConstOne<S>(), ConstZero<S>()};
+    } else if constexpr (IsTaylor<T>::value) {
+        T r{};
+        r.c[0] = static_cast<typename T::Scalar>(1);
+        return r;
     } else {
         return static_cast<T>(1);
     }
@@ -119,6 +129,10 @@ inline T ConstTwo()
     if constexpr (IsJet<T>::value) {
         using S = typename Inner<T>::Type;
         return T{ConstTwo<S>(), ConstZero<S>()};
+    } else if constexpr (IsTaylor<T>::value) {
+        T r{};
+        r.c[0] = static_cast<typename T::Scalar>(2);
+        return r;
     } else {
         return static_cast<T>(2);
     }
@@ -229,6 +243,8 @@ T SinS(const T& x)
         return std::sin(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::sin(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorSin(x);
     } else {
         return T{SinS(x.v), CosS(x.v) * x.d};
     }
@@ -241,6 +257,8 @@ T CosS(const T& x)
         return std::cos(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::cos(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorCos(x);
     } else {
         return T{CosS(x.v), -SinS(x.v) * x.d};
     }
@@ -253,6 +271,8 @@ T TanS(const T& x)
         return std::tan(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::tan(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorTan(x);
     } else {
         return T{TanS(x.v), CosS(x.v) * CosS(x.v) * x.d};
     }
@@ -265,6 +285,8 @@ T ExpS(const T& x)
         return std::exp(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::exp(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorExp(x);
     } else {
         return T{ExpS(x.v), ExpS(x.v) * x.d};
     }
@@ -277,6 +299,8 @@ T LogS(const T& x)
         return std::log(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::log(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorLog(x);
     } else {
         return T{LogS(x.v), x.d / x.v};
     }
@@ -289,6 +313,8 @@ T SqrtS(const T& x)
         return std::sqrt(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::sqrt(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorSqrt(x);
     } else {
         using X = typename Inner<T>::Type;
         return T{SqrtS(x.v), x.d / (ConstTwo<X>() * SqrtS(x.v))};
@@ -302,6 +328,8 @@ T SinhS(const T& x)
         return std::sinh(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::sinh(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorSinh(x);
     } else {
         return T{SinhS(x.v), CoshS(x.v) * x.d};
     }
@@ -314,6 +342,8 @@ T CoshS(const T& x)
         return std::cosh(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::cosh(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorCosh(x);
     } else {
         return T{CoshS(x.v), SinhS(x.v) * x.d};
     }
@@ -326,6 +356,8 @@ T TanhS(const T& x)
         return std::tanh(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::tanh(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorTanh(x);
     } else {
         return T{TanhS(x.v), x.d / (CoshS(x.v) * CoshS(x.v))};
     }
@@ -338,6 +370,8 @@ T AsinS(const T& x)
         return std::asin(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::asin(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorAsin(x);
     } else {
         using X = typename Inner<T>::Type;
         /*
@@ -357,6 +391,8 @@ T AcosS(const T& x)
         return std::acos(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::acos(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorAcos(x);
     } else {
         using X = typename Inner<T>::Type;
         return T{AcosS(x.v), -(x.d / SqrtS(ConstOne<X>() - x.v * x.v))};
@@ -370,6 +406,8 @@ T AtanS(const T& x)
         return std::atan(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::atan(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorAtan(x);
     } else {
         using X = typename Inner<T>::Type;
         return T{AtanS(x.v), x.d / (ConstOne<X>() + x.v * x.v)};
@@ -383,6 +421,8 @@ T AbsS(const T& x)
         return std::fabs(x);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::fabs(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorAbs(x);
     } else {
         return T{AbsS(x.v), (ValueOf(x.v) > 0.0) ? x.d : -x.d};
     }
@@ -395,6 +435,8 @@ T PowS(const T& a, const T& b)
         return std::pow(a, b);
     } else if constexpr (std::is_same_v<T, float>) {
         return std::pow(a, b);
+    } else if constexpr (IsTaylor<T>::value) {
+        return TaylorPow(a, b);
     } else {
         /*
          * 一阶对偶数的链式法则：d(a^b) = (b*a^(b-1))*da + (a^b*ln a)*db。
@@ -424,6 +466,8 @@ double ValueOf(const T& x)
         return x;
     } else if constexpr (std::is_same_v<T, float>) {
         return static_cast<double>(x);
+    } else if constexpr (IsTaylor<T>::value) {
+        return x.c[0];
     } else {
         return ValueOf(x.v);
     }

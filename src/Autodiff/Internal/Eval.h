@@ -32,6 +32,8 @@
  *      2026-10-23  rev1  初版（L9 落地：求值内核共享声明）
  *      2026-10-23  rev2  求值缓冲由标准库动态容器改为经 Core 分配原语申请、
  *                       显式判 NULL 的 `AdBuf`（分配失败 ⇒ XM_OOM）
+ *      2026-10-23  rev3  补泰勒模式的内部入口 `AdEvalTaylorSeries`
+ *                       （L9-T7：k ≥ 4 走泰勒模式）
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_INTERNAL_EVAL_H
 #define XMATH_AUTODIFF_INTERNAL_EVAL_H
@@ -110,6 +112,22 @@ XmStatus AdEvalGradient(const XmAdGraph* g, const double* inputs, int32_t output
  */
 XmStatus AdEvalHessianVector(const XmAdGraph* g, const double* inputs, int32_t outputNode,
                              const double* direction, AdBuf<double>& hvp, AdEvalStats* stats);
+
+/**
+ * @brief 泰勒模式：单次扫描携带截断泰勒级数 ⇒ 1..k 阶方向导数。[INTERNAL]
+ * @param[in]  g          图；不可为 NULL。
+ * @param[in]  inputs     输入节点的值。
+ * @param[in]  outputNode 被求导的标量输出节点。
+ * @param[in]  direction  方向向量（长度 = 输入节点数）。
+ * @param[in]  order      截断阶数（2 ≤ order ≤ `kTaylorMaxOrder`）。
+ * @param[out] derivs     方向导数（长度 = order）：derivs[m−1] = m 阶方向导数。
+ * @param[out] stats      统计量；可为 NULL。
+ * @note 本路径同样**不经可扩展的注册表**（与 `AdEvalHessianVector` 同一理由）。
+ * @note 方向导数 = m!·c[m]（c[m] 是 f(x + t·v) 的 t^m 系数）。
+ */
+XmStatus AdEvalTaylorSeries(const XmAdGraph* g, const double* inputs, int32_t outputNode,
+                            const double* direction, int32_t order, AdBuf<double>& derivs,
+                            AdEvalStats* stats);
 
 /**
  * @brief 校验求值请求（结构大小 / 输入元数 / 图是否已终结化）。[INTERNAL]

@@ -21,19 +21,20 @@
  *
  *      **R3 未实现的模式必须返回 XM_NOT_IMPLEMENTED，绝不返回 OK**：反向套反向的
  *      完整实现**文档不再承诺**（13 篇 §5.2），本入口保留接口与自检 ⇒ 返回
- *      `XM_NOT_IMPLEMENTED`；泰勒模式（k >= 4）**本构型未实现** ⇒ 返回
- *      `XM_UNSUPPORTED`（"未编进来"与"算错"严格分开，03 篇 §5.1.1）。
+ *      `XM_NOT_IMPLEMENTED`；**泰勒模式已实现**（单次扫描携带截断泰勒级数，
+ *      2 ≤ k ≤ `kTaylorMaxOrder`），但 k 超出该上限 ⇒ 返回 `XM_UNSUPPORTED`
+ *      （"未编进来"与"算错"严格分开，03 篇 §5.1.1）。
  *
  *      **R4 高阶路径走内建算子实现，不经可扩展的注册表**：高阶需要对算子做**类型
- *      泛型**实例化（对偶数的对偶数），而注册表里的规则是**已定型的双精度函数
- *      指针** ⇒ 注册表里的用户自定义算子**不参与**高阶。本层如实登记这一边界，
- *      不假装注册表与高阶等价。
+ *      泛型**实例化（对偶数的对偶数 / 截断泰勒级数），而注册表里的规则是**已定型的
+ *      双精度函数指针** ⇒ 注册表里的用户自定义算子**不参与**高阶。本层如实登记
+ *      这一边界，不假装注册表与高阶等价。
  *
  *      **R5 高阶同样不给出可认证的误差界**：误差界恒为 `{+inf, +inf}`、cert 恒为
  *      `XM_CERT_UNVERIFIED`（未接入横切-V 的球 / 区间算术，03 篇 §3.1）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、autodiff/graph、autodiff/highorder、
- *           autodiff/internal/eval
+ *           autodiff/internal/eval、autodiff/internal/taylor
  *  导出:   XmAdGraph_Hessian、XmAdGraph_HigherOrder
  *  不变量: ① 高阶失败时**不写** res / err / info；
  *          ② Hessian 对称（数值上以中心差分交叉校验）
@@ -41,8 +42,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（L9 落地：高阶导数入口）
+ *      2026-10-23  rev2  接入泰勒模式（k ≥ 2；上限 `kTaylorMaxOrder`），
+ *                       实现落在 `Taylor.cpp`（单次扫描携带截断泰勒级数）
  *============================================================================*/
 #include "Autodiff/Internal/Eval.h"
+#include "Autodiff/Internal/Taylor.h"
 #include "XMath/Autodiff/HighOrder.h"
 
 namespace {
@@ -178,14 +182,21 @@ XmStatus XmAdGraph_HigherOrder(const XmAdGraph* g, const XmAdEvalRequest* req, X
     if (req->mode == XM_AD_HO_MODE_REVERSE_OVER_REVERSE) {
         return XM_NOT_IMPLEMENTED;
     }
-    if (req->mode == XM_AD_HO_MODE_TAYLOR) {
+    /* 泰勒模式的阶数上限：超出 ⇒ XM_UNSUPPORTED（"未编进来"与"算错"严格分开，
+     * 03 篇 §5.1.1）。上限值 = `xm::ad::kTaylorMaxOrder`（公共头已写明）。 */
+    if ((req->mode == XM_AD_HO_MODE_TAYLOR) && (req->order > xm::ad::kTaylorMaxOrder)) {
         return XM_UNSUPPORTED;
     }
-    if (req->order > 2) {
-        return XM_UNSUPPORTED; /* 当前只实现 k = 2 */
+    /* 非泰勒模式只实现 k = 2（方向二阶导数 / Hessian-向量积）。 */
+    if ((req->mode != XM_AD_HO_MODE_TAYLOR) && (req->order > 2)) {
+        return XM_UNSUPPORTED;
     }
     const int32_t n = g->inputCount;
-    const int32_t need = (req->mode == XM_AD_HO_MODE_FORWARD_OVER_FORWARD) ? 1 : n;
+    /* 输出分量数：方向二阶导数 = 1；泰勒模式 = 阶数（1..k 阶方向导数）；
+     * Hessian-向量积 = 输入节点数。 */
+    const int32_t need = (req->mode == XM_AD_HO_MODE_FORWARD_OVER_FORWARD)
+                             ? 1
+                             : ((req->mode == XM_AD_HO_MODE_TAYLOR) ? req->order : n);
     st = xm::ad::AdCheckEvalResult(res, need);
     if (!XM_SUCCEEDED(st)) {
         return st;
@@ -208,23 +219,38 @@ XmStatus XmAdGraph_HigherOrder(const XmAdGraph* g, const XmAdEvalRequest* req, X
         return st;
     }
 
-    xm::ad::AdBuf<double> hvp;
     xm::ad::AdEvalStats stats{};
-    st = xm::ad::AdEvalHessianVector(g, req->inputs, outNode, req->direction, hvp, &stats);
-    if (!XM_SUCCEEDED(st)) {
-        xm::ad::AdGraphLeaveEval(gc);
-        return st;
-    }
-    if (req->mode == XM_AD_HO_MODE_FORWARD_OVER_FORWARD) {
-        /* d²f/dv² = v^T·(H·v) */
-        double acc = 0.0;
-        for (int32_t i = 0; i < n; ++i) {
-            acc += req->direction[i] * hvp[i];
+    if (req->mode == XM_AD_HO_MODE_TAYLOR) {
+        /* 泰勒模式：单次扫描携带截断泰勒级数 ⇒ 给出 1..k 阶方向导数。
+         * 结果先落本地缓冲 ⇒ 中途失败**不写** `res->out`（22 篇 §3.1）。 */
+        xm::ad::AdBuf<double> derivs;
+        st = xm::ad::AdEvalTaylorSeries(g, req->inputs, outNode, req->direction, req->order, derivs,
+                                        &stats);
+        if (!XM_SUCCEEDED(st)) {
+            xm::ad::AdGraphLeaveEval(gc);
+            return st;
         }
-        res->out[0] = acc;
+        for (int32_t i = 0; i < req->order; ++i) {
+            res->out[i] = derivs[i];
+        }
     } else {
-        for (int32_t i = 0; i < n; ++i) {
-            res->out[i] = hvp[i];
+        xm::ad::AdBuf<double> hvp;
+        st = xm::ad::AdEvalHessianVector(g, req->inputs, outNode, req->direction, hvp, &stats);
+        if (!XM_SUCCEEDED(st)) {
+            xm::ad::AdGraphLeaveEval(gc);
+            return st;
+        }
+        if (req->mode == XM_AD_HO_MODE_FORWARD_OVER_FORWARD) {
+            /* d²f/dv² = v^T·(H·v) */
+            double acc = 0.0;
+            for (int32_t i = 0; i < n; ++i) {
+                acc += req->direction[i] * hvp[i];
+            }
+            res->out[0] = acc;
+        } else {
+            for (int32_t i = 0; i < n; ++i) {
+                res->out[i] = hvp[i];
+            }
         }
     }
     res->nOut = need;

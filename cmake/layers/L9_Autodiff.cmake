@@ -18,6 +18,8 @@
 #             分支标记是求值过程中就地产生的状态，单独成文件反而会引入第二处
 #             状态源；VerifyBall 依赖横切-V，尚未落地；BackendEnzyme 是 M4+ 的
 #             可选对接，默认不编译。详见 13 篇的"文档不再承诺"节。
+#             2026-10-23  rev3  登记 `src/Autodiff/Taylor.cpp`（泰勒模式：单次扫描
+#                             携带截断泰勒级数 ⇒ 1..k 阶方向导数；L9-T7）
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -32,6 +34,7 @@ set(XM_SRC_L9_AUTODIFF
     src/Autodiff/Registry.cpp
     src/Autodiff/Reverse.cpp
     src/Autodiff/ReverseTapeFree.cpp
+    src/Autodiff/Taylor.cpp
     )
 
 target_sources(xmath_autodiff PRIVATE ${XM_SRC_L9_AUTODIFF})

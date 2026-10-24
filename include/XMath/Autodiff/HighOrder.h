@@ -14,13 +14,14 @@
  *
  *      **R2 未实现的模式必须返回 XM_NOT_IMPLEMENTED，绝不返回 OK**：反向套反向的
  *      完整实现**文档不再承诺**（13 篇 §5.2），本入口保留接口与自检 ⇒ 返回
- *      `XM_NOT_IMPLEMENTED`；泰勒模式（k >= 4）**本构型未实现** ⇒ 返回
- *      `XM_UNSUPPORTED`（"未编进来"与"算错"严格分开，03 篇 §5.1.1）。
+ *      `XM_NOT_IMPLEMENTED`；**泰勒模式已实现**（单次扫描携带截断泰勒级数），
+ *      支持 2 ≤ k ≤ 8，k 超出上限 ⇒ 返回 `XM_UNSUPPORTED`（"未编进来"与"算错"
+ *      严格分开，03 篇 §5.1.1）。
  *
  *      **R3 高阶路径走内建算子实现，不经可扩展的注册表**：高阶需要对算子做**类型
- *      泛型**实例化（对偶数的对偶数），而注册表里的规则是**已定型的双精度函数
- *      指针**⇒ 注册表里的用户自定义算子**不参与**高阶。本层如实登记这一边界，
- *      不假装注册表与高阶等价。
+ *      泛型**实例化（对偶数的对偶数 / 截断泰勒级数），而注册表里的规则是**已定型的
+ *      双精度函数指针**⇒ 注册表里的用户自定义算子**不参与**高阶。本层如实登记
+ *      这一边界，不假装注册表与高阶等价。
  *
  *      **R4 高阶同样不给出可认证的误差界**：误差界恒为 `{+inf, +inf}`、cert 恒为
  *      `XM_CERT_UNVERIFIED`（未接入横切-V 的球 / 区间算术，03 篇 §3.1）。
@@ -34,6 +35,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L9-T1：L9 自动微分层的高阶导数入口）
+ *      2026-10-23  rev2  补登泰勒模式的语义（**只改注释**：签名 / 枚举值 / 结构体
+ *                       字段一字未动 ⇒ ABI 零漂移）：泰勒模式支持 2 ≤ k ≤ 8，
+ *                       输出 order 个分量（1..order 阶方向导数）
+ *      2026-10-24  rev3  补登两条入口的 `XM_DOMAIN` 契约（**只改注释**：签名 / 枚举值 /
+ *                       结构体字段一字未动 ⇒ ABI 零漂移）：图中存在**不可微点**时
+ *                       整次求值失败，**不返回 0 导数、不以子梯度顶替**（13 篇 §4.5）
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_HIGHORDER_H
 #define XMATH_AUTODIFF_HIGHORDER_H
@@ -51,7 +58,7 @@ extern "C" {
 typedef enum XmAdHighOrderMode {
     XM_AD_HO_MODE_FORWARD_OVER_FORWARD = 0, ///< 前向套前向：方向二阶导数 d²f/dv²（标量）
     XM_AD_HO_MODE_REVERSE_OVER_REVERSE = 1, ///< 反向套反向：**本构型未实现**（返回 XM_NOT_IMPLEMENTED）
-    XM_AD_HO_MODE_TAYLOR                = 2, ///< 泰勒模式（k >= 4）：**本构型未实现**（返回 XM_UNSUPPORTED）
+    XM_AD_HO_MODE_TAYLOR                = 2, ///< 泰勒模式：单次扫描携带截断泰勒级数（2 <= k <= 8）
     XM_AD_HO_MODE_HESSIAN_VECTOR        = 3  ///< Hessian-向量积 H·v（反向套前向）
 } XmAdHighOrderMode;
 
@@ -70,6 +77,10 @@ typedef enum XmAdHighOrderMode {
  * @retval XM_BAD_PARAM g / req / res 为空；`structSize` 不匹配；inputs 与 nInputs
  *                不匹配；outputNode 越界。
  * @retval XM_OVERFLOW res->outCap 不足（写入 res->nOut = 需求元素数 = n*n）。
+ * @retval XM_DOMAIN 图中**任意**节点（含不在输出路径上的节点）存在**不可微点**
+ *                （如 `abs(0)` / `sqrt(0)` / `max(a,a)`）⇒ 导数在该点不存在，
+ *                **不返回 0 导数、不以子梯度顶替**（13 篇 §4.5）；**值域外**同码
+ *                （如 `log` 的非正参数）。
  * @retval XM_UNSUPPORTED 图中含**无高阶实现**的算子（L7 的族级算子只提供双精度
  *                入口，无法做对偶数的对偶数实例化）。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
@@ -98,13 +109,24 @@ XmStatus XmAdGraph_Hessian(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdE
  * @retval XM_OVERFLOW res->outCap 不足（写入 res->nOut = 需求元素数）。
  * @retval XM_NOT_IMPLEMENTED mode = `XM_AD_HO_MODE_REVERSE_OVER_REVERSE`
  *                （反向套反向的完整实现**文档不再承诺**，13 篇 §5.2）。
- * @retval XM_UNSUPPORTED mode = `XM_AD_HO_MODE_TAYLOR`（泰勒模式本构型未实现），
- *                或 order >= 4（当前只实现 k = 2）。
+ * @retval XM_DOMAIN 图中**任意**节点（含不在输出路径上的节点）存在**不可微点**
+ *                （如 `abs(0)` / `sqrt(0)` / `max(a,a)`）⇒ 导数在该点不存在，
+ *                **不返回 0 导数、不以子梯度顶替**（13 篇 §4.5）；**值域外**同码
+ *                （如 `log` 的非正参数）。
+ * @retval XM_UNSUPPORTED mode = `XM_AD_HO_MODE_TAYLOR` 且 order > 8（超出泰勒模式的
+ *                **实现上限**：本构型的截断级数最多 8 阶）；或 mode ≠
+ *                `XM_AD_HO_MODE_TAYLOR` 且 order > 2（该两种模式只实现 k = 2）。
  * @retval XM_INVALID_STATE 图未终结；或图正被其它线程求值。
  * @retval XM_OOM 求值缓冲分配失败（失败时不写任何出参）。
  * @note `XM_AD_HO_MODE_FORWARD_OVER_FORWARD` 输出**一个标量**：`d²f/dv²`（沿
  *       direction 的方向二阶导数）；`XM_AD_HO_MODE_HESSIAN_VECTOR` 输出 n 个分量
  *       （H·v）。
+ * @note `XM_AD_HO_MODE_TAYLOR` 输出 **order 个分量**：第 m 个分量（m = 1..order）
+ *       是沿 `direction` 的 **m 阶方向导数**。泰勒模式把 f(x + t·v) 关于标量
+ *       参数 t 展开成截断级数 ⇒ **单次扫描**即得 1..order 阶方向导数。
+ * @note 泰勒模式的每个系数只依赖更低阶的系数 ⇒ **同一函数在 order = 2 与
+ *       order = 4 两次求值下，前两个分量逐位相同**（13 篇 §7 验收锚点第 8 条：
+ *       "k ≥ 4 走泰勒模式且与 k = 2 泰勒模式在数值上一致"）。
  * @note **`err` 恒为 `{+inf, +inf}`、`cert` 恒为 `XM_CERT_UNVERIFIED`**。
  * @see XmAdGraph_Hessian, XmAdHighOrderMode
  */
