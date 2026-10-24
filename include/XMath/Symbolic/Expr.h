@@ -33,6 +33,14 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WE：L2 符号代数对接层落地 —— 表达式值类型）
+ *      2026-10-24  rev2  **阴性结论登记**（26 篇 A-144 的反向判据 `--bidir` 命中
+ *                      本文件 2 条 ⇒ 逐条判读**判为静态可达性过近似 ⇒ 不补**）：
+ *                      `XmSym_Const` / `XmSym_Pow` 的 `XM_UNSUPPORTED` 来自 L1 的
+ *                      有理数复制路径（`XmRational_Copy` → 大整数副本分配的长度
+ *                      上限分支），而 L1 的有理数句柄**恒为单字幅值** ⇒ 该分支
+ *                      不可达（60 个有理数样本实测零命中）⇒ ⇒ **公共面不承诺**该
+ *                      码（补登记就是扩大承诺面 —— 28 篇 D-81 反向风险 ①）⇒
+ *                      **公共 API 签名与 ABI 零漂移**（只改注释）。
  *============================================================================*/
 #ifndef XMATH_SYMBOLIC_EXPR_H
 #define XMATH_SYMBOLIC_EXPR_H
@@ -91,6 +99,10 @@ XmStatus XmSym_Release(XmSymExpr e);
  * @retval XM_OOM       节点或常量副本分配失败。
  * @note 常量以有理数形式保存（1/3 不会变成 0.333...）；导出为交换格式时逐字
  *       写成 `分子/分母`（06 篇 §6 锚点 3、锚点 18）。
+ * @note 本入口**不承诺** `XM_UNSUPPORTED`：常量副本走 L1 的有理数复制路径，而
+ *       L1 的有理数句柄**恒为单字幅值**（分子 / 分母各 ≤ 64 位）⇒ 其"尾数长度
+ *       超上限"分支不可达（26 篇 A-144 逐条判读结论，见本波交付报告）⇒ 补登记它
+ *       就是**扩大公共面的承诺面**（28 篇 D-81 反向风险 ①）。
  * @see XmSym_Release()
  */
 XmStatus XmSym_Const(const XmRational c, XmSymExpr* out);
@@ -147,6 +159,8 @@ XmStatus XmSym_Mul(const XmSymExpr* factors, int32_t n, XmSymExpr* out);
  * @note **构造期不限制指数**：负指数与非整次幂都允许构造（IR 层不表达值域），
  *       但**求值**时非整次幂返回 `XM_UNSUPPORTED`（结果一般是无理数，本层不
  *       表示无理数 ⇒ 不做近似降级）。
+ * @note 本入口**不承诺** `XM_UNSUPPORTED`（指数副本走 L1 的有理数复制路径，其
+ *       长度上限分支不可达 —— 同 `XmSym_Const` 的登记；26 篇 A-144 逐条判读结论）。
  * @see XmSym_EvaluateRational()
  */
 XmStatus XmSym_Pow(const XmSymExpr base, const XmRational exp, XmSymExpr* out);

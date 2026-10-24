@@ -131,7 +131,13 @@ XmStatus XmSym_Evaluate(const XmSymExpr e, const XmVarBinding* binds, int32_t nb
         return st;
     }
     double v = 0.0;
-    st = XmRational_ToDouble(exact, &v);
+    /* M3（2026-10-24）：`XmRational_ToDouble` **新增必填的 `err` 出参**（03 篇 §8
+     * 范式 1）⇒ 这里传一个局部出参。
+     * ⚠ 本文件**不**改用它的内容：L6-Symbolic 的误差界契约是**本层自己**的
+     * 推导（盒式头 R3：`abs = |v|·2^-50`、`rel = 2^-50`）⇒ 换成转换层给的
+     * `2^-51` 会**改动本层的公共契约**（跨路权）⇒ 只做**签名跟随**。 */
+    XmErrBound convErr = {0.0, 0.0};
+    st = XmRational_ToDouble(exact, &v, &convErr);
     XmRational_Release(exact);
     if (!XM_SUCCEEDED(st)) {
         return st;   /* 转换失败（如上溢）⇒ 失败码原样传播；出参一字未动 */
