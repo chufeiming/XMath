@@ -23,6 +23,13 @@
  *      的步距已把转置折算进去，故索引公式**不带分支**，`transposed` 标记只承担
  *      "本视图由转置得到"的元信息职责（另一种"标记参与索引"的解读与 07 篇的步距
  *      互换规则不自洽——**上游澄清项见交付报告**）。
+ *
+ *      **R4 两个"只搬运不运算"的入口必须带误差界，且恒为 `{0, 0}`**：读一个元素
+ *      与把视图物化成行主序缓冲都**只复制、不做任何算术与舍入** ⇒ 结果与源
+ *      **逐位相同** ⇒ 误差**恒为 0**（03 篇 §3.1「上界为 0 的充要条件是可判定为
+ *      精确」⇒ 这里**可以**给 0）。按 03 篇 §8 范式 1 的**例外形态①**（有值出参
+ *      + 位精确搬运），必须带 `XmErrBound` 出参且恒填 `{0,0}`——这是**如实声明
+ *      "精确"**，不是"省略误差界"（先例：L0-Core 的 `XmCore_CopyColumnMajorToRowMajor`）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision（误差界与可判定性类型）
  *  导出:   XmMatrixView、XmLinalg_MakeRowMajorView、XmLinalg_MakeColMajorView、
@@ -33,6 +40,9 @@
  *  线程:   immutable（视图本身只读；写入由调用方对其自有缓冲负责）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev2  `XmLinalg_ViewAt` / `XmLinalg_ViewToRowMajor` 加
+ *                      `XmErrBound* err` 出参（**必填**；成功恒填 `{0,0}`，
+ *                      失败不写）—— 03 篇 §8 范式 1 例外形态①（有值出参 + 位精确搬运）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_MATRIX_H
@@ -134,22 +144,33 @@ XmStatus XmLinalg_ValidateView(const XmMatrixView* v);
  * @param[in]  r   行下标；0 <= r < v->rows
  * @param[in]  c   列下标；0 <= c < v->cols
  * @param[out] out 读到的元素值（失败时不写）
+ * @param[out] err 误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；成功时恒被写入
+ *                  `{0, 0}`；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM v 或 out 为空，或下标越界。
+ * @retval XM_BAD_PARAM v / out / err 为空，或下标越界，或视图非法。
+ * @note **位精确搬运 ⇒ 误差恒为 0**：本操作只复制元素、不做任何算术（无舍入）
+ *       ⇒ 读到的值与源元素**逐位相同**。故 `err` 恒为 `{abs = 0, rel = 0}`——
+ *       这是**如实声明"精确"**，不是"省略误差界"（03 篇 §3.1）。
  * @see XmLinalg_ValidateView
  */
-XmStatus XmLinalg_ViewAt(const XmMatrixView* v, int64_t r, int64_t c, double* out);
+XmStatus XmLinalg_ViewAt(const XmMatrixView* v, int64_t r, int64_t c, double* out,
+                          XmErrBound* err);
 
 /**
  * @brief 把视图物化成行主序连续缓冲。[STABLE]
  * @param[in]  v   源视图
  * @param[out] dst 目标缓冲（调用方所有）；至少容纳 `v->rows * v->cols` 个 double
+ * @param[out] err 误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；成功时恒被写入
+ *                  `{0, 0}`；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM v 或 dst 为空，或视图非法。
+ * @retval XM_BAD_PARAM v / dst / err 为空，或视图非法。
  * @note 物化按**行优先、列序递增**的固定顺序拷贝 ⇒ 归约顺序固定（03 篇 §6.2）。
+ * @note **位精确搬运 ⇒ 误差恒为 0**：本操作只复制元素、不做任何算术（无舍入）
+ *       ⇒ 目标缓冲与源**逐位相同**。故 `err` 恒为 `{abs = 0, rel = 0}`——
+ *       这是**如实声明"精确"**，不是"省略误差界"（03 篇 §3.1）。
  * @see XmLinalg_MakeRowMajorView
  */
-XmStatus XmLinalg_ViewToRowMajor(const XmMatrixView* v, double* dst);
+XmStatus XmLinalg_ViewToRowMajor(const XmMatrixView* v, double* dst, XmErrBound* err);
 
 #ifdef __cplusplus
 } /* extern "C" */

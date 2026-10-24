@@ -40,6 +40,9 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev5  新增「视图搬运入口的误差界契约」断言块：ViewAt /
+ *                      ViewToRowMajor 的 err 必填、成功恒 {0,0}、失败不写、
+ *                      逐元素位模式相等（**公共面签名变更登记**，01 篇 §9 第 9 条）
  *      2026-10-24  rev4  锚点 23 再改写：非对称路径落地（D-73）⇒ 非对称入口改为
  *                      「必须成功」并给出 n 个特征值 + cert = BOUNDED；调用点的第三
  *                      形参类型随之改为 `XmLinalgNonsymResult*`（签名变更登记）
@@ -544,6 +547,85 @@ int XmTest_LinalgContract_Run(void)
                             static_cast<unsigned long long>(digest));
             }
         }
+    }
+
+    /* ── 视图搬运入口的误差界契约（03 篇 §8 范式 1 例外形态①：有值出参 + 位精确搬运）──
+     * **契约变更登记**（01 篇 §9 第 9 条：改断言 = 改契约 ⇒ 显式改写并说明）：
+     * `XmLinalg_ViewAt` / `XmLinalg_ViewToRowMajor` 的**公共面签名新增**
+     * `XmErrBound* err`（**必填**：传 NULL ⇒ `XM_BAD_PARAM`），成功时**恒填
+     * `{0, 0}`**（位精确搬运 ⇒ 误差恒为 0，03 篇 §3.1），失败时**不写**。
+     * 判准：**逐元素位模式相等**（03 篇 §8 范式 1 的"位精确判准必须可断言"）。 */
+    {
+        /* 源数据刻意取**不可精确表示**的值（0.1 / 1/3 / 次正规数 …）：
+         * 位精确搬运必须原样搬运，**不做任何舍入** ⇒ 逐位比较才有鉴别力。 */
+        double rowMajor[6] = {0.1, -0.0, 1.0 / 3.0, 1e308, -1e-308, 2.2250738585072014e-308};
+        double colMajor[6] = {rowMajor[0], rowMajor[2], rowMajor[4], rowMajor[1], rowMajor[3],
+                              rowMajor[5]};   /* 同一逻辑矩阵的列主序存储 */
+        XmMatrixView rv;
+        c.Status(XmLinalg_MakeRowMajorView(rowMajor, 3, 2, &rv), XM_OK,
+                 "视图契约：构造行主序视图");
+        XmMatrixView cv;
+        c.Status(XmLinalg_MakeColMajorView(colMajor, 3, 2, &cv), XM_OK,
+                 "视图契约：构造列主序视图");
+
+        /* ① err 必填：传 NULL ⇒ 坏参数（03 篇 §8 范式 1 第 2 条） */
+        double val = 0.0;
+        c.Status(XmLinalg_ViewAt(&rv, 0, 0, &val, nullptr), XM_BAD_PARAM,
+                 "视图契约：ViewAt 的 err 为空 ⇒ 坏参数");
+        double dst[6] = {0.0};
+        c.Status(XmLinalg_ViewToRowMajor(&rv, dst, nullptr), XM_BAD_PARAM,
+                 "视图契约：ViewToRowMajor 的 err 为空 ⇒ 坏参数");
+
+        /* ② 成功时恒填 {0, 0}；读到的元素与源**逐位相同** */
+        XmErrBound err = {};
+        err.abs = 123.0;   /* 预置非零：成功路径必须被覆盖 */
+        err.rel = 456.0;
+        c.Status(XmLinalg_ViewAt(&rv, 1, 1, &val, &err), XM_OK, "视图契约：ViewAt 成功");
+        c.Check(err.abs == 0.0, "视图契约：ViewAt 成功时 err.abs 被写为 0（位精确搬运）");
+        c.Check(err.rel == 0.0, "视图契约：ViewAt 成功时 err.rel 被写为 0（位精确搬运）");
+        uint64_t gotBits = 0;
+        uint64_t srcBits = 0;
+        std::memcpy(&gotBits, &val, sizeof gotBits);
+        std::memcpy(&srcBits, &rowMajor[3], sizeof srcBits);   /* 行主序视图的 (1,1) = rowMajor[3] */
+        c.Check(gotBits == srcBits, "视图契约：ViewAt 读到的元素与源逐位相同（位精确搬运）");
+
+        /* ③ 物化：目标缓冲与源**逐元素位模式相同**（03 篇 §8 的位精确判准） */
+        XmErrBound err2 = {};
+        err2.abs = 123.0;
+        err2.rel = 456.0;
+        c.Status(XmLinalg_ViewToRowMajor(&cv, dst, &err2), XM_OK,
+                 "视图契约：ViewToRowMajor 成功");
+        c.Check(err2.abs == 0.0, "视图契约：ViewToRowMajor 成功时 err.abs 被写为 0（位精确搬运）");
+        c.Check(err2.rel == 0.0, "视图契约：ViewToRowMajor 成功时 err.rel 被写为 0（位精确搬运）");
+        bool bitsEqual = true;
+        for (int64_t r = 0; r < 3; ++r) {
+            for (int64_t cc = 0; cc < 2; ++cc) {
+                uint64_t x = 0;
+                uint64_t y = 0;
+                std::memcpy(&x, &rowMajor[(r * 2) + cc], sizeof x);
+                std::memcpy(&y, &dst[(r * 2) + cc], sizeof y);
+                if (x != y) {
+                    bitsEqual = false;
+                }
+            }
+        }
+        c.Check(bitsEqual, "视图契约：物化缓冲与源逐元素位模式相同（位精确搬运）");
+
+        /* ④ 失败不写 err：哨兵值必须原样保留（22 篇 §3.1） */
+        XmErrBound err3 = {};
+        err3.abs = lt::kSentinel;
+        err3.rel = lt::kSentinel;
+        c.Status(XmLinalg_ViewAt(&rv, 9, 0, &val, &err3), XM_BAD_PARAM,
+                 "视图契约：ViewAt 下标越界 ⇒ 坏参数");
+        c.Check(err3.abs == lt::kSentinel && err3.rel == lt::kSentinel,
+                "视图契约：ViewAt 失败时不写 err（哨兵未被覆盖）");
+        XmErrBound err4 = {};
+        err4.abs = lt::kSentinel;
+        err4.rel = lt::kSentinel;
+        c.Status(XmLinalg_ViewToRowMajor(nullptr, dst, &err4), XM_BAD_PARAM,
+                 "视图契约：ViewToRowMajor 的视图为空 ⇒ 坏参数");
+        c.Check(err4.abs == lt::kSentinel && err4.rel == lt::kSentinel,
+                "视图契约：ViewToRowMajor 失败时不写 err（哨兵未被覆盖）");
     }
 
     return c.Report("LinalgContract");

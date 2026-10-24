@@ -14,15 +14,23 @@
  *      **R2 panel 视图沿用源步距**：分块算法内部的 A / U / B 面板由同一结构表达
  *      （窄 stride 即可），无需另立类型（07 篇 §2.1）。因此 panel 不复制数据，
  *      列主序源同样能得到 panel 视图。
+ *
+ *      **R3 两个搬运入口的误差界恒为 `{0,0}`**：读元素与物化都只复制、不做算术
+ *      ⇒ 结果与源**逐位相同** ⇒ 误差恒为 0（03 篇 §3.1）⇒ 按 03 篇 §8 范式 1
+ *      的例外形态①必须带 `XmErrBound` 出参并恒填 `{0,0}`（先例：
+ *      `XMath/Core/Layout.h` 的 `XmCore_CopyColumnMajorToRowMajor`）。
  *------------------------------------------------------------------------------
  *  依赖:   linalg/matrix
  *  导出:   XmLinalg_MakeRowMajorView、XmLinalg_MakeColMajorView、XmLinalg_TransposeView、
  *          XmLinalg_PanelView、XmLinalg_ValidateView、XmLinalg_ViewAt、
  *          XmLinalg_ViewToRowMajor
- *  不变量: 产出视图的 reserved 恒为 0；步距恒 > 0；元素偏移恒在调用方缓冲内
+ *  不变量: 产出视图的 reserved 恒为 0；步距恒 > 0；元素偏移恒在调用方缓冲内；
+ *          两个搬运入口成功时 `err` 恒为 {0,0}、失败时不写
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev2  ViewAt / ViewToRowMajor 加 `XmErrBound* err`（必填；
+ *                      成功恒填 {0,0}，失败不写）
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 
@@ -132,9 +140,10 @@ XmStatus XmLinalg_ValidateView(const XmMatrixView* v)
     return XM_OK;
 }
 
-XmStatus XmLinalg_ViewAt(const XmMatrixView* v, int64_t r, int64_t c, double* out)
+XmStatus XmLinalg_ViewAt(const XmMatrixView* v, int64_t r, int64_t c, double* out,
+                          XmErrBound* err)
 {
-    if ((v == nullptr) || (out == nullptr)) {
+    if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
     }
     const XmStatus st = XmLinalg_ValidateView(v);
@@ -145,12 +154,15 @@ XmStatus XmLinalg_ViewAt(const XmMatrixView* v, int64_t r, int64_t c, double* ou
         return XM_BAD_PARAM;
     }
     *out = v->data[(r * v->rowStride) + (c * v->colStride)];
+    // 位精确搬运 ⇒ 误差恒为 0（03 篇 §3.1；03 篇 §8 范式 1 例外形态①）
+    err->abs = 0.0;
+    err->rel = 0.0;
     return XM_OK;
 }
 
-XmStatus XmLinalg_ViewToRowMajor(const XmMatrixView* v, double* dst)
+XmStatus XmLinalg_ViewToRowMajor(const XmMatrixView* v, double* dst, XmErrBound* err)
 {
-    if ((v == nullptr) || (dst == nullptr)) {
+    if ((v == nullptr) || (dst == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
     }
     const XmStatus st = XmLinalg_ValidateView(v);
@@ -164,5 +176,8 @@ XmStatus XmLinalg_ViewToRowMajor(const XmMatrixView* v, double* dst)
             out[c] = src[c * v->colStride];
         }
     }
+    // 位精确搬运 ⇒ 误差恒为 0（03 篇 §3.1；03 篇 §8 范式 1 例外形态①）
+    err->abs = 0.0;
+    err->rel = 0.0;
     return XM_OK;
 }
