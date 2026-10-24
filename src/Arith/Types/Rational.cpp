@@ -58,6 +58,10 @@
  *      2026-10-23  rev3  新增 `XmRational_ToDouble`：精确缩放的二进制长除法
  *                    （分子分母各自规格化 + 精确余数比较 + 就近取偶）⇒ **正确舍入**；
  *                    **零分配**（只读分子分母 ⇒ 无 XM_OOM 路径）
+ *      2026-10-24  rev4  M1/M2/M3 整改：`XmRational_ToDouble` **加 `XmErrBound`
+ *                    出参**（03 篇 §8 范式 1：近似值入口必须带；**必填**，NULL ⇒
+ *                    `XM_BAD_PARAM`）；误差界**机器化** rev3 已承诺的上界
+ *                    （零 ⇒ `{0,0}`；非零 ⇒ `{2^-50·|*out|, 2^-51}`）
  *============================================================================*/
 
 #include "XMath/Arith/Rational.h"
@@ -70,6 +74,7 @@
 #include "XMath/Core/Mem.h"
 #include "XMath/Core/Status.h"
 
+#include "Arith/Internal/ArithNum.hpp"
 #include "Arith/Internal/Types.hpp"
 
 /// 有理数句柄的内部布局（公共头里是不透明声明；**必须位于全局作用域**——公共头
@@ -676,7 +681,11 @@ XmStatus XmRational_ToStr(const XmRational v, char* buf, size_t cap, size_t* len
 
 XmStatus XmRational_FromStr(const char* s, XmRational* out)
 {
-    if ((s == nullptr) || (out == nullptr)) {
+    /* 空串判**坏参数**（2026-10-24 rev4，V2-002 裁定；与 V2-001 同款）：空串
+     *   **既不是**非法数字字符、**也不是**「只有符号没有数字」⇒ 按 03 篇 §5.1
+     *   的区分意图属 `XM_BAD_PARAM`（参数脏了）而非 `XM_DOMAIN`（数学上不存在）。
+     *   公共头的 `@retval` 清单本就含 `XM_BAD_PARAM` ⇒ **公共面零变更**。 */
+    if ((s == nullptr) || (s[0] == '\0') || (out == nullptr)) {
         return XM_BAD_PARAM;
     }
     size_t slash = 0u;
@@ -741,14 +750,16 @@ XmStatus XmRational_FromStr(const char* s, XmRational* out)
 
 /* ── 转换：精确有理数 → double（精确缩放 + 就近取偶）──────────────────── */
 
-XmStatus XmRational_ToDouble(const XmRational v, double* out)
+XmStatus XmRational_ToDouble(const XmRational v, double* out, XmErrBound* err)
 {
-    if ((v == nullptr) || (out == nullptr)) {
+    /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
+    if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
     }
     const XmRationalRep& rep = v->rep;
     if (rep.num.sign == 0) {
         *out = 0.0; /* 零 ⇒ +0.0（**正零**；零的规范形是 0/1） */
+        xm::arith::XmI_WriteErrBound(err, false, true, 0.0); /* 零 ⇒ 精确 */
         return XM_OK;
     }
     /* 本入口的**工作窗口** = 本层的有理数幅值边界（分子/分母各 ≤ 64 位，
@@ -761,6 +772,21 @@ XmStatus XmRational_ToDouble(const XmRational v, double* out)
     }
     const uint64_t numMag = rep.num.limbs[0]; /* 分子幅值 */
     const uint64_t denMag = rep.den.limbs[0]; /* 分母（恒 > 0） */
+    /* 「精确」的**充要判据**（2026-10-24 rev4，V2-003 同口径复核）：约分后的
+     *   `p/q` 能在 f64 中**精确表示** ⟺ ① `q` 是 **2 的幂**（f64 是二进有理数，
+     *   分母含其它素因子 ⇒ 必然不可精确表示）**且** ② `p` 的**有效位长** ≤ 53
+     *   （f64 有 53 位有效尾数）。⚠ 这与整数的判据**不是同一个**：整数的分母恒
+     *   为 1 ⇒ 判据退化为「有效位长 ≤ 53」；有理数多一条「分母是 2 的幂」的
+     *   前置条件 ⇒ **不强行统一**（差异说明见 04 篇 §5）。 */
+    const bool denIsPow2 = ((denMag & (denMag - 1ULL)) == 0ULL);
+    const int32_t numTrailingZeros =
+        (numMag == 0ULL) ? 0 : static_cast<int32_t>(std::countr_zero(numMag));
+    const int32_t numEffBits =
+        (numMag == 0ULL)
+            ? 0
+            : 64 - numTrailingZeros -
+                  static_cast<int32_t>(std::countl_zero(numMag));
+    const bool exactRepresentable = denIsPow2 && (numEffBits <= 53);
     /* ── 1. 规格化：分子与分母各自左移，使最高位落在 bit 63 ── */
     const int32_t numBits = 64 - static_cast<int32_t>(std::countl_zero(numMag));
     const int32_t denBits = 64 - static_cast<int32_t>(std::countl_zero(denMag));
@@ -823,5 +849,20 @@ XmStatus XmRational_ToDouble(const XmRational v, double* out)
         outBits |= 0x8000000000000000ULL;
     }
     *out = std::bit_cast<double>(outBits);
+    /* 误差界（rev3 已发布的契约，机器化；不是新增承诺）：
+     *   相对上界 = 2^-51（实现走精确长除法 ⇒ 实际最坏 ≈ 2^-53，余量 4.01 倍）；
+     *   绝对形式 = 2^-50 × |*out|（同一上界的绝对形式，因子 2 是安全余量：
+     *   |*out| 与真值之差 ≤ ½ ulp ⇒ 2^-50·|*out| ≥ 2^-51·|真值|）。
+     * ⚠ `abs` **不取 0**：取 0 等于宣称「误差为 0」⇒ 与「发生了舍入」矛盾。
+     * ★ **精确档**（V2-003 同口径复核）：`p/q` 精确可表示（分母是 2 的幂且分子
+     *   有效位 ≤ 53）⇒ 真误差恒为 0 ⇒ 按 03 篇 §3.1 的三档口径给 `{0, 0}`
+     *   （**只**表示精确）⇒ 否则上面的有限界。 */
+    if (exactRepresentable) {
+        xm::arith::XmI_WriteErrBound(err, false, true, 0.0);
+        return XM_OK;
+    }
+    const uint64_t magBits = outBits & 0x7FFFFFFFFFFFFFFFULL;
+    err->abs = std::bit_cast<double>(magBits) * xm::arith::XmI_Pow2Int(-50);
+    err->rel = xm::arith::XmI_Pow2Int(-51);
     return XM_OK;
 }

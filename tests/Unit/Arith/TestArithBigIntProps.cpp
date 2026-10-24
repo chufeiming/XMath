@@ -1111,7 +1111,8 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
             double out = 0.0;
             bool ok = false;
             if (v != nullptr) {
-                const XmStatus st = XmBigInt_ToDouble(v, &out);
+                XmErrBound err = {0.0, 0.0};
+                const XmStatus st = XmBigInt_ToDouble(v, &out, &err);
                 ok = XM_SUCCEEDED(st) && (BitsOf(out) == g.bits);
                 XmBigInt_Release(v);
             }
@@ -1130,7 +1131,8 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
             FillSentinel(&out, sizeof out);
             XmStatus st = XM_BAD_PARAM;
             if (v != nullptr) {
-                st = XmBigInt_ToDouble(v, &out);
+                XmErrBound err = {0.0, 0.0};
+                st = XmBigInt_ToDouble(v, &out, &err);
                 XmBigInt_Release(v);
             }
             std::snprintf(msg, sizeof msg, "大整数 0x%s 溢出 ⇒ XM_DOMAIN（%s）", g.hex, g.what);
@@ -1145,10 +1147,11 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         XmBigInt v = MakeInt("a", 16);
         double out = 0.0;
         FillSentinel(&out, sizeof out);
-        c.Status(XmBigInt_ToDouble(nullptr, &out), XM_BAD_PARAM, "空句柄 ⇒ XM_BAD_PARAM");
+        XmErrBound err = {0.0, 0.0};
+        c.Status(XmBigInt_ToDouble(nullptr, &out, &err), XM_BAD_PARAM, "空句柄 ⇒ XM_BAD_PARAM");
         c.Check(BitsOf(out) == kSentinelBits, "空句柄时**不写出参**（哨兵位模式不变）");
         FillSentinel(&out, sizeof out);
-        c.Status(XmBigInt_ToDouble(v, nullptr), XM_BAD_PARAM, "空出参 ⇒ XM_BAD_PARAM");
+        c.Status(XmBigInt_ToDouble(v, nullptr, &err), XM_BAD_PARAM, "空出参 ⇒ XM_BAD_PARAM");
         c.Check(BitsOf(out) == kSentinelBits, "空出参时**不写出参**（哨兵位模式不变）");
         XmBigInt_Release(v);
     }
@@ -1164,8 +1167,9 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
             int64_t i64 = 0;
             double out = 0.0;
             bool ok = false;
+            XmErrBound err = {0.0, 0.0};
             if ((v != nullptr) && XM_SUCCEEDED(XmBigInt_ToI64(v, &i64)) &&
-                XM_SUCCEEDED(XmBigInt_ToDouble(v, &out))) {
+                XM_SUCCEEDED(XmBigInt_ToDouble(v, &out, &err))) {
                 ok = (BitsOf(out) == BitsOf(static_cast<double>(i64)));
             }
             std::snprintf(msg, sizeof msg,
@@ -1182,8 +1186,9 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         XmBigInt v = MakeInt("40000000000006", 16);
         double a = 0.0;
         double b = 0.0;
-        const XmStatus stA = XmBigInt_ToDouble(v, &a);
-        const XmStatus stB = XmBigInt_ToDouble(v, &b);
+        XmErrBound err = {0.0, 0.0};
+        const XmStatus stA = XmBigInt_ToDouble(v, &a, &err);
+        const XmStatus stB = XmBigInt_ToDouble(v, &b, &err);
         c.Check(XM_SUCCEEDED(stA) && XM_SUCCEEDED(stB) && (BitsOf(a) == BitsOf(b)),
                 "ToDouble 连续两次调用位模式**完全相同**（03 篇 §6 确定性）");
         XmBigInt_Release(v);
@@ -1200,8 +1205,9 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         XmStatus stRat = XM_BAD_PARAM;
         {
             const F64AllocGuard guard(policy);
-            stBig = XmBigInt_ToDouble(v, &out);
-            stRat = XmRational_ToDouble(r, &out);
+            XmErrBound err = {0.0, 0.0};
+            stBig = XmBigInt_ToDouble(v, &out, &err);
+            stRat = XmRational_ToDouble(r, &out, &err);
         }
         c.Status(stBig, XM_OK,
                  "注入失败分配器后 ToDouble 仍返回 XM_OK ⇒ **零分配**（公共面因此不承诺 XM_OOM）");
@@ -1219,7 +1225,8 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
             double out = 0.0;
             bool ok = false;
             if (r != nullptr) {
-                const XmStatus st = XmRational_ToDouble(r, &out);
+                XmErrBound err = {0.0, 0.0};
+                const XmStatus st = XmRational_ToDouble(r, &out, &err);
                 ok = XM_SUCCEEDED(st) && (BitsOf(out) == g.bits);
                 XmRational_Release(r);
             }
@@ -1244,7 +1251,8 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         double out = 0.0;
         bool ok = false;
         if (r != nullptr) {
-            const XmStatus st = XmRational_ToDouble(r, &out);
+            XmErrBound err = {0.0, 0.0};
+            const XmStatus st = XmRational_ToDouble(r, &out, &err);
             ok = XM_SUCCEEDED(st) && (BitsOf(out) == 0x3FF9FF9486D20937ULL) &&
                  (BitsOf(out) != 0x3FF9FF9486D20938ULL);
             XmRational_Release(r);
@@ -1273,7 +1281,8 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
                 continue;
             }
             ++samples;
-            const XmStatus st = XmRational_ToDouble(r, &out);
+            XmErrBound err = {0.0, 0.0};
+            const XmStatus st = XmRational_ToDouble(r, &out, &err);
             uint64_t relQ60 = 0ULL;
             if (!XM_SUCCEEDED(st) || !RelErrLe2Pow51(p, q, out, &relQ60)) {
                 ++violations;
@@ -1298,7 +1307,8 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         double out = 0.0;
         bool okZero = false;
         if (z != nullptr) {
-            const XmStatus st = XmRational_ToDouble(z, &out);
+            XmErrBound err = {0.0, 0.0};
+            const XmStatus st = XmRational_ToDouble(z, &out, &err);
             okZero = XM_SUCCEEDED(st) && (BitsOf(out) == 0ULL); /* 正零：位模式全 0 */
             XmRational_Release(z);
         }
@@ -1307,7 +1317,8 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         double nout = 0.0;
         bool okNeg = false;
         if (neg != nullptr) {
-            const XmStatus st = XmRational_ToDouble(neg, &nout);
+            XmErrBound err = {0.0, 0.0};
+            const XmStatus st = XmRational_ToDouble(neg, &nout, &err);
             okNeg = XM_SUCCEEDED(st) && (BitsOf(nout) == 0xBFD5555555555555ULL); /* 符号位为 1 */
             XmRational_Release(neg);
         }
@@ -1319,10 +1330,11 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         XmRational r = MakeRat(1ULL, 3ULL, false);
         double out = 0.0;
         FillSentinel(&out, sizeof out);
-        c.Status(XmRational_ToDouble(nullptr, &out), XM_BAD_PARAM, "空句柄 ⇒ XM_BAD_PARAM");
+        XmErrBound err = {0.0, 0.0};
+        c.Status(XmRational_ToDouble(nullptr, &out, &err), XM_BAD_PARAM, "空句柄 ⇒ XM_BAD_PARAM");
         c.Check(BitsOf(out) == kSentinelBits, "空句柄时**不写出参**（哨兵位模式不变）");
         FillSentinel(&out, sizeof out);
-        c.Status(XmRational_ToDouble(r, nullptr), XM_BAD_PARAM, "空出参 ⇒ XM_BAD_PARAM");
+        c.Status(XmRational_ToDouble(r, nullptr, &err), XM_BAD_PARAM, "空出参 ⇒ XM_BAD_PARAM");
         c.Check(BitsOf(out) == kSentinelBits, "空出参时**不写出参**（哨兵位模式不变）");
         XmRational_Release(r);
     }
@@ -1342,6 +1354,156 @@ extern "C" int XmTest_ArithBigIntProps_Run(void)
         c.Status(XmRational_FromStr(over.c_str(), &r), XM_UNSUPPORTED,
                  "10^400/1 超有理数幅值边界 ⇒ 构造即拒（XM_UNSUPPORTED）");
         XmRational_Release(r); /* 失败不写出参 ⇒ r 仍是空句柄（释放是空操作） */
+    }
+
+    /* ══ 13. V2-001 / V2-002：空串的状态码归类（**坏参数**，不是值域外）═════ */
+    /* 契约：`include/XMath/Arith/BigInt.h` 的 `@retval XM_BAD_PARAM s 为空…`
+     *   与 `include/XMath/Arith/Rational.h` 的 `@retval XM_BAD_PARAM s 为空…`
+     *   ⇒ 空串**既不是**非法数字字符、**也不是**「只有符号没有数字」⇒ 属
+     *   `XM_BAD_PARAM`（参数脏了）而非 `XM_DOMAIN`（数学上不存在）。
+     *   理由（03 篇 §5.1 的区分意图）：调用方若按 `XM_DOMAIN` 分支处理空串，
+     *   会把**数据问题**误判成**数学问题**。 */
+    {
+        XmBigInt v = nullptr;
+        c.Status(XmBigInt_FromStr("", 10, &v), XM_BAD_PARAM, "空串 ⇒ XM_BAD_PARAM（V2-001）");
+        c.Check(v == nullptr, "空串失败**不写出参**（句柄仍为空）");
+
+        /* 「只有符号没有数字」与空串是**两回事** ⇒ 前者仍判 XM_DOMAIN */
+        XmBigInt signOnly = nullptr;
+        c.Status(XmBigInt_FromStr("+", 10, &signOnly), XM_DOMAIN,
+                 "只有符号没有数字 ⇒ XM_DOMAIN（与空串的归类不同）");
+        XmBigInt_Release(signOnly);
+
+        XmRational r = nullptr;
+        c.Status(XmRational_FromStr("", &r), XM_BAD_PARAM, "空串 ⇒ XM_BAD_PARAM（V2-002）");
+        c.Check(r == nullptr, "空串失败**不写出参**（句柄仍为空）");
+        XmRational_Release(r);
+    }
+
+    /* ══ 14. V2-003：「精确」的判据 = **有效位长** ≤ 53（充要）════════════ */
+    /* 旧的并列两条表述（`|v| ≤ 2^53` 与 `L ≤ 53`）在 `v = ±2^53` 处分岔，且**各自
+     *   都不成立**：`|v| ≤ 2^53` 不充分（`3·2^52` 精确可表示却大于 2^53）也不必要
+     *   （`2^54` 精确可表示）；`L ≤ 53` 漏掉一整类精确值（`2^53`、`2^54`、
+     *   `3·2^52`、`5·2^52` …）。f64 有 53 位有效尾数 ⇒ 「整数能在 f64 中精确表示」
+     *   ⟺「剥掉尾随零后的有效位长 ≤ 53」⇒ 本块逐点断言该充要判据。 */
+    {
+        struct ExactCase {
+            const char* hex;
+            double expect;   ///< 期望的 double（十六进制浮点字面量 ⇒ 逐位精确）
+            const char* what;
+        };
+        /* 有效位 ≤ 53 ⇒ 精确可表示 ⇒ err = {0, 0} */
+        const ExactCase exactCases[] = {
+            {"1FFFFFFFFFFFFF", 0x1.fffffffffffffp+52, "2^53−1"},
+            {"20000000000000", 0x1p+53, "2^53"},
+            {"30000000000000", 0x1.8p+53, "3·2^52"},
+            {"40000000000000", 0x1p+54, "2^54"},
+            {"50000000000000", 0x1.4p+54, "5·2^52"},
+            {"60000000000000", 0x1.8p+54, "2^54+2^52"},
+            /* ⚠ **非回文的奇数部分**（1953125 = 0x1DCD65）：必须用它才能暴露
+             *   「奇数部分提取时位序颠倒」这类缺陷（1、3、5 是回文 ⇒ 恰好看不出来） */
+            {"3B9ACA00", 1.0e9, "10^9（奇数部分 1953125，非回文）"},
+        };
+        char msg[192];
+        for (const ExactCase& ec : exactCases) {
+            XmBigInt v = MakeInt(ec.hex, 16);
+            double out = 0.0;
+            XmErrBound err = {0.0, 0.0};
+            const XmStatus st = (v != nullptr) ? XmBigInt_ToDouble(v, &out, &err) : XM_OOM;
+            c.Status(st, XM_OK, "精确点转换成功");
+            std::snprintf(msg, sizeof msg, "%s → double 的值逐位正确", ec.what);
+            c.Check(BitsOf(out) == BitsOf(ec.expect), msg);
+            std::snprintf(msg, sizeof msg, "%s 有效位 ≤ 53 ⇒ err = {0,0}（精确信号不丢）", ec.what);
+            c.Check((BitsOf(err.abs) == 0ULL) && (BitsOf(err.rel) == 0ULL), msg);
+            XmBigInt_Release(v);
+        }
+        /* 有效位 > 53 ⇒ 发生舍入 ⇒ 非零界（且值仍与 Python 的正确舍入逐位相同） */
+        {
+            XmBigInt v = MakeInt("20000000000001", 16); /* 2^53+1 */
+            double out = 0.0;
+            XmErrBound err = {0.0, 0.0};
+            const XmStatus st = (v != nullptr) ? XmBigInt_ToDouble(v, &out, &err) : XM_OOM;
+            c.Status(st, XM_OK, "2^53+1 转换成功");
+            c.Check(BitsOf(out) == BitsOf(0x1p+53),
+                    "2^53+1 的值 = 正确舍入 0x1p+53（与 Python 逐位相同）");
+            c.Check(err.abs > 0.0, "2^53+1 有效位 > 53 ⇒ 误差界的 abs 分量非零（不是 {0,0}）");
+            c.Ulp("2^53+1 的相对误差界 = 2^-53", err.rel, 0x1p-53, 0.0);
+            c.Ulp("2^53+1 的绝对误差界 = ½·ulp = 1（真误差 = 1）", err.abs, 1.0, 0.0);
+            XmBigInt_Release(v);
+        }
+    }
+
+    /* ══ 15. M1/M3：误差界出参**必填** + 失败时**逐字节未变** ══════════════ */
+    {
+        /* 15.1 成功 ⇒ err 被写且满足该档口径（整数：小值 ⇒ 精确 ⇒ {0,0}） */
+        XmBigInt small = MakeInt("7", 16);
+        double out = 0.0;
+        XmErrBound err = {0.0, 0.0};
+        c.Status(XmBigInt_ToDouble(small, &out, &err), XM_OK, "小整数 → double 成功");
+        c.Check((BitsOf(err.abs) == 0ULL) && (BitsOf(err.rel) == 0ULL),
+                "成功时 err 被写且落在「精确」档（{0,0}）");
+        XmBigInt_Release(small);
+
+        /* 15.2 失败（溢出 ⇒ XM_DOMAIN）⇒ err **逐字节未变**（哨兵 + memcmp） */
+        XmBigInt huge = MakeInt("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+                                "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+                                "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+                                "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+                                16);
+        double hout = 0.0;
+        XmErrBound herr;
+        FillSentinel(&herr, sizeof herr);
+        XmErrBound herrBefore = herr;
+        c.Status(XmBigInt_ToDouble(huge, &hout, &herr), XM_DOMAIN, "超幅值整数 ⇒ XM_DOMAIN");
+        c.Check(std::memcmp(&herr, &herrBefore, sizeof herr) == 0,
+                "失败时 err **逐字节未变**（22 篇 §3.1）");
+        XmBigInt_Release(huge);
+
+        /* 15.3 err == NULL ⇒ XM_BAD_PARAM，且其它出参**逐字节未变**（M1 的锚点） */
+        XmBigInt v = MakeInt("7", 16);
+        double vout = 0.0;
+        FillSentinel(&vout, sizeof vout);
+        const uint64_t before = BitsOf(vout);
+        c.Status(XmBigInt_ToDouble(v, &vout, nullptr), XM_BAD_PARAM,
+                 "err 为空 ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(BitsOf(vout) == before, "err 为空时其它出参**逐字节未变**");
+        XmBigInt_Release(v);
+
+        /* 15.4 有理数：成功 ⇒ err 被写（零 ⇒ 精确档；非零且不可精确 ⇒ 有限界） */
+        XmRational z = MakeRat(0ULL, 1ULL, false);
+        double zout = 0.0;
+        XmErrBound zerr = {0.0, 0.0};
+        c.Status(XmRational_ToDouble(z, &zout, &zerr), XM_OK, "零有理数 → double 成功");
+        c.Check((BitsOf(zerr.abs) == 0ULL) && (BitsOf(zerr.rel) == 0ULL),
+                "零有理数 ⇒ err = {0,0}（精确档）");
+        XmRational_Release(z);
+
+        XmRational third = MakeRat(1ULL, 3ULL, false);
+        double tout = 0.0;
+        XmErrBound terr = {0.0, 0.0};
+        c.Status(XmRational_ToDouble(third, &tout, &terr), XM_OK, "1/3 → double 成功");
+        c.Check(terr.rel > 0.0, "1/3 不可精确表示 ⇒ 相对误差界非零（有限界档）");
+        c.Ulp("1/3 的相对误差界 = 2^-51（rev3 已承诺的上界）", terr.rel, 0x1p-51, 0.0);
+        XmRational_Release(third);
+
+        /* 有理数里**精确可表示**的一档（分母是 2 的幂且分子有效位 ≤ 53）⇒ {0,0} */
+        XmRational half = MakeRat(1ULL, 2ULL, false);
+        double hout2 = 0.0;
+        XmErrBound herr2 = {0.0, 0.0};
+        c.Status(XmRational_ToDouble(half, &hout2, &herr2), XM_OK, "1/2 → double 成功");
+        c.Check((BitsOf(herr2.abs) == 0ULL) && (BitsOf(herr2.rel) == 0ULL),
+                "1/2 精确可表示（分母是 2 的幂且分子有效位 ≤ 53）⇒ err = {0,0}");
+        XmRational_Release(half);
+
+        /* 15.5 有理数：err == NULL ⇒ XM_BAD_PARAM，其它出参逐字节未变 */
+        XmRational r = MakeRat(1ULL, 3ULL, false);
+        double rout = 0.0;
+        FillSentinel(&rout, sizeof rout);
+        const uint64_t rbefore = BitsOf(rout);
+        c.Status(XmRational_ToDouble(r, &rout, nullptr), XM_BAD_PARAM,
+                 "err 为空 ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(BitsOf(rout) == rbefore, "err 为空时其它出参**逐字节未变**");
+        XmRational_Release(r);
     }
 
     return c.Report("ArithBigIntProps");

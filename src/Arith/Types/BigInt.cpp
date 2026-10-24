@@ -43,7 +43,7 @@
  *      **零分配、零浮点中间量、跨平台逐位一致**。
  *------------------------------------------------------------------------------
  *  依赖:   arith/bigint、core/mem、core/status、arith/internal/types、
- *          arith/internal/checkedint
+ *          arith/internal/checkedint、arith/internal/arithnum
  *  导出:   XmBigInt_Release、XmBigInt_Copy、XmBigInt_FromI64、XmBigInt_FromU64、
  *          XmBigInt_FromStr、XmBigInt_Sign、XmBigInt_IsZero、XmBigInt_BitLength、
  *          XmBigInt_ToI64、XmBigInt_ToU64、XmBigInt_ToDouble、XmBigInt_Add、
@@ -62,6 +62,10 @@
  *      2026-10-23  rev3  新增 `XmBigInt_ToDouble`：**正确舍入**（round-to-nearest-even）
  *                    的整数 → double 转换底座（最高 53 位 + sticky 位 + 中点取偶）；
  *                    **零分配**（只读尾数 ⇒ 无 XM_OOM 路径）
+ *      2026-10-24  rev4  M1/M2/M3 整改：`XmBigInt_ToDouble` **加 `XmErrBound`
+ *                    出参**（03 篇 §8 范式 1：近似值入口必须带；**必填**，NULL ⇒
+ *                    `XM_BAD_PARAM`）并给出**三档**误差界（精确 `{0,0}` / 有限
+ *                    绝对界 `{½·ulp, 2^-53}` / 退化未知 `{+inf,+inf}`）
  *============================================================================*/
 
 #include "XMath/Arith/BigInt.h"
@@ -74,6 +78,7 @@
 #include "XMath/Core/Mem.h"
 #include "XMath/Core/Status.h"
 
+#include "Arith/Internal/ArithNum.hpp"
 #include "Arith/Internal/CheckedInt.hpp"
 #include "Arith/Internal/Types.hpp"
 
@@ -111,6 +116,57 @@ XmStatus Publish(XmBigIntRep* tmp, XmBigInt* out)
         xm::arith::XmI_BigIntReset(tmp); /* 失败不写：局部 Rep 仍归本函数所有 */
     }
     return st;
+}
+
+/// 幅值的**尾随零比特数**（零 ⇒ 0）
+/// @note 只读尾数 ⇒ 零分配（转换底座不得分配任何内存）。
+int32_t TrailingZeroBits(const XmBigIntRep* rep)
+{
+    if ((rep == nullptr) || (rep->nlimbs == 0)) {
+        return 0;
+    }
+    int32_t tz = 0;
+    for (int32_t i = 0; i < rep->nlimbs; ++i) {
+        const uint64_t word = rep->limbs[i];
+        if (word == 0ULL) {
+            tz += 64;
+            continue;
+        }
+        tz += static_cast<int32_t>(std::countr_zero(word));
+        break;
+    }
+    return tz;
+}
+
+/// 幅值的**有效位长**（剥掉尾随零比特后的位长；零 ⇒ 0）
+/// @note 「有效位」= 去掉二进制尾随零后的有效数字位（significand）。f64 有 53 位
+///       有效尾数 ⇒ 一个整数能在 f64 中**精确表示** ⟺ 有效位长 ≤ 53（V2-003）。
+int32_t EffectiveBitLength(const XmBigIntRep* rep)
+{
+    if ((rep == nullptr) || (rep->nlimbs == 0)) {
+        return 0;
+    }
+    return xm::arith::XmI_BigIntBitLength(rep) - TrailingZeroBits(rep);
+}
+
+/// 取幅值的**奇数部分**（剥掉 `tz` 个尾随零比特后的值）
+/// @param[in]  rep    幅值
+/// @param[in]  tz     尾随零比特数
+/// @param[in]  effBits 有效位长（调用方保证 ≤ 53 ⇒ 结果装得进单个 64 位字）
+/// @return 奇数部分（幅值 = 该值 × 2^tz）
+uint64_t OddPart(const XmBigIntRep* rep, int32_t tz, int32_t effBits)
+{
+    uint64_t m = 0ULL;
+    for (int32_t b = 0; b < effBits; ++b) {
+        const int32_t idx = tz + b;
+        const uint64_t word = rep->limbs[idx / 64];
+        /* ⚠ **按位下标直接置位**（不是 `m = (m << 1) | bit`）：后者会把**先提取的
+         *   位放到最高位** ⇒ 得到的是**位序颠倒**的数（对 1、3、5 这类**回文**的
+         *   奇数部分恰好看不出来 ⇒ 必须用非回文样例（10^9 的奇数部分 1953125）才
+         *   能暴露）。`b ≤ 52` ⇒ 移位不越界、结果装得进 53 位。 */
+        m |= ((word >> (idx % 64)) & 1ULL) << b;
+    }
+    return m;
 }
 
 /// 字符转数字值（返回 -1 表示非法）
@@ -203,7 +259,13 @@ XmStatus XmBigInt_FromU64(uint64_t v, XmBigInt* out)
 
 XmStatus XmBigInt_FromStr(const char* s, int32_t base, XmBigInt* out)
 {
-    if ((s == nullptr) || (out == nullptr)) {
+    /* 空串判**坏参数**（2026-10-24 rev4，V2-001 裁定）：空串**既不是**非法数字
+     *   字符、**也不是**「只有符号没有数字」⇒ 按 03 篇 §5.1 的区分意图，
+     *   `XM_BAD_PARAM` =「我的参数脏了」、`XM_DOMAIN` =「数学上不存在」
+     *   ⇒ 空串属**前者**。调用方若按 `XM_DOMAIN` 分支处理空串，会把**数据问题**
+     *   误判成**数学问题**。公共头的 `@retval` 清单本就含 `XM_BAD_PARAM`
+     *   ⇒ **公共面零变更、零 ABI 漂移**。 */
+    if ((s == nullptr) || (s[0] == '\0') || (out == nullptr)) {
         return XM_BAD_PARAM;
     }
     if ((base < 2) || (base > 36)) {
@@ -305,24 +367,39 @@ XmStatus XmBigInt_ToU64(const XmBigInt v, uint64_t* out)
 
 /* ── 转换：正确舍入到 double（round-to-nearest-even）────────────────────── */
 
-XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out)
+XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out, XmErrBound* err)
 {
-    if ((v == nullptr) || (out == nullptr)) {
+    /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
+    if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
     }
     const XmBigIntRep& rep = v->rep;
     if (rep.nlimbs == 0) {
         *out = 0.0; /* 零 ⇒ +0.0（**正零**；本层的零没有 -0 形态） */
+        xm::arith::XmI_WriteErrBound(err, false, true, 0.0); /* 零 ⇒ 精确 */
         return XM_OK;
     }
     const int32_t bits = xm::arith::XmI_BigIntBitLength(&rep);
     if (bits > 1024) {
         return XM_DOMAIN; /* 幅值超出 double 可表示范围（值域外，03 篇 §5.1） */
     }
-    if (bits <= 53) {
-        /* 幅值 ≤ 2^53-1 ⇒ **精确可表示**（无舍入）；此时尾数必为单字 */
-        const double mag = static_cast<double>(rep.limbs[0]);
+    /* 「精确」的**充要判据**（2026-10-24 rev4，V2-003 裁定）：**有效位长** ≤ 53
+     *   （有效位 = 剥掉二进制尾随零后的有效数字位）⇒ 值**精确可表示**。
+     *   ⚠ **位长 `L` 不是判据**：`L ≤ 53` 会漏掉一整类精确值（`2^53`、`2^54`、
+     *   `3·2^52`、`5·2^52` … 它们的尾随零多、有效位 ≤ 53 ⇒ 全是精确值）；
+     *   而 `|v| ≤ 2^53` 则**不充分**（`3·2^52 = 13510798882111488` 精确可表示
+     *   却大于 2^53）**也不必要**（`2^54` 精确可表示）。f64 有 53 位有效尾数 ⇒
+     *   「整数能在 f64 中精确表示」⟺「有效位长 ≤ 53」⇒ 充要。
+     *   零值在上面已特判（精确 ⇒ `{0,0}`）。 */
+    const int32_t effBits = EffectiveBitLength(&rep);
+    if (effBits <= 53) {
+        /* 值 = 奇数部分 × 2^tz ⇒ 两段都精确 ⇒ 乘积也精确（幅值 ≤ DBL_MAX：
+         *   `L ≤ 1024` 且有效位 ≤ 53 ⇒ 值 ≤ (2^53−1)·2^971 = DBL_MAX）。 */
+        const int32_t tz = bits - effBits;
+        const uint64_t odd = OddPart(&rep, tz, effBits);
+        const double mag = static_cast<double>(odd) * xm::arith::XmI_Pow2Int(tz);
         *out = (rep.sign < 0) ? -mag : mag;
+        xm::arith::XmI_WriteErrBound(err, false, true, 0.0); /* 精确可表示 ⇒ 精确 */
         return XM_OK;
     }
     /* 取**最高 53 位**作尾数，被丢弃的低 shift 位折成一个 sticky 位 */
@@ -358,6 +435,11 @@ XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out)
         outBits |= 0x8000000000000000ULL;
     }
     *out = std::bit_cast<double>(outBits);
+    /* 发生了舍入 ⇒ 误差界：正确舍入的绝对上界 = ½·ulp(结果)，相对上界 = 2^-53。
+     * ⚠ `abs` **不取 0**：按 03 篇 §3.1「`abs` 是 |真值 − 近似| ≤ abs 的上界」，
+     *   取 0 等于宣称「误差为 0」⇒ 与「发生了舍入」矛盾 ⇒ 那是假陈述。 */
+    err->abs = xm::arith::XmI_Pow2Int(static_cast<int64_t>(expo) - 53); /* ½·ulp */
+    err->rel = xm::arith::XmI_Pow2Int(-53);
     return XM_OK;
 }
 

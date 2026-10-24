@@ -77,10 +77,23 @@
  *      2026-10-23  rev3  新增 `XmBigInt_ToDouble`（精确值 → f64 的公共入口）：
  *                    契约 = **正确舍入**（round-to-nearest-even）；溢出 ⇒ XM_DOMAIN；
  *                    **零分配** ⇒ 公共面不承诺 XM_OOM（签名与布局零变更）
+ *      2026-10-24  rev4  M1/M2/M3 整改：`XmBigInt_ToDouble` **加 `XmErrBound`
+ *                    出参**（03 篇 §8 范式 1：近似值入口必须带；**必填**，NULL ⇒
+ *                    `XM_BAD_PARAM`）并给出**三档**误差界（精确 `{0,0}` / 有限
+ *                    绝对界 `{½·ulp, 2^-53}` / 退化未知 `{+inf,+inf}`）
+ *                    ＋ V2-001（**空串**判 `XM_BAD_PARAM`；公共面**零变更** ——
+ *                    原 `@retval` 清单里的「s 为空」本就覆盖空串 ⇒ 零 ABI 漂移）
+ *                    ＋ V2-003（「精确」的判据改**有效位长** ≤ 53；旧的
+ *                    「`|v| ≤ 2^53`」与「`L ≤ 53`」两条**并列矛盾**的表述一并
+ *                    作废 ⇒ **签名与 ABI 零漂移**，但**行为**有变：`2^53`、
+ *                    `3·2^52`、`2^54`、`5·2^52` 等点由「非零界」改为 `{0,0}`
+ *                    （这些点的真误差本来就是 0 ⇒ 是**修正「精确信号丢失」**，
+ *                    **不是**数值变化；登记见 04 篇）
  *============================================================================*/
 #ifndef XMATH_ARITH_BIGINT_H
 #define XMATH_ARITH_BIGINT_H
 
+#include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
 
 #include <stddef.h>
@@ -223,26 +236,38 @@ XmStatus XmBigInt_ToU64(const XmBigInt v, uint64_t* out);
  * @brief 大整数转 double（**正确舍入**：round-to-nearest-even）。[STABLE]
  * @param[in]  v   整数句柄。
  * @param[out] out 转换结果（失败时不写；成功时是 `v` 的正确舍入 double）。
+ * @param[out] err 误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；03 篇 §8 范式 1 第 2 条）。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM v 为空或 out 为空。
+ * @retval XM_BAD_PARAM v 为空、out 为空，或 **err 为空**（误差界是**强制契约**的一部分）。
  * @retval XM_DOMAIN    幅值超出 double 可表示范围（`|v| > DBL_MAX`，**含舍入后溢出**）。
  * @note **可判定的契约**：`v == 0` ⇒ `*out == 0.0`（**正零**，位模式
  *       `0x0000000000000000`；本层的零没有 `-0` 形态）；否则 `*out` 是 `v` 的
  *       **正确舍入**（round-to-nearest-even）double —— 恰在半 ulp 上时**中点取偶**。
- * @note **能力边界**（以位长 `L = XmBigInt_BitLength` 表述）：`L ≤ 53` ⇒ 值
- *       **精确可表示**（无舍入）；`L > 1024` ⇒ 必然溢出 ⇒ `XM_DOMAIN`；
- *       `L == 1024` ⇒ 按**舍入后**的尾数判定 —— `DBL_MAX + 1` 舍入到 `DBL_MAX`
- *       ⇒ **不溢出**（返回 `DBL_MAX`），而 `2^1024 − 1` 舍入到 `2^1024` ⇒
+ * @note **误差界的口径**（03 篇 §3.1 / §3.3）：**有效位长** ≤ 53 ⇒ 精确可表示 ⇒
+ *       `err = {0, 0}`（**只**表示精确）；否则（发生舍入）⇒ `err.abs = ½·ulp(*out)`
+ *       （正确舍入的误差上界）、`err.rel = 2^-53`（相对误差上界）⇒ 两者**各自独立成立**
+ *       （调用方按 D-22 取宽松者 `max(abs, rel×|值|)`）。
+ * @note **「精确」的充要判据 = 有效位长**（2026-10-24 rev4，V2-003 裁定）：把 `v` 的
+ *       **尾随零比特剥掉**后的**有效位长**（记 `E`）≤ 53 ⇒ 值**精确可表示**；
+ *       否则**发生舍入**。理由：f64 有 53 位有效尾数 ⇒ 一个整数能在 f64 中精确
+ *       表示 ⟺ 其有效位长 ≤ 53。
+ *       ⚠ **位长 `L` 不是判据**：`L ≤ 53` 会漏掉一整类精确值（`2^53`、`2^54`、
+ *       `3·2^52`、`5·2^52` … 它们的尾随零多、有效位 ≤ 53 ⇒ 全是精确值）；
+ *       `|v| ≤ 2^53` 则**不充分**（`3·2^52 = 13510798882111488` 精确可表示却大于
+ *       2^53）**也不必要**（`2^54` 精确可表示）。⇒ 两条旧表述**一并作废**。
+ * @note **能力边界**（以位长 `L = XmBigInt_BitLength` 表述）：`L > 1024` ⇒ 必然溢出
+ *       ⇒ `XM_DOMAIN`；`L == 1024` ⇒ 按**舍入后**的尾数判定 —— `DBL_MAX + 1` 舍入到
+ *       `DBL_MAX` ⇒ **不溢出**（返回 `DBL_MAX`），而 `2^1024 − 1` 舍入到 `2^1024` ⇒
  *       **溢出** ⇒ `XM_DOMAIN`。
  * @note **零分配**：本入口**不分配任何内存**（只读尾数 ⇒ 无 `XM_OOM` 路径 ⇒
  *       公共面因此**不承诺** `XM_OOM`）。
  * @note **正确舍入的独立参照**：Python `fractions.Fraction` 的 `float()`（正确舍入）
  *       离线生成的黄金表（位模式逐条比对），见
  *       `tests/Unit/Arith/TestArithBigIntProps.cpp` 的盒式头（含复算命令）。
- * @warning 失败时不写 out（调用方可据此断言出参为哨兵值；22 篇 §3.1）。
+ * @warning 失败时不写 out 与 err（调用方可据此断言出参为哨兵值；22 篇 §3.1）。
  * @see XmBigInt_ToI64(), XmBigInt_BitLength()
  */
-XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out);
+XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out, XmErrBound* err);
 
 /**
  * @brief 整数加法（精确）。[STABLE]

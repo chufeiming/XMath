@@ -41,6 +41,7 @@
 #ifndef XMATH_ARITH_FIXED_H
 #define XMATH_ARITH_FIXED_H
 
+#include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
 
 #include <stddef.h>

@@ -86,7 +86,10 @@ int XmTest_ArithNegPath_Run(void)
     c.Status(XmBigInt_FromStr("1", 37, &bigOut), XM_BAD_PARAM, "BigInt_FromStr 进制过大判坏参数");
     c.Status(XmBigInt_FromStr("12a", 10, &bigOut), XM_DOMAIN, "BigInt_FromStr 非法字符判值域外");
     c.Check(bigOut == one, "BigInt_FromStr 值域外不写出参");
-    c.Status(XmBigInt_FromStr("", 10, &bigOut), XM_DOMAIN, "BigInt_FromStr 空串内容判值域外");
+    /* rev5 V2-001：空串从「值域外」改判「坏参数」（空串既非非法字符、也非「只有符号」
+     *   ⇒ 属「参数脏」而非「数学上不存在」）—— 期望值变更，断言位保留（见报告「旧→新」对照）。 */
+    c.Status(XmBigInt_FromStr("", 10, &bigOut), XM_BAD_PARAM, "BigInt_FromStr 空串内容判坏参数（V2-001）");
+    c.Check(bigOut == one, "BigInt_FromStr 空串失败不写出参（V2-001）");
     c.Status(XmBigInt_FromStr("-", 10, &bigOut), XM_DOMAIN, "BigInt_FromStr 只有符号判值域外");
     /* 输入侧超能力边界（65536 位 ⇒ 65537 位即越界）：2^65536 = 0x1 + 16384 个 0 */
     {
@@ -232,6 +235,9 @@ int XmTest_ArithNegPath_Run(void)
     c.Status(XmRational_FromStr("1/0", &rOut), XM_DOMAIN, "Rational_FromStr 零分母判值域外");
     c.Status(XmRational_FromStr("1/2/3", &rOut), XM_DOMAIN, "Rational_FromStr 多分隔符判值域外");
     c.Status(XmRational_FromStr("abc", &rOut), XM_DOMAIN, "Rational_FromStr 非法字符判值域外");
+    /* rev5 V2-002：空串从「值域外」改判「坏参数」（与 V2-001 同款）—— **新增断言**（此前无覆盖）。 */
+    c.Status(XmRational_FromStr("", &rOut), XM_BAD_PARAM, "Rational_FromStr 空串内容判坏参数（V2-002）");
+    c.Check(rOut == half, "Rational_FromStr 空串失败不写出参（V2-002）");
     len = 999u;
     c.Status(XmRational_ToStr(half, nullptr, 0u, nullptr), XM_BAD_PARAM, "Rational_ToStr 空长度判坏参数");
     c.Status(XmRational_ToStr(half, nullptr, 4u, &len), XM_BAD_PARAM, "Rational_ToStr 空缓冲判坏参数");

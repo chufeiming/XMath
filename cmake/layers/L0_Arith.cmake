@@ -11,6 +11,9 @@
 #                             （XmBigInt_ToDouble / XmRational_ToDouble）**追加在既有
 #                             TU 内** ⇒ 源文件清单**零变更**（BigInt.cpp 与
 #                             Rational.cpp 已在册；双向核对通过）
+#           2026-10-24  rev5  W-L1：登记多精度实数的两个实现 TU
+#                             （BigReal.cpp：类型本体；Convert.cpp：跨类型转换族）
+#                             —— 04 篇 §3 的文件规划表同步补这两行
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -22,6 +25,8 @@ set(XM_SRC_L0_ARITH
     src/Arith/Types/BigInt.cpp
     src/Arith/Types/Rational.cpp
     src/Arith/Types/Fixed.cpp
+    src/Arith/Types/BigReal.cpp
+    src/Arith/Types/Convert.cpp
     )
 
 target_sources(xmath_arith PRIVATE ${XM_SRC_L0_ARITH})

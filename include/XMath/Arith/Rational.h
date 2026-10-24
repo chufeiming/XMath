@@ -66,10 +66,17 @@
  *                    契约 = 相对误差 ≤ 2^-51（实测最坏 1.1072851711074701e-16）；
  *                    值域外 ⇒ XM_DOMAIN；**零分配** ⇒ 公共面不承诺 XM_OOM
  *                    （签名与布局零变更）
+ *      2026-10-24  rev4  M1/M2/M3 整改：`XmRational_ToDouble` **加 `XmErrBound`
+ *                    出参**（03 篇 §8 范式 1：近似值入口必须带；**必填**，NULL ⇒
+ *                    `XM_BAD_PARAM`）；误差界**机器化** rev3 已承诺的上界
+ *                    ＋ **精确档**（V2-003 同口径复核：`p/q` 精确可表示 ⇒ `{0,0}`）
+ *                    ＋ V2-002（**空串**判 `XM_BAD_PARAM`；公共面**零变更** ——
+ *                    原 `@retval` 清单里的「s 为空」本就覆盖空串 ⇒ 零 ABI 漂移）
  *============================================================================*/
 #ifndef XMATH_ARITH_RATIONAL_H
 #define XMATH_ARITH_RATIONAL_H
 
+#include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
 #include "XMath/Arith/BigInt.h"
 
@@ -310,8 +317,9 @@ XmStatus XmRational_MaxBits(int32_t* bits);
  * @brief 有理数转 double（**近似**：相对误差 ≤ 2^-51）。[STABLE]
  * @param[in]  v   有理数句柄。
  * @param[out] out 转换结果（失败时不写）。
+ * @param[out] err 误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；03 篇 §8 范式 1 第 2 条）。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM v 为空或 out 为空。
+ * @retval XM_BAD_PARAM v 为空、out 为空，或 **err 为空**（误差界是**强制契约**的一部分）。
  * @retval XM_UNSUPPORTED 分子或分母超出本层的幅值能力边界（各 ≤ 64 位，
  *                       `XmRational_MaxBits`）。
  * @retval XM_DOMAIN    值域外：真值超出 double 可表示范围（**上溢** ⇒ 舍入后
@@ -320,6 +328,19 @@ XmStatus XmRational_MaxBits(int32_t* bits);
  * @note **可判定的契约**：`v == 0` ⇒ `*out == 0.0`（**正零**，位模式
  *       `0x0000000000000000`）；否则 `|(*out − 真值)| / |真值| ≤ 2^-51`
  *       （真值为 0 的情形已由上一条覆盖）。
+ * @note **误差界的口径**（03 篇 §3.1 / §3.3，**三档**）：① `v == 0`，或 `p/q`
+ *       **精确可表示**（**分母是 2 的幂** 且 **分子的有效位长 ≤ 53**）⇒
+ *       `err = {0, 0}`（**只**表示精确；真误差恒为 0）；② 否则 ⇒ `err.rel = 2^-51`
+ *       （**把本入口已承诺的相对误差上界机器化**，不是新增承诺）、
+ *       `err.abs = 2^-50 × |*out|`（同一上界的绝对形式；因子 2 是安全余量：
+ *       `|*out|` 与真值之差 ≤ ½ ulp ⇒ `2^-50·|*out| ≥ 2^-51·|真值|`）
+ *       ⇒ 两者**各自独立成立**（调用方按 D-22 取宽松者 `max(abs, rel×|值|)`）。
+ * @note **「精确」判据与整数**不同**（2026-10-24 rev4，V2-003 同口径复核）**：f64
+ *       是**二进有理数** ⇒ `p/q` 能在 f64 中精确表示 ⟺ **分母是 2 的幂** 且
+ *       **分子的有效位长 ≤ 53**（有效位 = 剥掉二进制尾随零后的有效数字位；f64 有
+ *       53 位有效尾数）。整数的分母恒为 1 ⇒ 它的判据退化为「有效位长 ≤ 53」
+ *       ⇒ **两条判据不是同一个**（一个多一条「分母是 2 的幂」的前置条件）
+ *       ⇒ **不强行统一**；差异与理由见 04 篇 §5。
  * @note **实现比契约更强**：本入口按**精确整数长除法 + 就近取偶**求值 ⇒ 实测给出
  *       **正确舍入**（round-to-nearest-even）的 double ⇒ 实测最坏相对误差
  *       **1.1072851711074701e-16 ≈ 2^-53.0038**（20 万组随机样本、公开可达域；
@@ -332,10 +353,10 @@ XmStatus XmRational_MaxBits(int32_t* bits);
  *       或 NaN。本入口**不走**该路径。
  * @note **零分配**：本入口**不分配任何内存**（只读分子分母 ⇒ 无 `XM_OOM` 路径 ⇒
  *       公共面因此**不承诺** `XM_OOM`）。
- * @warning 失败时不写 out（调用方可据此断言出参为哨兵值；22 篇 §3.1）。
+ * @warning 失败时不写 out 与 err（调用方可据此断言出参为哨兵值；22 篇 §3.1）。
  * @see XmBigInt_ToDouble(), XmRational_NumDen()
  */
-XmStatus XmRational_ToDouble(const XmRational v, double* out);
+XmStatus XmRational_ToDouble(const XmRational v, double* out, XmErrBound* err);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -311,4 +311,54 @@ XmStatus XmI_BigIntMakeHandle(XmBigIntRep* rep, XmBigInt* out);
 } /* namespace arith */
 } /* namespace xm */
 
+/* ── 多精度实数（04 篇 §2.1 的第四种精确值类型）─────────────────────────────
+ *
+ * 追加说明（2026-10-24，W-L1）：本块**只追加**、不改动既有内容（有序数与有理数
+ * 的 Rep 与助手一字未动）⇒ 既有类型的内部布局与行为零变更。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+namespace xm {
+namespace arith {
+
+/// 多精度实数的公共精度上限（位）：**53**
+/// @note 这是**能力边界**，不是待补的 bug（04 篇 §4.3 纪律 6 / §4.3 能力边界表）。
+///       MPFR 后端本轮**未落地**（`src/Arith/Backend/BigRealMpfr.cpp` 不在本批）
+///       ⇒ 本构型按 03 篇 §7「MPFR 缺后端时退回 f64」落地：实际精度 53 位。
+///       `XmBigReal_MaxPrecision` 报告的就是它 ⇒ 降级**可预知**（纪律 5 第 3 条）。
+constexpr int32_t kXmIBigRealMaxPrec = 53;
+
+/// 多精度实数的最小精度（位）：2（04 篇 §2.1 的不变量 `prec ≥ 2`）
+constexpr int32_t kXmIBigRealMinPrec = 2;
+
+/// 多精度实数的尾数字数（按精度导出）：`(prec + 63) / 64`
+/// @note Rep 的布局**不含字数字段**（04 篇 §2.2 的 `XmBigRealRep` 只有 sign /
+///       prec / exp2 / limbs / rnd）⇒ 字数由精度唯一确定 ⇒ 零歧义。
+constexpr int32_t XmI_BigRealWords(int32_t prec)
+{
+    return (prec + 63) / 64;
+}
+
+/// 多精度实数内部表示：符号 + 精度 + 二进制指数 + 尾数 + 舍入模式 + 降级标志
+/// @note 值 = `sign × (limbs 表达的 p 位小数) × 2^exp2`，即
+///       `sign × M × 2^(exp2 - p)`（M 为 p 位整数，最高字最高位为 1）。
+/// @note **精度与舍入模式随值携带**（04 篇 §2.4 第 2 条）⇒ 无全局可变状态
+///       ⇒ 同一输入 + 同一精度 ⇒ 同一结果（03 篇 §6 的位级可复现）。
+/// @note **降级标志 `degraded`**（2026-10-24 rev5，W-L1 的 M2 整改追加）：该值曾经
+///       被请求过**超过本构型上限**的精度（> 53 位）而按上限（53 位）计算 ⇒ 其
+///       「请求的精度」与「实际精度」不一致 ⇒ 误差界**无一般性上界**
+///       （03 篇 §3.3 的「误差界未知」出口 ⇒ `{+inf,+inf}`）。⚠ 该标志是**值的历史**
+///       而不是**值的性质**：降级后若调用方再按可满足的精度重设（`SetPrec(p ≤ 53)` /
+///       `SetPrecExact(p ≤ 53)`），标志即清除 ⇒ 误差界回到有限档。
+struct XmBigRealRep {
+    int8_t sign;     ///< -1 / 0 / +1（0 表示数值为零；本类型**不存在 -0**）
+    int32_t prec;    ///< 有效位精度 p（bit），恒 ≥ 2
+    int64_t exp2;    ///< 二进制指数：值 = sign × 0.mantissa × 2^exp2
+    uint64_t* limbs; ///< 尾数，p 位，最高位规范化置 1（小端序，64 位字）
+    int8_t rnd;      ///< 舍入模式（XmRnd；随值携带）
+    int8_t degraded; ///< 0/1：1 = 精度曾被降级（请求 > 53 位、实际按 53 位算）
+};
+
+} /* namespace arith */
+} /* namespace xm */
+
 #endif /* XMATH_ARITH_INTERNAL_TYPES_H */
