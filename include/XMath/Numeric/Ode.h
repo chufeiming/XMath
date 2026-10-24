@@ -212,6 +212,7 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
  * @param[out] err  误差上界；成功时恒被写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM r / y / err 为空，或 r->n <= 0。
+ * @retval XM_INVALID_STATE 结果对象的稠密输出状态（`dense`）为空，无可插值状态。
  * @retval XM_DOMAIN    t 不在最后一步的时间跨度内。
  * @retval XM_NUMERIC   插值过程中出现非有限值。
  * @note **稠密输出的形态由求解格式决定**：① `XM_ODE_RK45` ⇒ **三次 Hermite**

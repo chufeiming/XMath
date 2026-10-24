@@ -151,6 +151,7 @@ XmStatus XmNumeric_ChebyshevNodesGauss(int32_t n, double* x, double* w, XmErrBou
  * @param[out] err   误差上界；成功时恒被写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM n < 1，或 c / value / err 为空指针。
+ * @retval XM_NUMERIC    Clenshaw 递推产生非有限中间量（数值不可判定）。
  * @note `err` 只含**递推求值本身的舍入**（E1，量级 ~n·u·Σ|c_j|）；
  *       **不含**系数的逼近误差（那属调用方的数据/建模问题，03 篇 §3.2 的 E6）。
  * @see XmNumeric_ChebyshevNodesGauss()
