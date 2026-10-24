@@ -48,6 +48,24 @@
  *                        `n·p <= 30`）—— BTPE **本层未实现**（12 篇 §7.5 偏离
  *                        登记第 3 条已写明），原文属**未落地的承诺**，按 01 篇
  *                        §9 第 1 条订正。
+ *      2026-10-24  rev3  **补登记 `XM_DOMAIN` / `XM_NUMERIC`**（26 篇 A-144 的
+ *                        反向判据 `--bidir` 命中本文件 15 条 ⇒ 逐条判读后确认
+ *                        **真缺口 12 条**）：`Uniform` / `LogUniform` / `Triangular` /
+ *                        `Normal` / `Exponential` / `Gamma` 各补 `XM_DOMAIN`
+ *                        （参数为 ±Inf ⇒ 值域外）；`Normal` / `Exponential` /
+ *                        `Gamma` 另补 `XM_NUMERIC`（`mean + sigma·样本` /
+ *                        `scale·样本` 溢出）；`Bernoulli` / `Binomial` / `Poisson`
+ *                        各补 `XM_DOMAIN`（概率 / 均值为 ±Inf）⇒ **写清触发条件**。
+ *                        ⚠ 另**订正** `Uniform` 的一处 `@warning`：原文写「`high`
+ *                        为 +Inf 时结果必为 +Inf」，实现实为 `XM_DOMAIN`（±Inf 不
+ *                        在定义域内）⇒ 按 01 篇 §9 第 1 条订正（诚实登记）。
+ *                        ★ 另有 **3 条判为静态可达性过近似 ⇒ 不补**：`StandardNormal`
+ *                        的 `XM_DOMAIN` / `XM_NUMERIC`（本入口固定 mean=0、sigma=1
+ *                        ⇒ 两个分支均不可达）、`Multinomial` 的 `XM_DOMAIN`（逐类
+ *                        条件概率恒有限 ⇒ 被调二项入口的 ±Inf 分支不可达）⇒
+ *                        **公共面不承诺**这三个码（补登记就是扩大承诺面 —— 26 篇
+ *                        A-144 / 28 篇 D-81 反向风险 ①）⇒ ⇒ **纯注释变更 ⇒ 公共
+ *                        API 签名与 ABI 零漂移**。
  *============================================================================*/
 #ifndef XMATH_STATS_DISTRIBUTION_H
 #define XMATH_STATS_DISTRIBUTION_H
@@ -69,11 +87,12 @@ extern "C" {
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、high < low、或参数为 NaN。
+ * @retval XM_DOMAIN      low 或 high 为 ±Inf（±Inf 不在闭区间均匀分布的定义域内）。
  * @note `low == high` 返回该常量（**不得**除零）。
  * @note 均匀数的生成公式为 `u = (bits >> 11) × 2⁻⁵³`（精确、无舍入），
  *       再按 `low + (high − low)·u` 线性映射。
- * @warning `high` 为 +Inf 时结果必为 +Inf（不在本入口的定义域内）⇒ 调用方
- *          应先做域检查。
+ * @warning `low` 或 `high` 为 ±Inf 时返回 `XM_DOMAIN`（不在本入口的定义域内）
+ *          ⇒ 调用方应先做域检查。
  * @see XmStats_LogUniform(), XmStats_Triangular()
  */
 XmStatus XmStats_Uniform(XmStatsGenerator* g, double low, double high, double* out);
@@ -87,6 +106,7 @@ XmStatus XmStats_Uniform(XmStatsGenerator* g, double low, double high, double* o
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、low <= 0、high < low、或参数为 NaN。
+ * @retval XM_DOMAIN      low 或 high 为 ±Inf（±Inf 不在对数均匀分布的定义域内）。
  * @note 采样在**对数域**做线性插值 ⇒ 覆盖多个十进制量级时仍保持均匀密度。
  * @see XmStats_Uniform()
  */
@@ -103,6 +123,7 @@ XmStatus XmStats_LogUniform(XmStatsGenerator* g, double low, double high, double
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、high < low、mode ∉ [low, high]、
  *                        或参数为 NaN。
+ * @retval XM_DOMAIN      low / mode / high 任一为 ±Inf（±Inf 不在三角分布的定义域内）。
  * @note `low == high` 返回该常量。
  * @see XmStats_Uniform()
  */
@@ -118,6 +139,9 @@ XmStatus XmStats_Triangular(XmStatsGenerator* g, double low, double mode, double
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、sigma <= 0、或参数为 NaN。
+ * @retval XM_DOMAIN      mean 或 sigma 为 ±Inf（±Inf 不在正态分布的定义域内）。
+ * @retval XM_NUMERIC    `mean + sigma·样本` 溢出（如 mean 与 sigma 同为 1e308
+ *                        量级 ⇒ 结果超出 f64 量程；失败时不写出参）。
  * @note 尾部（|x| > 约 2.9σ）由**精确的尾部采样器**处理（指数提议 + 拒绝），
  *       不用 Box–Muller 的三角函数 ⇒ 尾部不损失精度、也不引入拒绝循环失控。
  * @note 正态样本的**分位数**与矩由本层自研检验核对（测试套件自带卡方对账）。
@@ -133,6 +157,9 @@ XmStatus XmStats_Normal(XmStatsGenerator* g, double mean, double sigma, double* 
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针。
  * @note 与 `XmStats_Normal(g, 0, 1, out)` 逐位相同（同一条采样路径）。
+ * @note 本入口固定 mean = 0、sigma = 1 ⇒ **不返回** `XM_DOMAIN`（±Inf 参数分支
+ *       不可达）与 `XM_NUMERIC`（结果恒为标准正态样本，恒有限）⇒ 公共面**不承诺**
+ *       这两个码（26 篇 A-144 逐条判读结论，见本波交付报告）。
  * @see XmStats_Normal()
  */
 XmStatus XmStats_StandardNormal(XmStatsGenerator* g, double* out);
@@ -145,6 +172,9 @@ XmStatus XmStats_StandardNormal(XmStatsGenerator* g, double* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、scale <= 0、或参数为 NaN。
+ * @retval XM_DOMAIN      scale 为 ±Inf（±Inf 不在指数分布的定义域内）。
+ * @retval XM_NUMERIC    `scale·样本` 溢出（如 scale = DBL_MAX 且样本 > 1 ⇒ 结果
+ *                        超出 f64 量程；失败时不写出参）。
  * @note 尾部由**精确的逆 CDF**（`x = r − ln(1−u)`）处理 ⇒ 尾部无偏。
  * @see XmStats_Gamma()
  */
@@ -159,6 +189,9 @@ XmStatus XmStats_Exponential(XmStatsGenerator* g, double scale, double* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、shape <= 0、scale <= 0、或参数为 NaN。
+ * @retval XM_DOMAIN      shape 或 scale 为 ±Inf（±Inf 不在伽马分布的定义域内）。
+ * @retval XM_NUMERIC    `scale·样本` 溢出（如 scale = DBL_MAX 且样本 > 1 ⇒ 结果
+ *                        超出 f64 量程；失败时不写出参）。
  * @note `shape < 1` 走"提升形状 + 幂变换"路径（Boost 法）；`shape >= 1` 走
  *       Marsaglia–Tsang 接受–拒绝法（内部复用标准正态）⇒ 覆盖 `shape < 1` 的
  *       小形状路径。
@@ -176,6 +209,7 @@ XmStatus XmStats_Gamma(XmStatsGenerator* g, double shape, double scale, double* 
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、p ∉ [0,1]、或 p 为 NaN。
+ * @retval XM_DOMAIN      p 为 ±Inf（±Inf 不在伯努利分布的定义域内）。
  * @note `p == 0` 恒返回 0、`p == 1` 恒返回 1（不消耗随机数之外的状态）。
  * @see XmStats_Binomial()
  */
@@ -190,6 +224,7 @@ XmStatus XmStats_Bernoulli(XmStatsGenerator* g, double p, int32_t* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、n < 0、p ∉ [0,1]、或 p 为 NaN。
+ * @retval XM_DOMAIN      p 为 ±Inf（±Inf 不在二项分布的定义域内）。
  * @note 先对称化取 `q = min(p, 1−p)`（则 `q <= 0.5`）：`n·q <= 500` 走**精确
  *       反演**（递推比值，不连乘、不下溢）；`n·q > 500` 走**正态近似 + 连续性
  *       校正 + 一阶 Cornish–Fisher 偏度修正** ⇒ 大 n 下不连乘。
@@ -208,6 +243,7 @@ XmStatus XmStats_Binomial(XmStatsGenerator* g, int64_t n, double p, int64_t* out
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          采样成功。
  * @retval XM_BAD_PARAM   g/out 为空指针、lambda < 0、或 lambda 为 NaN。
+ * @retval XM_DOMAIN      lambda 为 ±Inf（±Inf 不是有限的泊松参数）。
  * @note 小 lambda（< 10）用**递推连乘**（乘积在 1 附近，不下溢）；大 lambda
  *       用 **PTRS**（Hörmann 变换拒绝法）⇒ 大 lambda 下不连乘、不溢出。
  * @note 期望 `E[X] = lambda`、方差 `Var = lambda`（测试套件按此对账）。
@@ -229,6 +265,9 @@ XmStatus XmStats_Poisson(XmStatsGenerator* g, double lambda, int64_t* out);
  * @retval XM_BAD_PARAM   g/counts 为空指针、n < 0、nvals < 1、pvals 为空指针、
  *                        或任一 pvals < 0。
  * @note 实现为**逐类二项**（条件二项）⇒ 与二项族共用同一条已验证路径。
+ * @note 逐类条件二项的概率 `p_i / 剩余概率质量` **恒有限**（概率向量之和须为 1
+ *       且 `|Σp − 1| ≤ 1e-8` ⇒ 每类 `p_i ≤ 1 + 1e-8`、剩余概率质量为正 ⇒ 二者
+ *       之商不溢出）⇒ 被调二项入口的 ±Inf 分支不可达 ⇒ **不返回** `XM_DOMAIN`。
  * @note ⚠ `err` **只含数值误差**（归一化的舍入上界），**不含抽样误差**
  *       （12 篇 §4.7 的区分：抽样误差不是"界"，不得塞进 `XmErrBound`）。
  * @see XmStats_Binomial()

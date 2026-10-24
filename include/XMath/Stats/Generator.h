@@ -75,6 +75,12 @@
  *                        钉成可执行的证伪器。⚠ **同头另有一处 `XM_UNSUPPORTED`
  *                        承诺（`XmStats_CsprngFill`：本平台无可用的 OS CSPRNG 入口）
  *                        不在本次撤回范围** —— 那是**真实可达**的路径，不得连坐。
+ *      2026-10-24  rev5  **补登记 `XM_UNSUPPORTED`**（26 篇 A-144 的反向判据
+ *                        `--bidir` 命中本文件 2 条 ⇒ 逐条判读确认**真缺口 2 条**）：
+ *                        `XmStats_BitGenJump` / `XmStats_BitGenLongJump` 各补 1 条
+ *                        `@retval XM_UNSUPPORTED`，写清触发条件（kind 为
+ *                        `XM_BITGEN_SPLITMIX64` ⇒ 播种器不提供子流 / 长流跳跃）
+ *                        ⇒ **纯注释变更 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #ifndef XMATH_STATS_GENERATOR_H
 #define XMATH_STATS_GENERATOR_H
@@ -212,6 +218,8 @@ XmStatus XmStats_BitGenAdvance(XmStatsBitGenerator* bg, uint64_t delta);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          跳跃成功。
  * @retval XM_BAD_PARAM   bg 为空指针、kind 非法、或 structSize 不匹配。
+ * @retval XM_UNSUPPORTED 发生器 kind 为 `XM_BITGEN_SPLITMIX64`（SplitMix64 是
+ *                         **播种器**，不提供子流跳跃；失败时不写出参）。
  * @note **步长随 kind 而定**：PCG64/DXSM 为 2³² 步（`XM_STATS_JUMP_STRIDE_PCG64`）；
  *       xoshiro256++ 为 2¹²⁸ 步；Philox-4x64 为直接改计数器（任意 offset）。
  * @note **碰撞概率**：n 条子流互相碰撞的概率约 `n²·2⁻¹²⁸`（n = 2³² 时约 2⁻⁶⁴）
@@ -230,6 +238,8 @@ XmStatus XmStats_BitGenJump(XmStatsBitGenerator* bg, uint64_t n);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK          跳跃成功。
  * @retval XM_BAD_PARAM   bg 为空指针、kind 非法、或 structSize 不匹配。
+ * @retval XM_UNSUPPORTED 发生器 kind 为 `XM_BITGEN_SPLITMIX64`（SplitMix64 是
+ *                         **播种器**，不提供长流跳跃；失败时不写出参）。
  * @note xoshiro256++ 的长跳步长为 2¹⁹² 步（普通跳为 2¹²⁸ 步）；PCG64/DXSM 的
  *       长跳步长为 2⁶⁴ 步 ⇒ `long_jump(n)` ≡ `jump(n·2³²)`（同源、长步长）。
  * @note 碰撞概率同 `jump`：`n²·2⁻¹²⁸`，**非绝对隔离**。
