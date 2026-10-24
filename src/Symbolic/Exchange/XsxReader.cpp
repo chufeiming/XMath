@@ -20,15 +20,29 @@
  *
  *      **R4 零标准库动态容器**：临时的孩子数组经 Core 的分配原语增长（与 L9 的
  *      图同款纪律）⇒ 分配失败可报告为 XM_OOM，而不是进程终止。
+ *
+ *      **R5 adopt 是「接管」：创建者必须归还自己那一份引用**：`XmI_NodeAdoptChildren`
+ *      对每个孩子 +1（那是**父节点**那一份，Ir.hpp 不变量 ③）⇒ 解析器作为
+ *      **创建者**持有的那一份（`XmI_NodeAlloc` 时置 1）**必须自己归还**，否则
+ *      每个孩子都多留一份引用 ⇒ 子树的引用计数永远归不了零 ⇒ 泄漏（**树照常
+ *      可用、结果照常正确 ⇒ 普通构建下完全隐形**）。同理 `XmI_KidListReset` 只
+ *      释放**孩子数组**，**不**释放节点本身 ⇒ 成功路径必须走
+ *      `XmI_KidListReleaseAll`（释放列表里全部节点再清数组）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、arith/rational、symbolic/expr、symbolic/ir、
  *           symbolic/internal（Ir.hpp）
  *  导出:   XmSym_ImportXsx
- *  不变量: ① 解析成功 ⇒ 树的结构与文本一一对应；② 失败 ⇒ 无任何节点残留
+ *  不变量: ① 解析成功 ⇒ 树的结构与文本一一对应；② 失败 ⇒ 无任何节点残留；
+ *          ③ 解析成功 ⇒ 解析器归还了自己持有的每个孩子的那一份引用
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WE：L2 符号代数对接层落地 —— XSX 反序列化）
+ *      2026-10-24  rev2  **修引用计数失衡**（ASan address 构型实测泄漏）：
+ *                         四个 adopt 点（`ParseNary` / `ParseFuncNode` /
+ *                         `ParseCallNode` / `ParsePowNode`）在 adopt 成功后
+ *                         **没有归还创建者自己那一份引用** ⇒ 每个孩子多留一份
+ *                         ⇒ 子树永不归零（R5）
  *============================================================================*/
 #include "XMath/Symbolic/IR.h"
 
@@ -329,7 +343,10 @@ XmStatus XmI_ParseNary(XmI_Parser& p, XmSymKind kind, XmSymExprOpaque** out)
         XmI_KidListReleaseAll(list);
         return st;
     }
-    XmI_KidListReset(list);
+    /* adopt 是「**接管**」：每个孩子 +1（父节点那一份）⇒ 解析器自己那一份
+     * **必须在此归还**，否则每个孩子都多留一份引用 ⇒ 子树永远归零不了
+     * （Ir.hpp 不变量 ③「父节点持有每个孩子的一份引用」）。 */
+    XmI_KidListReleaseAll(list);
     *out = node;
     return XM_OK;
 }
@@ -375,6 +392,10 @@ XmStatus XmI_ParsePowNode(XmI_Parser& p, XmSymExprOpaque** out)
         XmI_NodeRelease(exponent);
         return st;
     }
+    /* adopt 之后归还解析器自己那一份引用（Ir.hpp 不变量 ③；理由同上）。
+     * ⚠ `base` 的引用在 adopt 前是 1（解析器持有）⇒ 归还是 −1 而不是释放子树
+     *   ——父节点自己那一份由父节点在释放时归还。 */
+    XmI_NodeRelease(base);
     XmI_NodeRelease(exponent);
     *out = node;
     return XM_OK;
@@ -418,7 +439,8 @@ XmStatus XmI_ParseFuncNode(XmI_Parser& p, XmSymExprOpaque** out)
         XmI_KidListReleaseAll(list);
         return st;
     }
-    XmI_KidListReset(list);
+    /* adopt 之后归还解析器自己那一份引用（Ir.hpp 不变量 ③；理由同上） */
+    XmI_KidListReleaseAll(list);
     *out = node;
     return XM_OK;
 }
@@ -456,7 +478,8 @@ XmStatus XmI_ParseCallNode(XmI_Parser& p, XmSymExprOpaque** out)
         XmI_KidListReleaseAll(list);
         return st;
     }
-    XmI_KidListReset(list);
+    /* adopt 之后归还解析器自己那一份引用（Ir.hpp 不变量 ③；理由同上） */
+    XmI_KidListReleaseAll(list);
     *out = node;
     return XM_OK;
 }

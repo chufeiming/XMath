@@ -200,7 +200,12 @@ constexpr double kCiGammaLo = -4.942915152430645100204979641111e-18;
 /// @param[in] absExtra 绝对误差项（截断余项或求积差）
 /// @param[in] rel 相对误差项
 /// @param[in] value 求得的值
-/// @return 误差界（|真值 − 值| ≤ abs + rel·|值|）
+/// @return 误差界（`abs` 与 `rel` **各自独立**是上界：`abs` 界 `|真值 − 值| ≤ abs`、
+///         `rel` 界 `|真值 − 值| ≤ rel·|值|`；调用方判定按 **D-22** **取宽松者**
+///         ⇒ **有效上界 = max(abs, rel·|值|)**，03 篇 §3.1）
+/// ⚠ 2026-10-24 订正（V-7 复核：原式与 D-22 组合语义冲突）：原写
+///   `|真值 − 值| ≤ abs + rel·|值|`（**加法式**）—— 加法式比 D-22 的 max 式**更严**，
+///   把它写成"本库承诺的精度"会与 03 篇 §3.1 的组合语义相悖 ⇒ ⇒ **改为 D-22 口径**。
 XmErrBound MakeBound(double absExtra, double rel, double value)
 {
     XmErrBound b;

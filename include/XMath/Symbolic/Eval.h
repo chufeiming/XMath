@@ -16,15 +16,15 @@
  *      **R2 f64 求值与精确入口共用同一份实现**：f64 路径 = 「精确有理求值」+
  *      「一次转换」⇒ 覆盖边界与 `XmSym_EvaluateRational` **完全一致**（不让两个
  *      入口的语义分叉）。转换**必须**走 L0-Arith 的公共入口
- *      `XmRational_ToDouble`（02 篇 §4.1 单一实现点）⇒ 本层**不自研**第二份
- *      「有理数 → double」。
+ *      `XmRational_ToDouble`（**D-13 单一实现点原则**：05 篇 §4.4、26 篇 §3.6 C4）
+ *      ⇒ 本层**不自研**第二份「有理数 → double」。
  *
  *      **R2b f64 路径的误差界由「契约」推导**：该转换的契约是相对误差上界
  *      `|v − q| / |q| ≤ 2^-51`（真值 q、结果 v）⇒ 推出 `|v − q| ≤ |v| · 2^-50`
- *      ⇒ 本入口给 `err.abs = |v| · 2^-50`、`err.rel = 2^-50`（真值为零时取 0），
- *      可判定性恒为 `XM_CERT_BOUNDED`（**不是** `XM_CERT_EXACT`，**不是**
- *      `XM_CERT_UNVERIFIED`）。⚠ **不得**用转换后的 double 再算一遍误差来「验证」
- *      这个界（那是自我确认，零判据力）。
+ *      ⇒ 本入口给 `err.abs = |v| · 2^-50`、`err.rel = 2^-50`（真值为零时取 0）。
+ *      **可判定性分两档（03 篇 §3.1 强制）**：**真值为零 ⇒ `XM_CERT_EXACT`**；
+ *      **真值非零 ⇒ `XM_CERT_BOUNDED`**。⚠ 不得**用转换后的 double 再算一遍
+ *      误差来「验证」这个界（那是自我确认，零判据力）。
  *
  *      **R3 可判定号通道在 FLINT 缺席时恒定拒绝**：`XmSym_ExactEquality` 依赖
  *      FLINT `ca` 的精确实数模型（06 篇 §4.5）⇒ 后端未编入时返回
@@ -37,7 +37,8 @@
  *  依赖:   core/status、core/precision、arith/rational、symbolic/expr
  *  导出:   XmVarBinding、XmSym_EvaluateRational、XmSym_Evaluate、XmSym_ExactEquality
  *  不变量: ① 精确求值成功 ⇒ cert == XM_CERT_EXACT 且结果是既约分数；
- *          ② f64 求值成功 ⇒ cert == XM_CERT_BOUNDED 且误差界满足 03 篇 §3.1；
+ *          ② f64 求值成功 ⇒ cert == XM_CERT_EXACT（真值为零）或 XM_CERT_BOUNDED
+ *              （真值非零），且误差界满足 03 篇 §3.1；
  *          ③ 恒定拒绝入口**不读**入参、**不写**出参（e == NULL 亦安全）；
  *          ④ 失败路径不改写任何出参（22 篇 §3.1）
  *  线程:   reentrant（无共享可变状态）
@@ -47,6 +48,27 @@
  *      2026-10-23  rev2  **f64 入口解除恒定拒绝**（R7-WE f64 波次）：L0-Arith 的
  *                         `XmRational_ToDouble` 已交卷验收 ⇒ 本入口接上转换，
  *                         误差界由契约推导，cert = XM_CERT_BOUNDED（**签名零变更**）
+ *      2026-10-24  rev3  **零值分支的 cert 订正**（28 篇 D-72 ③/④ 的上游订正，
+ *                         负责人裁定）：真值为零 ⇒ `cert = XM_CERT_EXACT`（**签名
+ *                         零变更**，只改档位判定与本文档）；真值非零 ⇒ 仍为
+ *                         `XM_CERT_BOUNDED`。**依据**：03 篇 §3.1「两者皆 0 表示
+ *                         精确」「**上界为 0 的充要条件是『可判定为精确』**」+
+ *                         `XmRational_ToDouble` 的契约「`v == 0` ⇒ `*out == 0.0`
+ *                         （正零）」⇒ 零值时转换**零误差** ⇒ 可判定为精确。
+ *      2026-10-24  rev4  **引用订正**：「（02 篇 §4.1 单一实现点）」**引错** ——
+ *                         02 篇 §4.1 是「**跨路权的固定接口**」；「单一实现点
+ *                         原则」是 **D-13**（05 篇 §7.3 纪律 15、26 篇 §3.6 C4）
+ *                         ⇒ 改为引 D-13（**原句保留在本记录里，不静默改写**）
+ *      2026-10-24  rev5  **引用订正（第二次，V-7 复核）**：rev4 记录的出处
+ *                         「（05 篇 §7.3 纪律 15、26 篇 §3.6 C4）」**引错** ——
+ *                         05 篇 §7.3 是「**契约偏离登记**」（四条偏离，与单一实现
+ *                         点无关）；「单一实现点原则」的原文在 **05 篇 §4.4**
+ *                         （该节「纪律 15」的第 ① 条，见
+ *                         `05_L1数论多项式与有限域设计.md:399-400`）⇒ **改为引
+ *                         05 篇 §4.4**（**26 篇 §3.6 C4 那一半不动**）；本盒式头
+ *                         R2 正文的出处同步改为「（**D-13 单一实现点原则**：05 篇
+ *                         §4.4、26 篇 §3.6 C4）」。**rev4 的原句逐字保留在本
+ *                         记录里，不静默改写**。
  *============================================================================*/
 #ifndef XMATH_SYMBOLIC_EVAL_H
 #define XMATH_SYMBOLIC_EVAL_H
@@ -99,7 +121,8 @@ XmStatus XmSym_EvaluateRational(const XmSymExpr e, const XmVarBinding* binds, in
  * @param[in]  nbind 绑定个数（不得为负；大于 0 时 binds 不得为空）。
  * @param[out] value f64 结果（失败时不写）。
  * @param[out] err   误差界（失败时不写）。
- * @param[out] cert  可判定性（成功时恒为 XM_CERT_BOUNDED；失败时不写）。
+ * @param[out] cert  可判定性（真值为零 ⇒ XM_CERT_EXACT；真值非零 ⇒
+ *                   XM_CERT_BOUNDED；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM e / value / err / cert 为空；nbind < 0；nbind > 0 而 binds
  *                    为空；表达式含**变量节点**（不是常量子式）。
@@ -110,13 +133,20 @@ XmStatus XmSym_EvaluateRational(const XmSymExpr e, const XmVarBinding* binds, in
  *                        可表示范围（**由 `XmRational_ToDouble` 的失败码原样传播**）。
  * @note **覆盖边界与 `XmSym_EvaluateRational` 完全一致**（两个入口共用同一份精确
  *       求值实现）⇒ 仅**常量子式**（无自由变量）+ 有理常量 + **整次幂**可求值。
- * @note **转换走 L0-Arith 的公共入口** `XmRational_ToDouble`（02 篇 §4.1 单一
- *       实现点）⇒ 本层**不自研**第二份「有理数 → double」。
+ * @note **转换走 L0-Arith 的公共入口** `XmRational_ToDouble`（**D-13 单一实现点
+ *       原则**）⇒ 本层**不自研**第二份「有理数 → double」。
  * @note **误差界由契约推导**（不是观测反推）：该转换的契约给
  *       `|v − q| / |q| ≤ 2^-51`（真值 q、结果 v）⇒ 推出 `|v − q| ≤ |v| · 2^-50`
  *       ⇒ 本入口给 `err.abs = |v| · 2^-50`、`err.rel = 2^-50`（真值为零时取 0）。
- * @note `cert == XM_CERT_BOUNDED`：**不是** `XM_CERT_EXACT`（f64 结果不精确），
- *       **不是** `XM_CERT_UNVERIFIED`（本路径的误差界**可证**）。
+ * @note **可判定性分两档**（03 篇 §3.1）：**真值为零 ⇒ `XM_CERT_EXACT`** ——
+ *       本路径的值是**精确有理数**，而 `XmRational_ToDouble` 的契约明写
+ *       「`v == 0` ⇒ `*out == 0.0`（**正零**）」（`XMath/Arith/Rational.h`
+ *       的「可判定的契约」）⇒ **转换零误差** ⇒ 真值恰为 0 时 f64 结果**就是**
+ *       真值本身 ⇒ **可判定为精确**；且 03 篇 §3.1 的组合语义「有效上界 =
+ *       max(abs, rel × |value|)」在零值时给出有效上界 0 ⇒「**上界为 0 的充要
+ *       条件是『可判定为精确』**」**强制**这一档（不能用「把 rel 取非零」规避）。
+ *       **真值非零 ⇒ `XM_CERT_BOUNDED`**：**不是** `XM_CERT_EXACT`（f64 结果
+ *       不精确）、**不是** `XM_CERT_UNVERIFIED`（本路径的误差界**可证**）。
  * @note **本版不做变量替换**：常量子式的定义是「不含任何变量节点」⇒ 含变量的
  *       表达式一律 `XM_BAD_PARAM`；`binds` 形参只校验其形状，不参与求值。
  * @warning 失败时**不写** `value` / `err` / `cert` 三个出参（22 篇 §3.1）：调用方

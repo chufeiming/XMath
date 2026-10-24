@@ -26,11 +26,23 @@
  *      换算到 long double（64 位尾数）后的真值 ⇒ 参照自身的相对误差 ≤ 2^-64，
  *      比被测路径的 2^-53 小 11 个数量级 ⇒ 「实际误差 ≤ err.abs」这条判定**有
  *      判别力**；**不用**被测路径再算一遍误差（自我确认 = 零判据力）。
+ *
+ *      **R6 引用计数守恒必须有一条**不依赖消毒器**的判据**：引用计数失衡
+ *      （父节点多持一份、或创建者 adopt 之后多留一份）在**普通构建**下是
+ *      **隐形**的 —— 树照常可用、结果照常正确 ⇒ 只有消毒器档才看得见。本套件
+ *      用层内的**活节点计数器**（`XmI_NodeLiveCount`）把这类缺陷变成**普通
+ *      构建下就能红**的断言：「解析 N 个表达式并全部释放 ⇒ 计数回到基线」。
+ *      同款手法覆盖早退路径的整数句柄（`XmI_LiveBigIntCount`）。
+ *
+ *      **R7 浮点相等一律走**逐字节比对**：本仓禁浮点 `==`（22 篇 §4）⇒ 期望值
+ *      与实测值都用 `SameBytes` 比**位模式**（`err.abs` / `err.rel` 的期望值是
+ *      契约推导出来的**常量**，位模式唯一）；「> 0」这类序关系用普通比较。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Symbolic/Symbolic.h、XMath/Arith/Rational.h、
  *           XMath/Core/Mem.h、Symbolic/Internal/Ir.hpp（白盒断言）
  *  导出:   XmTest_Symbolic_Run
- *  不变量: ① 失败路径不写任何出参；② 分配失败注入用 RAII 守卫还原
+ *  不变量: ① 失败路径不写任何出参；② 分配失败注入用 RAII 守卫还原；
+ *          ③ 释放后**活节点计数回到基线**（引用计数配平）
  *  线程:   单线程（测试工具；`XmMem_SetAllocator` 是进程级写）
  *------------------------------------------------------------------------------
  *  变更:
@@ -38,6 +50,12 @@
  *      2026-10-23  rev2  f64 求值用例组由「恒定拒绝」改为**真实求值**（R7-WE f64
  *                         波次）：正例（逐位 + 契约推导的误差界 + 可判定性）、
  *                         负例（逐字节守值）、1000 组性质测试
+ *      2026-10-24  rev3  增补**白盒守恒守卫**（`RunAccounting`）：活节点计数与
+ *                         活整数句柄计数 ⇒ 引用计数失衡 / 早退路径漏释放在
+ *                         **普通构建**下即可红（R6）
+ *      2026-10-24  rev4  增补 **D-72 零值 cert 档位**用例组（`RunF64CertTier`）：
+ *                         零值 ⇒ EXACT（03 篇 §3.1「上界为 0 ⇒ 可判定为精确」）、
+ *                         非零值 ⇒ BOUNDED、失败路径三出参**打包逐字节**守值
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -938,6 +956,7 @@ void RunF64Eval(xmt::Case& c)
                 "锚点 37：绝对误差界 = |v| · 2^-50（由转换契约推导）");
         c.Check(SameBytes(&err.rel, &expectRel, sizeof(double)),
                 "锚点 37：相对误差界 = 2^-50（由转换契约推导）");
+        c.Check(err.abs > 0.0, "D-72：非零值的绝对误差界 > 0（上界非零 ⇒ 不得报 EXACT）");
         const long double actual = ActualError(value, Rat{1, 3});
         c.Check(actual <= static_cast<long double>(err.abs),
                 "锚点 4：实际误差落在 err.abs 界内（long double 独立参照）");
@@ -966,7 +985,7 @@ void RunF64Eval(xmt::Case& c)
         XmSym_Release(base);
     }
 
-    /* ── 正例 ③：零 ⇒ 正零、界为 0 ── */
+    /* ── 正例 ③：零 ⇒ 正零、界为 0、可判定性为 EXACT ── */
     {
         XmRational zero = MakeRat(0, 1);
         XmSymExpr konst = nullptr;
@@ -980,6 +999,7 @@ void RunF64Eval(xmt::Case& c)
         c.Check(SameBytes(&value, &posZero, sizeof(double)), "f64 求值：零的结果是**正零**（位模式全 0）");
         c.Check(SameBytes(&err.abs, &zeroBound, sizeof(double)), "锚点 37：零的绝对误差界 = 0");
         c.Check(SameBytes(&err.rel, &zeroBound, sizeof(double)), "锚点 37：零的相对误差界 = 0");
+        c.Check(cert == XM_CERT_EXACT, "D-72：零值的可判定性是 EXACT（上界为 0 ⇒ 可判定为精确）");
         XmRational_Release(zero);
         XmSym_Release(konst);
     }
@@ -1094,8 +1114,23 @@ void RunF64Eval(xmt::Case& c)
                 XmSym_Release(e);
                 continue;
             }
-            if (cert != XM_CERT_BOUNDED) {
+            /* 可判定性分两档（03 篇 §3.1）：真值为零 ⇒ EXACT（上界为 0 ⇒ 可判定
+             * 为精确）；真值非零 ⇒ BOUNDED。⚠ 期望值由**手算**的有理数给出，
+             * 不看被测路径的 cert ⇒ 判据有判别力。 */
+            const bool   isZero = (expect.num == 0);
+            const XmCert wantCert = isZero ? XM_CERT_EXACT : XM_CERT_BOUNDED;
+            if (cert != wantCert) {
                 ++certViolations;
+            }
+            const double wantRel = isZero ? 0.0 : 0x1p-50;
+            if (!SameBytes(&err.rel, &wantRel, sizeof(double))) {
+                ++certViolations;
+            }
+            if (isZero && (!SameBytes(&err.abs, &wantRel, sizeof(double)))) {
+                ++certViolations;   /* 零值 ⇒ 绝对界也必须是 0 */
+            }
+            if ((!isZero) && (!(err.abs > 0.0))) {
+                ++certViolations;   /* 非零值 ⇒ 绝对界必须为正 */
             }
             const long double actual = ActualError(value, expect);
             const long double bound = static_cast<long double>(err.abs);
@@ -1115,9 +1150,155 @@ void RunF64Eval(xmt::Case& c)
                     evaluated, maxRatio);
         c.Check(evaluated == 1000, "锚点 7：1000 组随机常量子式全部求值成功");
         c.Check(violations == 0, "锚点 7：1000 组随机常量子式的实际误差逐条落在 err.abs 界内");
-        c.Check(certViolations == 0, "锚点 7：1000 组随机常量子式的可判定性恒为 BOUNDED");
+        c.Check(certViolations == 0, "锚点 7：1000 组随机常量子式的可判定性与误差界档位逐条相符");
         c.Check(maxRatio <= 1.0L, "锚点 7：实际误差与 err.abs 的最大比值不超过 1");
     }
+}
+
+/// D-72 零值 / 非零值的 `cert` 档位（03 篇 §3.1：「上界为 0 的充要条件是
+/// 『可判定为精确』」⇒ 零值必须报 `XM_CERT_EXACT`，非零值报 `XM_CERT_BOUNDED`）
+/// @note 三条判据各自独立：① 零值档位；② 非零值档位；③ 失败路径三出参
+///       **打包逐字节**守值（22 篇 §3.1；不用「数值看起来没变」）。
+void RunF64CertTier(xmt::Case& c)
+{
+    /* ① 真值为零 ⇒ cert == XM_CERT_EXACT 且 err.abs == 0 且 err.rel == 0 */
+    {
+        XmRational zero = MakeRat(0, 1);
+        XmSymExpr konst = nullptr;
+        XmSym_Const(zero, &konst);
+        double    value = 1.0;
+        XmErrBound err = {1.0, 1.0};
+        XmCert    cert = XM_CERT_INCONCLUSIVE;
+        c.Status(XmSym_Evaluate(konst, nullptr, 0, &value, &err, &cert), XM_OK,
+                 "D-72：零值表达式求值成功");
+        const double zeroBound = 0.0;
+        c.Check(cert == XM_CERT_EXACT, "D-72：零值的可判定性是 EXACT");
+        c.Check(SameBytes(&err.abs, &zeroBound, sizeof(double)), "D-72：零值的绝对误差界 = 0");
+        c.Check(SameBytes(&err.rel, &zeroBound, sizeof(double)), "D-72：零值的相对误差界 = 0");
+        c.Check(cert != XM_CERT_BOUNDED,
+                "D-72：零值不得报 BOUNDED（上界为 0 ⇒ 03 篇 §3.1 强制 EXACT）");
+        XmRational_Release(zero);
+        XmSym_Release(konst);
+    }
+
+    /* ② 真值非零 ⇒ cert == XM_CERT_BOUNDED 且 err.abs > 0 且 err.rel == 2^-50 */
+    {
+        XmRational third = MakeRat(1, 3);
+        XmSymExpr konst = nullptr;
+        XmSym_Const(third, &konst);
+        double    value = 0.0;
+        XmErrBound err = {0.0, 0.0};
+        XmCert    cert = XM_CERT_INCONCLUSIVE;
+        c.Status(XmSym_Evaluate(konst, nullptr, 0, &value, &err, &cert), XM_OK,
+                 "D-72：非零值表达式求值成功");
+        const double expectRel = 0x1p-50;
+        c.Check(cert == XM_CERT_BOUNDED, "D-72：非零值的可判定性是 BOUNDED");
+        c.Check(cert != XM_CERT_EXACT, "D-72：非零值不得报 EXACT（f64 结果不精确）");
+        c.Check(err.abs > 0.0, "D-72：非零值的绝对误差界 > 0");
+        c.Check(SameBytes(&err.rel, &expectRel, sizeof(double)), "D-72：非零值的相对误差界 = 2^-50");
+        XmRational_Release(third);
+        XmSym_Release(konst);
+    }
+
+    /* ③ 失败路径三出参**打包逐字节**守值（哨兵 0xA5；22 篇 §3.1） */
+    {
+        XmRational third = MakeRat(1, 3);
+        XmSymExpr var = nullptr;
+        XmSym_Var("x", &var);
+        double    value = 0.0;
+        XmErrBound err = {0.0, 0.0};
+        XmCert    cert = XM_CERT_INCONCLUSIVE;
+        unsigned char snap[64];
+        unsigned char after[64];
+        FillSentinel(&value, sizeof value);
+        FillSentinel(&err, sizeof err);
+        FillSentinel(&cert, sizeof cert);
+        const size_t n = PackF64Outs(&value, &err, &cert, snap, sizeof snap);
+        c.Check(n > 0u, "D-72：失败路径的出参打包成功（判据自身非空）");
+        const XmStatus st = XmSym_Evaluate(var, nullptr, 0, &value, &err, &cert);
+        c.Status(st, XM_BAD_PARAM, "D-72：含变量节点判坏参数");
+        PackF64Outs(&value, &err, &cert, after, sizeof after);
+        c.Check(SameBytes(snap, after, n), "D-72：失败时三个出参打包逐字节未动");
+        XmSym_Release(var);
+        XmRational_Release(third);
+    }
+}
+
+/// 引用计数 / 句柄守恒的**白盒守卫**（**不依赖消毒器**；文件头 R6）
+/// @note 判据：解析 N 个表达式并全部 `XmSym_Release` 后，**活节点计数必须回到
+///       基线** ⇒ 父节点多持一份 / 创建者 adopt 之后多留一份 ⇒ 计数回不到基线
+///       ⇒ 断言红（在**普通构建**下即可红，不必等消毒器档）。
+/// @note 两层基线：① `localBase` = 本组起点的计数 ⇒ 抓「本组自己」的失衡；
+///       ② `suiteNodeBase` = **整个套件起点**的计数 ⇒ 抓「任何用例组」遗留的
+///       节点（把本组放在套件**最后**跑，才能覆盖到前面的用例组）。
+/// @note 覆盖面：XSX 的四个 adopt 点（`add` / `mul` / `func` / `call` / `pow`）
+///       + 一条早退路径（`XmI_RationalToInt` 的整数句柄）。
+void RunAccounting(xmt::Case& c, const uint64_t suiteNodeBase)
+{
+    const uint64_t localBase = xm::sym::XmI_NodeLiveCount();
+    const uint64_t bigBase   = xm::sym::XmI_LiveBigIntCount();
+
+    /* 五个文档逐一覆盖 XsxReader 的四个 adopt 点 */
+    static const char* kDocs[] = {
+        "(xsx 1 (add (var x) (const 1/3)))",
+        "(xsx 1 (mul (var x) (const 1/3) (const 2/5)))",
+        "(xsx 1 (pow (var x) (const 3/1)))",
+        "(xsx 1 (func 0 (var x)))",
+        "(xsx 1 (call f (var x) (var y)))",
+    };
+    const size_t nDocs = sizeof(kDocs) / sizeof(kDocs[0]);
+
+    std::vector<XmSymExpr> parsed;
+    parsed.reserve(nDocs);
+    int importFailures = 0;
+    for (size_t i = 0; i < nDocs; ++i) {
+        XmSymExpr e = nullptr;
+        if (!XM_SUCCEEDED(XmSym_ImportXsx(kDocs[i], std::strlen(kDocs[i]), &e))) {
+            ++importFailures;
+            continue;
+        }
+        parsed.push_back(e);
+    }
+    c.Check(importFailures == 0, "守恒守卫：五个 XSX 文档全部导入成功");
+    c.Check(parsed.size() == nDocs, "守恒守卫：导入产出非空句柄");
+
+    /* 判据自身可靠：解析期间活节点计数**必须涨上去**（否则「回到基线」是空断言） */
+    const uint64_t nodePeak = xm::sym::XmI_NodeLiveCount();
+    c.Check(nodePeak > localBase, "守恒守卫：解析期间活节点计数上涨（判据自身非空）");
+
+    for (size_t i = 0; i < parsed.size(); ++i) {
+        XmSym_Release(parsed[i]);
+    }
+    c.Check(xm::sym::XmI_NodeLiveCount() == localBase,
+            "守恒守卫：本组的节点全部归还（父子引用计数配平）");
+
+    /* 早退路径的整数句柄：「非整次幂」⇒ XM_UNSUPPORTED ⇒ 句柄必须已归还 */
+    {
+        XmRational two  = MakeRat(2, 1);
+        XmRational half = MakeRat(1, 2);
+        XmSymExpr base = nullptr;
+        XmSymExpr pw = nullptr;
+        XmSym_Const(two, &base);
+        XmSym_Pow(base, half, &pw);
+        double    value = 0.0;
+        XmErrBound err = {0.0, 0.0};
+        XmCert    cert = XM_CERT_INCONCLUSIVE;
+        c.Status(XmSym_Evaluate(pw, nullptr, 0, &value, &err, &cert), XM_UNSUPPORTED,
+                 "守恒守卫：非整次幂判不支持（走早退路径）");
+        c.Check(xm::sym::XmI_LiveBigIntCount() == bigBase,
+                "守恒守卫：早退路径不残留 XmBigInt 句柄");
+        XmSym_Release(pw);
+        XmSym_Release(base);
+        XmRational_Release(two);
+        XmRational_Release(half);
+    }
+    /* 早退路径之后，节点计数仍必须回到本组起点 */
+    c.Check(xm::sym::XmI_NodeLiveCount() == localBase,
+            "守恒守卫：早退路径之后活节点计数仍回到本组起点");
+    /* 套件级终检：整个套件跑完 ⇒ 活节点计数必须回到**套件起点**的基线
+     * ⇒ 前面任何用例组遗留的节点都会被这条抓住 */
+    c.Check(xm::sym::XmI_NodeLiveCount() == suiteNodeBase,
+            "守恒守卫：整个套件跑完后活节点计数回到套件起点基线（无任何用例组遗留节点）");
 }
 
 /// 能力归属路由表（06 篇 §6 锚点 9、锚点 10）
@@ -1702,6 +1883,8 @@ void RunStructure(xmt::Case& c)
  * `undefined reference to XmTest_Symbolic_Run`）。 */
 extern "C" int XmTest_Symbolic_Run(void)
 {
+    /* 套件起点的活节点基线（守恒守卫的**套件级**判据用；见 RunAccounting） */
+    const uint64_t suiteNodeBase = xm::sym::XmI_NodeLiveCount();
     xmt::Case c;
     RunConstruct(c);
     RunFlatten(c);
@@ -1709,6 +1892,7 @@ extern "C" int XmTest_Symbolic_Run(void)
     RunSharing(c);
     RunExactEval(c);
     RunF64Eval(c);
+    RunF64CertTier(c);
     RunCapability(c);
     RunXsxRoundTrip(c);
     RunXsxMalformed(c);
@@ -1716,5 +1900,7 @@ extern "C" int XmTest_Symbolic_Run(void)
     RunAllocFailure(c);
     RunRelease(c);
     RunStructure(c);
+    /* 守恒守卫**必须最后跑**：它要覆盖前面每一个用例组留下的节点 */
+    RunAccounting(c, suiteNodeBase);
     return c.Report("Symbolic");
 }

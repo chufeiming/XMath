@@ -19,16 +19,29 @@
  *
  *      **R4 结构相等走精确有理值比较**：常量的相等用 `XmRational_Cmp`（精确
  *      整数域）判定，不用浮点、不用文本 ⇒ 「1/3 == 1/3」是逐位可证的。
+ *
+ *      **R5 诊断计数器（**仅供诊断**）**：本文件持有一个**函数内静态**的原子
+ *      计数器，记录**尚未被真正释放**的节点数（`XmI_NodeAlloc` 成功 +1；
+ *      `XmI_NodeRelease` 走到 `XmMem_Free` 那一支 −1）。**为什么需要它**：
+ *      引用计数失衡在**普通构建**下是**隐形**的（树照常可用、结果照常正确）
+ *      ⇒ 必须有一条普通构建就能红的判据。**为什么是函数内静态**：lint 的
+ *      L012 判「文件作用域可变变量」⇒ 放进函数内即不落文件作用域，且 C++11
+ *      起函数内静态的初始化是**线程安全**的。**它是纯诊断**：只观察、不改变
+ *      任何节点语义，也不参与任何业务判定。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、arith/rational、symbolic/expr、
  *           symbolic/internal（Ir.hpp）
  *  导出:   xm::sym 的内部助手（见 Ir.hpp）
  *  不变量: ① 节点内容不可变；② 归零的节点必被释放且其孩子引用被归还；
- *          ③ 失败路径不产出半成品节点
- *  线程:   reentrant（节点不可变；引用计数为原子操作）
+ *          ③ 失败路径不产出半成品节点；
+ *          ④ 活节点计数 == 尚未被真正释放的节点数（诊断口径）
+ *  线程:   reentrant（节点不可变；引用计数与诊断计数器均为原子操作）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WE：L2 符号代数对接层落地 —— 私有 IR 实现）
+ *      2026-10-24  rev2  增补**诊断**活节点计数器 `XmI_NodeLiveCount`
+ *                         （引用计数失衡在普通构建下隐形 ⇒ 补不依赖消毒器的
+ *                         判据；R5）
  *============================================================================*/
 #include "Symbolic/Internal/Ir.hpp"
 
@@ -105,6 +118,15 @@ uint32_t HashRational(const XmRational v)
     return h;
 }
 
+/// 活节点计数器（**仅供诊断**；盒式头 R5）
+/// @note 函数内静态 ⇒ 不落文件作用域（lint L012 判的是「文件作用域可变变量」）；
+///   C++11 起函数内静态的初始化是**线程安全**的。
+std::atomic<uint64_t>& LiveNodeCounter()
+{
+    static std::atomic<uint64_t> counter{0u};
+    return counter;
+}
+
 } /* namespace */
 
 XmStatus XmI_NodeAlloc(XmSymKind kind, XmSymExprOpaque** out)
@@ -127,6 +149,7 @@ XmStatus XmI_NodeAlloc(XmSymKind kind, XmSymExprOpaque** out)
     node->name       = nullptr;
     node->workNext   = nullptr;
     *out = node;
+    LiveNodeCounter().fetch_add(1u, std::memory_order_relaxed);
     return XM_OK;
 }
 
@@ -240,7 +263,14 @@ void XmI_NodeRelease(XmSymExprOpaque* node)
             cur->children = nullptr;
         }
         XmMem_Free(cur);
+        /* 节点在此**真正**被释放 ⇒ 活节点计数 −1（诊断口径；盒式头 R5） */
+        LiveNodeCounter().fetch_sub(1u, std::memory_order_relaxed);
     }
+}
+
+uint64_t XmI_NodeLiveCount(void)
+{
+    return LiveNodeCounter().load(std::memory_order_relaxed);
 }
 
 uint32_t XmI_NodeHash(const XmSymExprOpaque* node)

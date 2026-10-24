@@ -287,7 +287,12 @@ inline double ChebEval(const double* c, int n, double w)
 /// @param[in] cond  级数条件数 Σ|项| / |和|（E2 放大因子）
 /// @param[in] trunc 截断余项的绝对上界
 /// @param[in] value 求得的值
-/// @return 误差界（|真值 − 值| ≤ abs + rel·|值|）
+/// @return 误差界（`abs` 与 `rel` **各自独立**是上界：`abs` 界 `|真值 − 值| ≤ abs`、
+///         `rel` 界 `|真值 − 值| ≤ rel·|值|`；调用方判定按 **D-22** **取宽松者**
+///         ⇒ **有效上界 = max(abs, rel·|值|)**，03 篇 §3.1）
+/// ⚠ 2026-10-24 订正（V-7 复核：原式与 D-22 组合语义冲突）：原写
+///   `|真值 − 值| ≤ abs + rel·|值|`（**加法式**）—— 加法式比 D-22 的 max 式**更严**，
+///   把它写成"本库承诺的精度"会与 03 篇 §3.1 的组合语义相悖 ⇒ ⇒ **改为 D-22 口径**。
 /// @note 相对界 = u·cond：舍入误差按条件数放大后如实暴露（03 篇 §3.2 的 E2）。
 inline XmErrBound SeriesBound(double cond, double trunc, double value)
 {

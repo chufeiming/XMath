@@ -25,24 +25,42 @@
  *      **R5 精确求值助手是**共享**的**：`XmI_EvalExact` 由文件私有**升格**到
  *      `xm::sym`（声明在 `Internal/Ir.hpp`）⇒ 精确入口与 f64 入口**共用同一份
  *      递归实现** ⇒ 两个入口的覆盖边界**不分叉**（01 篇 §7 第 2 条）。
+ *
+ *      **R6 持有两个整数句柄的函数走「单一出口」**：把有理数转成整数需要同时
+ *      持有分子与分母两个**新建**的 `XmBigInt` 句柄（04 篇 §2.4 纪律 4：
+ *      出参是新建句柄，调用方负责释放）。**为什么必须单一出口**：这条路径上
+ *      有**三条早退**（分母转 int64 失败 / 分母 ≠ 1 / 分子转 int64 失败），
+ *      任何一条早退若漏掉释放 ⇒ **句柄泄漏**（ASan address 构型实测命中）。
+ *      单一出口让「两个句柄必被释放」成为**结构事实**，而不是逐条路径的自觉。
+ *      配套一个**诊断**计数器（`XmI_LiveBigIntCount`，**仅供诊断**）⇒ 将来有人
+ *      在中途加了早退，普通构建下的断言即可把泄漏变成红灯。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、arith/bigint、arith/rational、symbolic/eval、
  *           symbolic/internal（Ir.hpp）
- *  导出:   XmSym_EvaluateRational、xm::sym::XmI_EvalExact（内部面）
+ *  导出:   XmSym_EvaluateRational、xm::sym::XmI_EvalExact、
+ *          xm::sym::XmI_LiveBigIntCount（内部面）
  *  不变量: ① 成功 ⇒ cert == XM_CERT_EXACT 且结果是既约分数（分母恒正）；
- *          ② 失败路径不改写任何出参（22 篇 §3.1）
- *  线程:   reentrant（无共享可变状态）
+ *          ② 失败路径不改写任何出参（22 篇 §3.1）；
+ *          ③ 函数返回时**不持有**任何 `XmBigInt` 句柄（单一出口；诊断口径）
+ *  线程:   reentrant（无共享可变状态；诊断计数器为原子量）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WE：L2 符号代数对接层落地 —— 精确有理求值）
  *      2026-10-23  rev2  `XmI_EvalExact` 升格为共享助手（R7-WE f64 波次：
  *                         精确入口与 f64 入口共用 ⇒ 覆盖边界不分叉）
+ *      2026-10-24  rev3  **修早退路径漏释放**（ASan address 构型实测泄漏）：
+ *                         `XmI_RationalToInt` 的「分母 ≠ 1」早退**没有**释放
+ *                         分子句柄 ⇒ 改走**单一出口**（R6）＋ 增补诊断计数器
+ *                         `XmI_LiveBigIntCount`
  *============================================================================*/
 #include "XMath/Symbolic/Eval.h"
 
 #include "Symbolic/Internal/Ir.hpp"
 
 #include "XMath/Arith/BigInt.h"
+
+#include <atomic>
+#include <cstdint>
 
 namespace xm::sym {
 
@@ -51,7 +69,16 @@ namespace {
 /// 整次幂的指数幅值上限（能力边界：逐次乘法的次数由指数决定）
 constexpr int64_t kMaxPowExponent = 1024;
 
+/// L2 内部持有的 `XmBigInt` 句柄数（**仅供诊断**；盒式头 R6）
+/// @note 函数内静态 ⇒ 不落文件作用域（lint L012 判的是「文件作用域可变变量」）。
+std::atomic<uint64_t>& LiveBigIntCounter()
+{
+    static std::atomic<uint64_t> counter{0u};
+    return counter;
+}
+
 /// 取有理数的整数值（非整数、幅值超出本版能力 ⇒ XM_UNSUPPORTED）
+/// @note **单一出口**（盒式头 R6）：两个整数句柄在函数返回前**必被释放**。
 XmStatus XmI_RationalToInt(const XmRational v, int64_t* out)
 {
     if ((v == nullptr) || (out == nullptr)) {
@@ -63,20 +90,29 @@ XmStatus XmI_RationalToInt(const XmRational v, int64_t* out)
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    int64_t denVal = 0;
-    st = XmBigInt_ToI64(den, &denVal);
-    XmBigInt_Release(den);
-    if (!XM_SUCCEEDED(st)) {
-        return XM_UNSUPPORTED;
-    }
-    if (denVal != 1) {
-        return XM_UNSUPPORTED;   /* 非整次幂：结果一般是无理数 */
-    }
+    /* 两个句柄进入 L2 的持有期 ⇒ 计入**诊断**计数器（成对出现在同一处） */
+    LiveBigIntCounter().fetch_add(2u, std::memory_order_relaxed);
+
+    XmStatus result = XM_UNSUPPORTED;   /* 默认失败：三条早退共用这一个结论 */
     int64_t numVal = 0;
-    st = XmBigInt_ToI64(num, &numVal);
+    int64_t denVal = 0;
+    const XmStatus stDen = XmBigInt_ToI64(den, &denVal);
+    if (XM_SUCCEEDED(stDen) && (denVal == 1)) {
+        const XmStatus stNum = XmBigInt_ToI64(num, &numVal);
+        if (XM_SUCCEEDED(stNum)) {
+            result = XM_OK;
+        }
+        /* 分母 ≠ 1 ⇒ 非整次幂（结果一般是无理数）⇒ 保持 XM_UNSUPPORTED；
+         * 分子幅值超出 int64 ⇒ 指数幅值超出本版能力 ⇒ 同为 XM_UNSUPPORTED */
+    }
+
+    /* 单一出口：两个句柄**无条件**释放（早退路径也不可能漏） */
     XmBigInt_Release(num);
-    if (!XM_SUCCEEDED(st)) {
-        return XM_UNSUPPORTED;   /* 指数幅值超出本版能力 */
+    XmBigInt_Release(den);
+    LiveBigIntCounter().fetch_sub(2u, std::memory_order_relaxed);
+
+    if (!XM_SUCCEEDED(result)) {
+        return XM_UNSUPPORTED;
     }
     *out = numVal;
     return XM_OK;
@@ -149,6 +185,13 @@ XmStatus XmI_PowRational(const XmRational base, int64_t exp, XmRational* out)
 }
 
 } /* namespace */
+
+/// L2 内部持有的 `XmBigInt` 句柄数（**仅供诊断**；盒式头 R6）
+/// @note 诊断口径：句柄进入 L2 的持有期时 +1、释放时 −1（成对出现在同一处）。
+uint64_t XmI_LiveBigIntCount(void)
+{
+    return LiveBigIntCounter().load(std::memory_order_relaxed);
+}
 
 /// 精确求值（递归；产出一个**新建**的有理数句柄）
 /// @note **共享助手**（01 篇 §7 第 2 条）：精确入口与 f64 入口**共用**这一份实现
