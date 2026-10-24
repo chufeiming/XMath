@@ -18,6 +18,10 @@
  *      不得只给点值。当前构型未接入横切-V 的球 / 区间算术 ⇒ 误差界**不可认证**
  *      ⇒ `err` 恒为 `{+inf, +inf}`、`cert` 恒为 `XM_CERT_UNVERIFIED`（03 篇 §3.1
  *      禁止用 0 冒充精确）。
+ *
+ *      **误差界出参必填**（03 篇 §8 范式 1 第 2 条）——`err` 传 NULL ⇒
+ *      `XM_BAD_PARAM`；「可空即表示不要」被消除 ⇒ 调用方要么拿到界，要么拿到
+ *      明确的坏参数码（26 篇 V1-001 契约订正）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Autodiff/Forward.h、XMath/Autodiff/Graph.h、
  *           XMath/Autodiff/Reverse.h、XMath/Core/Precision.h、XMath/Core/Status.h
@@ -28,6 +32,17 @@
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-23  rev2  填入真实断言（前向形态）
+ *      2026-10-24  rev3  补「误差界出参**必填**」断言（26 篇 V1-001 契约订正）：
+ *                       `XmAdGraph_Evaluate` / `XmAdGraph_Directional` 的 `err` 传
+ *                       NULL ⇒ `XM_BAD_PARAM` 且失败不写出参；正常路径 `err` 必被
+ *                       写入 {+inf,+inf}。原 3 处"传 NULL"的旧调用点同步改为传
+ *                       真实出参（契约收紧后的必然修改，非放宽判据）。
+ *      2026-10-24  rev4  **套件返回值改为 `c.Report(...)`**（本文件盒式头"不变量"
+ *                       自称的「套件返回 0 ⇒ 全部断言通过」此前**未被兑现**：原为
+ *                       `c.Report(...); return 0;` ⇒ 断言失败时进程仍返回 0 ⇒
+ *                       ctest 判绿 ⇒ 回归不可机读 ⇒ 改为仓内通用写法
+ *                       `return c.Report(...)`（与 Verify / Stats / Symbolic 等
+ *                       族同款）⇒ **只改套件收尾，不改任何断言**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -333,7 +348,8 @@ extern "C" int XmTest_AutodiffForward_Run(void)
         res.outCap = 1;
         XmAdResultInfo info{};
         info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
-        c.Status(XmAdGraph_Evaluate(g4, &req, &res, nullptr, &info), XM_INVALID_STATE,
+        XmErrBound err{};
+        c.Status(XmAdGraph_Evaluate(g4, &req, &res, &err, &info), XM_INVALID_STATE,
                  "未终结化的图求值 ⇒ XM_INVALID_STATE");
 
         /* 终结化后再改结构 ⇒ XM_INVALID_STATE */
@@ -376,10 +392,12 @@ extern "C" int XmTest_AutodiffForward_Run(void)
         res.outCap = 0;
         XmAdResultInfo info{};
         info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
-        c.Status(XmAdGraph_Evaluate(g, &req, &res, nullptr, &info), XM_OVERFLOW,
+        XmErrBound err{};
+        c.Status(XmAdGraph_Evaluate(g, &req, &res, &err, &info), XM_OVERFLOW,
                  "输出缓冲容量不足 ⇒ XM_OVERFLOW");
         c.Check(res.nOut == 1, "XM_OVERFLOW 时写入需求数（调用方扩容是它唯一的下一步）");
         c.Check(out == kSentinel, "XM_OVERFLOW 不改写输出缓冲内容");
+        c.Check(err.abs == 0.0 && err.rel == 0.0, "XM_OVERFLOW 不写误差界（失败不写出参）");
     }
 
     /* ── 8. 分支敏感算子：置位 BRANCH_DEPENDENT 并记分支次数 ───────────── */
@@ -407,7 +425,8 @@ extern "C" int XmTest_AutodiffForward_Run(void)
         res.outCap = 1;
         XmAdResultInfo info{};
         info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
-        c.Status(XmAdGraph_Directional(g6, &req, &res, nullptr, &info), XM_OK, "max 的方向导数");
+        XmErrBound err{};
+        c.Status(XmAdGraph_Directional(g6, &req, &res, &err, &info), XM_OK, "max 的方向导数");
         c.Check((info.flags & XM_AD_FLAG_BRANCH_DEPENDENT) != 0u,
                 "分支敏感算子 ⇒ 置位 XM_AD_FLAG_BRANCH_DEPENDENT");
         c.Check(info.branchTaken > 0, "分支敏感算子 ⇒ branchTaken > 0");
@@ -415,7 +434,40 @@ extern "C" int XmTest_AutodiffForward_Run(void)
         c.Status(XmAdGraph_Destroy(g6), XM_OK, "销毁图");
     }
 
+    /* ── 9. 误差界出参**必填**（26 篇 V1-001 契约订正）──────────────────── */
+    /* 03 篇 §8 范式 1 第 2 条：「误差界出参必填，不允许『可空即表示不要』」⇒
+     * 传 NULL ⇒ `XM_BAD_PARAM`；失败路径**不写**任何出参（22 篇 §3.1）。 */
+    {
+        const double dir9[2] = {1.0, 0.0};
+        XmAdEvalRequest req{};
+        FillRequest(&req, inputs, 2, outId, dir9, 2);
+        XmAdEvalResult res{};
+        res.structSize = static_cast<uint32_t>(sizeof(XmAdEvalResult));
+        double out = kSentinel;
+        res.out = &out;
+        res.outCap = 1;
+        XmAdResultInfo info{};
+        info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
+
+        c.Status(XmAdGraph_Evaluate(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+                 "Evaluate 的 err 传 NULL ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(out == kSentinel, "err 为 NULL 的失败路径**不写**输出（Evaluate）");
+        c.Check(res.nOut == 0, "err 为 NULL 的失败路径**不写**输出描述（Evaluate）");
+
+        c.Status(XmAdGraph_Directional(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+                 "Directional 的 err 传 NULL ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(out == kSentinel, "err 为 NULL 的失败路径**不写**输出（Directional）");
+        c.Check(res.nOut == 0, "err 为 NULL 的失败路径**不写**输出描述（Directional）");
+
+        /* 正常路径：`err` **必被写入**（不可认证 ⇒ {+inf,+inf}）⇒ "可空即表示不要"
+         * 的形态在契约上已消除：调用方要么拿到界，要么拿到明确的坏参数码。 */
+        XmErrBound err{};
+        c.Status(XmAdGraph_Evaluate(g, &req, &res, &err, &info), XM_OK,
+                 "Evaluate 正常路径（err 非 NULL）");
+        c.Check(Xm_IsInf(err.abs) && Xm_IsInf(err.rel),
+                "Evaluate 成功时**必写**误差界 {+inf,+inf}（不可认证，不伪造 0）");
+    }
+
     c.Status(XmAdGraph_Destroy(g), XM_OK, "销毁图");
-    c.Report("AutodiffForward");
-    return 0;
+    return c.Report("AutodiffForward");
 }

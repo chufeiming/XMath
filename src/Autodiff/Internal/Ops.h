@@ -34,6 +34,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L9-T1：L9 自动微分层）
+ *      2026-10-24  rev2  **L7 常量入口签名变更的调用点适配**（28 篇 D-84：
+ *                      `XmSpecial_ConstPi` 增必填 `XmErrBound* err` 出参）⇒
+ *                      `TwoOverSqrtPi()` 补一个局部 `XmErrBound` 并传入
+ *                      （**数值行为不变**：该处只取 `value`，误差界不被使用）
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_INTERNAL_OPS_H
 #define XMATH_AUTODIFF_INTERNAL_OPS_H
@@ -476,11 +480,14 @@ double ValueOf(const T& x)
 /* ── 族级算子的 L7 入口（双精度；f32 档降精度后使用） ───────────────────── */
 
 /// 2 / sqrt(pi)：由 L7 的常量表给出（单一实现点，24 篇 §3.2）
+/// @note D-84：L7 的常量入口带**必填** `XmErrBound* err` 出参 ⇒ 此处补一个局部
+///       误差界并传入；该函数只取 `value`（π 的 f64 视图），**数值行为不变**。
 inline double TwoOverSqrtPi()
 {
     XmMathConst c{};
     c.structSize = sizeof(XmMathConst);
-    if (!XM_SUCCEEDED(XmSpecial_ConstPi(&c))) {
+    XmErrBound err{};
+    if (!XM_SUCCEEDED(XmSpecial_ConstPi(&c, &err))) {
         return 0.0;
     }
     return 2.0 / std::sqrt(c.value);

@@ -34,6 +34,9 @@
  *                       显式判 NULL 的 `AdBuf`（分配失败 ⇒ XM_OOM）
  *      2026-10-23  rev3  补泰勒模式的内部入口 `AdEvalTaylorSeries`
  *                       （L9-T7：k ≥ 4 走泰勒模式）
+ *      2026-10-24  rev4  `AdWriteUnverified` 的 `err` 出参**必写**（26 篇 V1-001
+ *                       契约订正）：删除"err 为 NULL 则跳过写"的容错分支（03 篇
+ *                       §8 范式 1 第 2 条）⇒ 内部面零 ABI 漂移。
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_INTERNAL_EVAL_H
 #define XMATH_AUTODIFF_INTERNAL_EVAL_H
@@ -146,10 +149,16 @@ XmStatus AdCheckEvalResult(XmAdEvalResult* res, int32_t need);
 
 /**
  * @brief 写"误差界不可认证"的出参。[INTERNAL]
+ * @param[out] err  误差界；**不可为 NULL**（调用方已校验；必填契约见 03 篇 §3.3 /
+ *                  §8 范式 1 第 2 条）⇒ 本函数**必写** `err`。
+ * @param[out] info 结果信息；可为 NULL（调用方未要则不写）。
  * @note 当前构型**未接入横切-V 的球 / 区间算术** ⇒ 导数与原值的误差界
  *       **不可认证** ⇒ `err` 恒为 `{+inf, +inf}`、`cert` 恒为 `XM_CERT_UNVERIFIED`。
  *       **不得**用 0 冒充精确（03 篇 §3.1）。接缝：横切-V 落地后由球半径沿链式
  *       法则传播替换本处（13 篇 §4.9）。
+ * @note **不得**再写"若 err 为 NULL 则跳过"的容错分支：03 篇 §8 范式 1 第 2 条
+ *       明令「误差界出参必填，不允许『可空即表示不要』」⇒ 静默吞掉"不可认证"
+ *       这一事实会让调用方无从区分"这是不可认证的 +inf 界"与"我压根没要界"。
  */
 void AdWriteUnverified(XmErrBound* err, XmAdResultInfo* info);
 

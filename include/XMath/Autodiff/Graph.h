@@ -41,6 +41,15 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L9-T1：L9 自动微分层的算子图契约面）
+ *      2026-10-24  rev2  **补登记 `XM_BAD_PARAM`**（26 篇 A-144 的反向判据
+ *                      `--bidir` 命中本文件 1 条 ⇒ 逐条判读确认**真缺口 1 条**）：
+ *                      `XmAdGraph_Create` 补 `@retval XM_BAD_PARAM`（out 为空指针
+ *                      ⇒ 坏参数；实现见 `src/Autodiff/Graph.cpp`）⇒ **纯注释变更
+ *                      ⇒ 公共 API 签名与 ABI 零漂移**。
+ *      2026-10-24  rev3  **误差界出参由「可为 NULL」订正为「必填」**（26 篇 V1-001
+ *                      契约订正）：`XmAdGraph_Evaluate` 的 `err` 传 NULL ⇒
+ *                      `XM_BAD_PARAM`（03 篇 §3.3 / §8 范式 1 第 2 条）⇒ **公共 API
+ *                      签名与 ABI 零漂移**（只改注释与失败语义）。
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_GRAPH_H
 #define XMATH_AUTODIFF_GRAPH_H
@@ -128,6 +137,7 @@ typedef struct XmAdEvalResult {
  * @brief 创建算子图。[STABLE]
  * @param[out] out 图指针；失败时不写。
  * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空指针（失败时不写任何出参）。
  * @retval XM_OOM 分配失败（失败时不写任何出参）。
  * @note 新图默认使用**内建规则表**（全部内建算子）；可用
  *       `XmAdGraph_SetRegistry` 绑定自定义注册表实例。
@@ -241,10 +251,11 @@ XmStatus XmAdGraph_NodeInfo(const XmAdGraph* g, int32_t nodeId, XmAdNodeInfo* ou
  *                  sizeof(XmAdEvalRequest)。
  * @param[in,out] res 输出描述；不可为 NULL，且 `structSize` 必须等于
  *                  sizeof(XmAdEvalResult)。调用方填 `out` 与 `outCap`。
- * @param[out] err  误差界；可为 NULL。失败时不写。
+ * @param[out] err  误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；03 篇 §8 范式 1
+ *                  第 2 条）；成功时恒被写入（不可认证 ⇒ `{+inf, +inf}`），失败时不写。
  * @param[out] info 结果信息；可为 NULL。失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM g / req / res 为空；`structSize` 不匹配；inputs 与 nInputs
+ * @retval XM_BAD_PARAM g / req / res / **err** 为空；`structSize` 不匹配；inputs 与 nInputs
  *                不匹配；未标记任何输出节点；outCap < 0。
  * @retval XM_OVERFLOW res->outCap 不足（此时写入 res->nOut = 需求元素数，
  *                调用方扩容后重试）。

@@ -20,6 +20,10 @@
  *      tape 形态逐位不同，说明重算的运算次序与驻留路径不一致（那是最隐蔽的一类
  *      不一致：数值对、位级不同）。
  *
+ *      **误差界出参必填**（03 篇 §8 范式 1 第 2 条）——四条求值入口的 `err` 传
+ *      NULL ⇒ `XM_BAD_PARAM`；「可空即表示不要」被消除 ⇒ 调用方要么拿到界，要么
+ *      拿到明确的坏参数码（26 篇 V1-001 契约订正）。
+ *
  *      **本轮（W-L）补的三组高阶断言**：① **泰勒模式**（k = 2 与 k = 4）：单次
  *      扫描携带截断泰勒级数 ⇒ 给出 1..k 阶方向导数；k = 2 与 k = 4 的**前两阶
  *      逐位相同**（13 篇 §7 锚点第 8 条的后半句）；② 泰勒模式的**失败语义**
@@ -42,6 +46,17 @@
  *      2026-10-23  rev2  填入真实断言（反向形态与高阶）
  *      2026-10-23  rev3  补泰勒模式（k = 2 / k = 4）、其失败语义，以及与 L6
  *                       数值微分的双证校验（合并误差界口径）
+ *      2026-10-24  rev4  补「误差界出参**必填**」断言（26 篇 V1-001 契约订正）：
+ *                       `XmAdGraph_Gradient` / `XmAdGraph_GradientRecompute` /
+ *                       `XmAdGraph_Hessian` / `XmAdGraph_HigherOrder` 的 `err` 传
+ *                       NULL ⇒ `XM_BAD_PARAM` 且失败不写出参；正常路径 `err` 必被
+ *                       写入 {+inf,+inf}。
+ *      2026-10-24  rev5  **套件返回值改为 `c.Report(...)`**（本文件盒式头"不变量"
+ *                       自称的「套件返回 0 ⇒ 全部断言通过」此前**未被兑现**：原为
+ *                       `c.Report(...); return 0;` ⇒ 断言失败时进程仍返回 0 ⇒
+ *                       ctest 判绿 ⇒ 回归不可机读 ⇒ 改为仓内通用写法
+ *                       `return c.Report(...)`（与 Verify / Stats / Symbolic 等
+ *                       族同款）⇒ **只改套件收尾，不改任何断言**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -633,15 +648,17 @@ extern "C" int XmTest_AutodiffReverse_Run(void)
         res.outCap = 1;
         XmAdResultInfo info{};
         info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
-        c.Status(XmAdGraph_Gradient(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+        XmErrBound err{};
+        c.Status(XmAdGraph_Gradient(g, &req, &res, &err, &info), XM_BAD_PARAM,
                  "nInputs 与图的输入节点数不符 ⇒ BAD_PARAM");
         c.Check(out == kSentinel, "参数错误时**不写**输出");
+        c.Check(err.abs == 0.0 && err.rel == 0.0, "参数错误时**不写**误差界（失败不写出参）");
 
         /* 结构大小不匹配 ⇒ BAD_PARAM */
         req = XmAdEvalRequest{};
         FillRequest(&req, inputs, 2, outId);
         req.structSize = 3u;
-        c.Status(XmAdGraph_Gradient(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+        c.Status(XmAdGraph_Gradient(g, &req, &res, &err, &info), XM_BAD_PARAM,
                  "structSize 不匹配 ⇒ BAD_PARAM");
 
         /* 输出缓冲容量不足 ⇒ XM_OVERFLOW 并写需求数 */
@@ -649,9 +666,10 @@ extern "C" int XmTest_AutodiffReverse_Run(void)
         FillRequest(&req, inputs, 2, outId);
         res.outCap = 1;
         res.nOut = 0;
-        c.Status(XmAdGraph_Gradient(g, &req, &res, nullptr, &info), XM_OVERFLOW,
+        c.Status(XmAdGraph_Gradient(g, &req, &res, &err, &info), XM_OVERFLOW,
                  "梯度缓冲容量不足 ⇒ XM_OVERFLOW");
         c.Check(res.nOut == 2, "XM_OVERFLOW 写入需求数（梯度分量数）");
+        c.Check(err.abs == 0.0 && err.rel == 0.0, "XM_OVERFLOW 不写误差界（只写需求数）");
     }
 
     /* ── 9. 泰勒模式（k ≥ 4）：单次扫描携带截断泰勒级数 ─────────────────── */
@@ -989,7 +1007,61 @@ extern "C" int XmTest_AutodiffReverse_Run(void)
         }
     }
 
+    /* ── 12. 误差界出参**必填**（26 篇 V1-001 契约订正）─────────────────── */
+    /* 03 篇 §8 范式 1 第 2 条：「误差界出参必填，不允许『可空即表示不要』」⇒
+     * 传 NULL ⇒ `XM_BAD_PARAM`；失败路径**不写**任何出参（22 篇 §3.1）。
+     * ⚠ 该判定**优先**于其它任何检查（含 `XM_OVERFLOW` 的两段式）：缺失必填出参
+     * 是调用方违约，与请求内容无关。 */
+    {
+        const double dir12[2] = {1.0, 0.0};
+        XmAdEvalRequest req{};
+        FillRequest(&req, inputs, 2, outId);
+        req.direction = dir12;
+        req.nDirection = 2;
+        req.order = 2;
+        req.mode = XM_AD_HO_MODE_FORWARD_OVER_FORWARD;
+        XmAdEvalResult res{};
+        res.structSize = static_cast<uint32_t>(sizeof(XmAdEvalResult));
+        double out = kSentinel;
+        res.out = &out;
+        res.outCap = 1;
+        XmAdResultInfo info{};
+        info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
+
+        c.Status(XmAdGraph_Gradient(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+                 "Gradient 的 err 传 NULL ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(out == kSentinel, "err 为 NULL 的失败路径**不写**输出（Gradient）");
+        c.Check(res.nOut == 0, "err 为 NULL 的失败路径**不写**输出描述（Gradient）");
+
+        c.Status(XmAdGraph_GradientRecompute(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+                 "GradientRecompute 的 err 传 NULL ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(out == kSentinel, "err 为 NULL 的失败路径**不写**输出（GradientRecompute）");
+        c.Check(res.nOut == 0, "err 为 NULL 的失败路径**不写**输出描述（GradientRecompute）");
+
+        c.Status(XmAdGraph_Hessian(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+                 "Hessian 的 err 传 NULL ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(out == kSentinel, "err 为 NULL 的失败路径**不写**输出（Hessian）");
+        c.Check(res.nOut == 0, "err 为 NULL 的失败路径**不写**输出描述（Hessian）");
+
+        c.Status(XmAdGraph_HigherOrder(g, &req, &res, nullptr, &info), XM_BAD_PARAM,
+                 "HigherOrder 的 err 传 NULL ⇒ XM_BAD_PARAM（误差界出参必填）");
+        c.Check(out == kSentinel, "err 为 NULL 的失败路径**不写**输出（HigherOrder）");
+        c.Check(res.nOut == 0, "err 为 NULL 的失败路径**不写**输出描述（HigherOrder）");
+
+        /* 正常路径：`err` **必被写入**（不可认证 ⇒ {+inf,+inf}）⇒ "可空即表示不要"
+         * 的形态在契约上已消除：调用方要么拿到界，要么拿到明确的坏参数码。 */
+        XmErrBound err{};
+        XmAdEvalResult res2{};
+        res2.structSize = static_cast<uint32_t>(sizeof(XmAdEvalResult));
+        double grad[2] = {kSentinel, kSentinel};
+        res2.out = grad;
+        res2.outCap = 2;
+        c.Status(XmAdGraph_Gradient(g, &req, &res2, &err, &info), XM_OK,
+                 "Gradient 正常路径（err 非 NULL）");
+        c.Check(Xm_IsInf(err.abs) && Xm_IsInf(err.rel),
+                "Gradient 成功时**必写**误差界 {+inf,+inf}（不可认证，不伪造 0）");
+    }
+
     c.Status(XmAdGraph_Destroy(g), XM_OK, "销毁图");
-    c.Report("AutodiffReverse");
-    return 0;
+    return c.Report("AutodiffReverse");
 }

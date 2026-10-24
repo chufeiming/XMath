@@ -40,6 +40,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O701：L7 特殊函数第一批 —— Γ 族）
+ *      2026-10-24  rev2  **补登记 `XM_NUMERIC`**（26 篇 A-144 反向判据 `--bidir`
+ *                      命中本文件 2 条 ⇒ 逐条判读确认**真缺口 2 条**）：`GammaInc` /
+ *                      `GammaIncF` 各补 1 条 `@retval XM_NUMERIC`，写清触发条件
+ *                      （x ≳ 1e29 ⇒ exp 因子的指数超出 exp 内核的可表示范围 ⇒
+ *                      中间量溢出；实测 x = 2.5e30 命中）⇒ **纯注释变更 ⇒ 公共
+ *                      API 签名与 ABI 零漂移**。
  *============================================================================*/
 #ifndef XMATH_SPECIAL_GAMMA_H
 #define XMATH_SPECIAL_GAMMA_H
@@ -128,6 +134,9 @@ XmStatus XmSpecial_LGammaF(float x, float* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 a / x 为 NaN。
  * @retval XM_DOMAIN     a <= 0（正则化要求 Γ(a) 有限且为正）或 x < 0。
+ * @retval XM_NUMERIC   内部中间量非有限：x 极大（≳ 1e29）时，两条路径的 exp 因子
+ *                       exp(−x + a·ln x − lgamma(·)) 的**指数**超出 exp 内核的
+ *                       Taylor 可表示范围 ⇒ 中间量溢出（失败时不写 value 与 err）。
  * @note 两条路径（11 篇 §3 的"级数 / 连分数"）：x < a+1 走级数
  *       P = exp(−x + a·ln x − lgamma(a+1))·Σ x^n/((a+1)···(a+n))；x >= a+1 走
  *       连分数（modified Lentz）求 Q(a,x)，再由 P = 1 − Q 得到。
@@ -148,6 +157,10 @@ XmStatus XmSpecial_GammaInc(double a, double x, double* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 a / x 为 NaN。
  * @retval XM_DOMAIN     a <= 0 或 x < 0。
+ * @retval XM_NUMERIC   内部中间量非有限：x 极大（≳ 1e29）时，两条路径的 exp 因子
+ *                       exp(−x + a·ln x − lgamma(·)) 的**指数**超出 exp 内核的
+ *                       Taylor 可表示范围 ⇒ 中间量溢出（内部按 f64 计算 ⇒ 与 f64
+ *                       档同阈值；失败时不写 value 与 err）。
  * @see XmSpecial_GammaInc
  */
 XmStatus XmSpecial_GammaIncF(float a, float x, float* value, XmErrBound* err);

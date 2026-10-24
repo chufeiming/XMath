@@ -41,6 +41,10 @@
  *      2026-10-24  rev3  补登两条入口的 `XM_DOMAIN` 契约（**只改注释**：签名 / 枚举值 /
  *                       结构体字段一字未动 ⇒ ABI 零漂移）：图中存在**不可微点**时
  *                       整次求值失败，**不返回 0 导数、不以子梯度顶替**（13 篇 §4.5）
+ *      2026-10-24  rev4  **误差界出参由「可为 NULL」订正为「必填」**（26 篇 V1-001
+ *                       契约订正）：两条入口的 `err` 传 NULL ⇒ `XM_BAD_PARAM`
+ *                       （03 篇 §3.3 / §8 范式 1 第 2 条）⇒ **公共 API 签名与 ABI
+ *                       零漂移**（只改注释与失败语义）。
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_HIGHORDER_H
 #define XMATH_AUTODIFF_HIGHORDER_H
@@ -71,10 +75,11 @@ typedef enum XmAdHighOrderMode {
  * @param[in,out] res  输出描述；不可为 NULL，且 `structSize` 必须等于
  *                     sizeof(XmAdEvalResult)。调用方填 `out` 与 `outCap`；
  *                     输出为 **n × n 的行主序矩阵**（n = 输入节点数）。
- * @param[out]    err  误差界；可为 NULL。失败时不写。
+ * @param[out]    err  误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；03 篇 §8 范式 1
+ *                 第 2 条）；成功时恒被写入（不可认证 ⇒ `{+inf, +inf}`），失败时不写。
  * @param[out]    info 结果信息；可为 NULL。失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM g / req / res 为空；`structSize` 不匹配；inputs 与 nInputs
+ * @retval XM_BAD_PARAM g / req / res / **err** 为空；`structSize` 不匹配；inputs 与 nInputs
  *                不匹配；outputNode 越界。
  * @retval XM_OVERFLOW res->outCap 不足（写入 res->nOut = 需求元素数 = n*n）。
  * @retval XM_DOMAIN 图中**任意**节点（含不在输出路径上的节点）存在**不可微点**
@@ -101,10 +106,11 @@ XmStatus XmAdGraph_Hessian(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdE
  *                     outputNode / direction / nDirection / order / mode。
  * @param[in,out] res  输出描述；不可为 NULL，且 `structSize` 必须等于
  *                     sizeof(XmAdEvalResult)。调用方填 `out` 与 `outCap`。
- * @param[out]    err  误差界；可为 NULL。失败时不写。
+ * @param[out]    err  误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；03 篇 §8 范式 1
+ *                 第 2 条）；成功时恒被写入（不可认证 ⇒ `{+inf, +inf}`），失败时不写。
  * @param[out]    info 结果信息；可为 NULL。失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM g / req / res 为空；`structSize` 不匹配；order < 2；mode 非法；
+ * @retval XM_BAD_PARAM g / req / res / **err** 为空；`structSize` 不匹配；order < 2；mode 非法；
  *                direction 为空；nDirection 与输入节点数不符。
  * @retval XM_OVERFLOW res->outCap 不足（写入 res->nOut = 需求元素数）。
  * @retval XM_NOT_IMPLEMENTED mode = `XM_AD_HO_MODE_REVERSE_OVER_REVERSE`

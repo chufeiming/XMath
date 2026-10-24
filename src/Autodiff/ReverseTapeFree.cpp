@@ -29,6 +29,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（L9 落地：tape-free 形态入口）
+ *      2026-10-24  rev2  **误差界出参必填**（26 篇 V1-001 契约订正）：`err` 为
+ *                      NULL ⇒ `XM_BAD_PARAM`（03 篇 §3.3 / §8 范式 1 第 2 条）
+ *                      ⇒ 公共 API 签名与 ABI 零漂移（只改失败语义）。
  *============================================================================*/
 #include "Autodiff/Internal/Eval.h"
 #include "XMath/Autodiff/TapeFree.h"
@@ -36,6 +39,11 @@
 XmStatus XmAdGraph_GradientRecompute(const XmAdGraph* g, const XmAdEvalRequest* req,
                                       XmAdEvalResult* res, XmErrBound* err, XmAdResultInfo* info)
 {
+    /* 误差界出参**必填**（03 篇 §3.3 / §8 范式 1 第 2 条）⇒ 传 NULL ⇒ XM_BAD_PARAM。
+     * **优先**于其它任何检查判定：缺失必填出参是调用方违约，与请求内容无关。 */
+    if (err == nullptr) {
+        return XM_BAD_PARAM;
+    }
     XmStatus st = xm::ad::AdCheckEvalRequest(g, req);
     if (!XM_SUCCEEDED(st)) {
         return st;

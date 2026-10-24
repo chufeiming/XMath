@@ -28,6 +28,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L9-T1：L9 自动微分层的 tape-free 形态入口）
+ *      2026-10-24  rev2  **误差界出参由「可为 NULL」订正为「必填」**（26 篇 V1-001
+ *                      契约订正）：`err` 传 NULL ⇒ `XM_BAD_PARAM`（03 篇 §3.3 /
+ *                      §8 范式 1 第 2 条「误差界出参必填，不允许『可空即表示不要』」）
+ *                      ⇒ **公共 API 签名与 ABI 零漂移**（只改注释与失败语义）。
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_TAPEFREE_H
 #define XMATH_AUTODIFF_TAPEFREE_H
@@ -50,10 +54,11 @@ extern "C" {
  * @param[in,out] res  输出描述；不可为 NULL，且 `structSize` 必须等于
  *                     sizeof(XmAdEvalResult)。调用方填 `out` 与 `outCap`；
  *                     输出为**梯度分量**（长度 = 输入节点数）。
- * @param[out]    err  误差界；可为 NULL。失败时不写。
+ * @param[out]    err  误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；03 篇 §8 范式 1
+ *                 第 2 条）；成功时恒被写入（不可认证 ⇒ `{+inf, +inf}`），失败时不写。
  * @param[out]    info 结果信息；可为 NULL。失败时不写。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM g / req / res 为空；`structSize` 不匹配；inputs 与 nInputs
+ * @retval XM_BAD_PARAM g / req / res / **err** 为空；`structSize` 不匹配；inputs 与 nInputs
  *                不匹配；outputNode 越界。
  * @retval XM_OVERFLOW res->outCap 不足（写入 res->nOut = 需求元素数）。
  * @retval XM_AD_UNREGISTERED 求值路径遇到无规则的算子（**不写任何出参**）。

@@ -27,6 +27,16 @@
  *      产生，切换点与定义域判定逐条同构，只有精度目标不同；f32 档的最终舍入是
  *      **单次**舍入（不从 f64 结果二次舍入而来，否则全域有约 8 个点错舍入）。
  *      `long double` 档按 Q-04 **暂不公开**为独立 ABI 入口。
+ *
+ *      **`XM_NUMERIC` 只在**实际可达**处登记（2026-10-24 rev2）：本文件逐条判读
+ *      后的结论是 —— `XM_NUMERIC` 只对 **Pow**（0^负指数 / 指数溢出 / 连乘溢出）
+ *      与 **Tanh**（|x| 越量程门限）成立；**其余入口**（Log / Sin / Cos / Tan /
+ *      Asin / Acos / Atan / Atan2）的内核结果在各自合法输入域内**恒有限**（Tan
+ *      两档另有一处**存疑**登记，见交付报告）⇒ 实现里那条"结果非有限 ⇒
+ *      XM_NUMERIC"的分支**当前不可达** ⇒ ⇒ **公共面不承诺**这些入口返回
+ *      `XM_NUMERIC`（把它写进 `@retval` 就是**扩大承诺面**，比漏登记更糟 ——
+ *      26 篇 A-144 / 28 篇 D-81 反向风险 ①）⇒ 逐条判读表与实测证据见本波交付
+ *      报告。
  *------------------------------------------------------------------------------
  *  依赖:   core/precision（XmErrBound）、core/status（XmStatus）
  *  导出:   XmSpecial_Exp / ExpF、Log / LogF、Sin / SinF、Cos / CosF、Tan / TanF、
@@ -40,6 +50,16 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O701：L7 特殊函数第一批 —— 初等函数族）
+ *      2026-10-24  rev2  **补登记 `XM_NUMERIC`**（26 篇 A-144 的反向判据 `--bidir`
+ *                      命中本文件 20 条 ⇒ 逐条判读后确认**真缺口 4 条**）：`Pow` /
+ *                      `PowF`（0^负指数 / 指数溢出 / 连乘溢出 / f32 档溢出）与
+ *                      `Tanh` / `TanhF`（|x| 越量程门限；实现与 sinh / cosh 共用
+ *                      同一条门限）各补 1 条 `@retval XM_NUMERIC`，**写清触发条件**；
+ *                      其余 16 条（Log / Sin / Cos / Tan / Asin / Acos / Atan /
+ *                      Atan2 两档的 `XM_NUMERIC`）判为**静态可达性过近似**（其中
+ *                      Tan 两档另记为**存疑**）⇒ **不补**（见"说明"段；实测
+ *                      216 万条记录零命中）⇒ **纯注释变更 ⇒ 公共 API 签名与 ABI
+ *                      零漂移**。
  *============================================================================*/
 #ifndef XMATH_SPECIAL_ELEMENTARY_H
 #define XMATH_SPECIAL_ELEMENTARY_H
@@ -206,6 +226,9 @@ XmStatus XmSpecial_TanF(float x, float* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x / y 为 NaN。
  * @retval XM_DOMAIN     x < 0 且 y 不是整数（实幂无定义）。
+ * @retval XM_NUMERIC   结果溢出：① x = 0 且 y < 0（0^负指数 = ±Inf）；② 一般指数
+ *                       路径满足 |y·ln|x|| > 709（结果必溢出）；③ 小整数指数的连乘
+ *                       路径下 |x|^|y| 超出 f64 量程。
  * @note 误差界按族级档给出（<= 8·ulp(值)）；**11 篇 §4.15 的正确舍入承诺本批
  *       未兑现**（pow 的正确舍入需要远超 106 位的中间精度，偏差已登记）。
  * @note 整数指数走连乘（22 篇 §4：禁 pow(x, 整数)）。
@@ -223,6 +246,9 @@ XmStatus XmSpecial_Pow(double x, double y, double* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x / y 为 NaN。
  * @retval XM_DOMAIN     x < 0 且 y 不是整数。
+ * @retval XM_NUMERIC   结果溢出：① x = 0 且 y < 0（0^负指数 = ±Inf）；② 一般指数
+ *                       路径满足 |y·ln|x|| > 709（结果必溢出）；③ 小整数指数的连乘
+ *                       路径下 |x|^|y| 超出 f32 量程（f64 路径下有限但 f32 档溢出）。
  * @see XmSpecial_Pow
  */
 XmStatus XmSpecial_PowF(float x, float y, float* value, XmErrBound* err);
@@ -397,6 +423,8 @@ XmStatus XmSpecial_CoshF(float x, float* value, XmErrBound* err);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   |x| > 710.4（量程门限；实现与 sinh / cosh **共用同一条**
+ *                       溢出门限 ⇒ tanh 在 |x| > 710.4 时同样判 XM_NUMERIC）。
  * @note 误差界按族级档给出（<= 4·ulp(值)）。
  * @see XmSpecial_Sinh, XmSpecial_Cosh
  */
@@ -410,6 +438,8 @@ XmStatus XmSpecial_Tanh(double x, double* value, XmErrBound* err);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
+ * @retval XM_NUMERIC   |x| > 89.4（f32 档的量程门限；实现与 sinh / cosh **共用同
+ *                       一条**溢出门限 ⇒ tanh 在 |x| > 89.4 时同样判 XM_NUMERIC）。
  * @see XmSpecial_Tanh
  */
 XmStatus XmSpecial_TanhF(float x, float* value, XmErrBound* err);

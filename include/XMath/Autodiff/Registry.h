@@ -51,6 +51,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L9-T1：L9 自动微分层的算子注册表契约面）
+ *      2026-10-24  rev2  **补登记 `XM_BAD_PARAM`**（26 篇 A-144 的反向判据
+ *                      `--bidir` 命中本文件 1 条 ⇒ 逐条判读确认**真缺口 1 条**）：
+ *                      `XmAutodiff_CreateRegistry` 补 `@retval XM_BAD_PARAM`（out
+ *                      为空指针 ⇒ 坏参数；实现见 `src/Autodiff/Registry.cpp`）⇒
+ *                      **纯注释变更 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_REGISTRY_H
 #define XMATH_AUTODIFF_REGISTRY_H
@@ -242,6 +247,7 @@ typedef struct XmAdRegistry XmAdRegistry;
  * @brief 创建一个算子注册表实例（内建规则已预装）。[STABLE]
  * @param[out] out 注册表实例指针；失败时不写。
  * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM out 为空指针（失败时不写任何出参）。
  * @retval XM_OOM 分配失败（失败时不写任何出参）。
  * @note 实例内**已预装全部内建算子**（f32 与 f64 两档）⇒ 新建实例的
  *       `missingOps` 立即为 0；调用方可在其上**追加**自定义算子。

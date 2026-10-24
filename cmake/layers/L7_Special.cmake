@@ -11,6 +11,13 @@
 #                             而链接期只在确有调用方时才暴露，表现为功能静默缺失。
 #                             由构建图门禁 tools/gates/buildgraph.py 的 BG-REG
 #                             规则强制「在盘 .cpp 必须逐个登记」）
+#           2026-10-24  rev3  **登记 `src/Special/Zeta/DirichletL.cpp`**
+#                             （Dirichlet L 的 f64 数值入口；L7 → L1 的字符取值
+#                             原语消费点）⇒ 逐个列名，禁 glob（沿用 rev2 的理由）
+#           2026-10-24  rev4  **登记 `src/Special/Zeta/ClosedForm.cpp`**
+#                             （ζ(1−n) 与 L(1−n,χ) 的**精确闭式值**入口；L7 → L1
+#                             的精确闭式值原语消费点，**薄封装：只转发 L1**）
+#                             ⇒ 逐个列名，禁 glob（沿用 rev2 的理由）
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -30,6 +37,8 @@ set(XM_SRC_L7_SPECIAL
     src/Special/Constants/Constants.cpp
     src/Special/Constants/CatalanGlaisher.cpp
     src/Special/Zeta/Zeta.cpp
+    src/Special/Zeta/DirichletL.cpp
+    src/Special/Zeta/ClosedForm.cpp
     src/Special/Bessel/BesselJ.cpp
     src/Special/Bessel/BesselI.cpp
     src/Special/Bessel/BesselK.cpp

@@ -1019,7 +1019,7 @@ int RunConstants(xmt::Case& c, Stats& st)
 {
     struct Entry {
         const char* name;
-        XmStatus (*fn)(XmMathConst*);
+        XmStatus (*fn)(XmMathConst*, XmErrBound*);   ///< D-84：带必填 err 出参
         int which;
     };
     const Entry kEntries[] = {
@@ -1037,10 +1037,11 @@ int RunConstants(xmt::Case& c, Stats& st)
         mc.digits = nullptr;
         mc.reserved[0] = 0u;
         mc.reserved[1] = 0u;
+        XmErrBound err = {};   ///< D-84：误差界为必填出参（本处只做透传，不参与判据）
 
         char msg[256];
         std::snprintf(msg, sizeof msg, "%s 查询成功", e.name);
-        c.Status(e.fn(&mc), XM_OK, msg);
+        c.Status(e.fn(&mc, &err), XM_OK, msg);
 
         /* f64 视图：与 MPFR 的**正确舍入**值逐位相等（位模式冻结） */
         double refValue = 0.0;

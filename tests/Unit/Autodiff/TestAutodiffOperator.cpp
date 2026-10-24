@@ -26,6 +26,12 @@
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-23  rev2  填入真实断言（注册表契约面）
+ *      2026-10-24  rev3  **套件返回值改为 `c.Report(...)`**（本文件盒式头"不变量"
+ *                       自称的「套件返回 0 ⇒ 全部断言通过」此前**未被兑现**：原为
+ *                       `c.Report(...); return 0;` ⇒ 断言失败时进程仍返回 0 ⇒
+ *                       ctest 判绿 ⇒ 回归不可机读 ⇒ 改为仓内通用写法
+ *                       `return c.Report(...)`（与 Verify / Stats / Symbolic 等
+ *                       族同款）⇒ **只改套件收尾，不改任何断言**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -317,6 +323,5 @@ extern "C" int XmTest_AutodiffOperator_Run(void)
     c.Status(XmAutodiff_DestroyRegistry(reg), XM_OK, "DestroyRegistry");
     c.Status(XmAutodiff_DestroyRegistry(nullptr), XM_BAD_PARAM, "DestroyRegistry(NULL) ⇒ BAD_PARAM");
 
-    c.Report("AutodiffOperator");
-    return 0;
+    return c.Report("AutodiffOperator");
 }

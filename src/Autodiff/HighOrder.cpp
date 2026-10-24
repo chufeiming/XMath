@@ -44,6 +44,9 @@
  *      2026-10-23  rev1  初版（L9 落地：高阶导数入口）
  *      2026-10-23  rev2  接入泰勒模式（k ≥ 2；上限 `kTaylorMaxOrder`），
  *                       实现落在 `Taylor.cpp`（单次扫描携带截断泰勒级数）
+ *      2026-10-24  rev3  **误差界出参必填**（26 篇 V1-001 契约订正）：两条入口的
+ *                       `err` 为 NULL ⇒ `XM_BAD_PARAM`（03 篇 §3.3 / §8 范式 1
+ *                       第 2 条）⇒ 公共 API 签名与 ABI 零漂移（只改失败语义）。
  *============================================================================*/
 #include "Autodiff/Internal/Eval.h"
 #include "Autodiff/Internal/Taylor.h"
@@ -73,6 +76,11 @@ XmStatus ResolveOutputNode(const XmAdGraph* g, const XmAdEvalRequest* req, int32
 XmStatus XmAdGraph_Hessian(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdEvalResult* res,
                             XmErrBound* err, XmAdResultInfo* info)
 {
+    /* 误差界出参**必填**（03 篇 §3.3 / §8 范式 1 第 2 条）⇒ 传 NULL ⇒ XM_BAD_PARAM。
+     * **优先**于其它任何检查判定：缺失必填出参是调用方违约，与请求内容无关。 */
+    if (err == nullptr) {
+        return XM_BAD_PARAM;
+    }
     XmStatus st = xm::ad::AdCheckEvalRequest(g, req);
     if (!XM_SUCCEEDED(st)) {
         return st;
@@ -160,6 +168,11 @@ XmStatus XmAdGraph_Hessian(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdE
 XmStatus XmAdGraph_HigherOrder(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdEvalResult* res,
                                 XmErrBound* err, XmAdResultInfo* info)
 {
+    /* 误差界出参**必填**（03 篇 §3.3 / §8 范式 1 第 2 条）⇒ 传 NULL ⇒ XM_BAD_PARAM。
+     * **优先**于其它任何检查判定：缺失必填出参是调用方违约，与请求内容无关。 */
+    if (err == nullptr) {
+        return XM_BAD_PARAM;
+    }
     XmStatus st = xm::ad::AdCheckEvalRequest(g, req);
     if (!XM_SUCCEEDED(st)) {
         return st;

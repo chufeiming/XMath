@@ -39,6 +39,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（L9 落地：求值内核）
+ *      2026-10-24  rev2  **误差界出参必填**（26 篇 V1-001 契约订正）：
+ *                      `XmAdGraph_Evaluate` 的 `err` 为 NULL ⇒ `XM_BAD_PARAM`
+ *                      （03 篇 §3.3 / §8 范式 1 第 2 条）；`AdWriteUnverified` 的
+ *                      `err` **必写**（删除"为 NULL 则跳过"的容错分支）⇒ 公共 API
+ *                      签名与 ABI 零漂移（只改失败语义）。
  *============================================================================*/
 #include "Autodiff/Internal/Eval.h"
 #include "Autodiff/Internal/Ops.h"
@@ -437,10 +442,11 @@ XmStatus AdCheckEvalResult(XmAdEvalResult* res, int32_t need)
 
 void AdWriteUnverified(XmErrBound* err, XmAdResultInfo* info)
 {
-    if (err != nullptr) {
-        err->abs = std::numeric_limits<double>::infinity();
-        err->rel = std::numeric_limits<double>::infinity();
-    }
+    /* `err` **必写**（03 篇 §8 范式 1 第 2 条：误差界出参必填）⇒ 调用方已校验
+     * 非 NULL ⇒ 此处**不再**做"若为 NULL 则跳过"的容错（否则会把"不可认证"这一
+     * 事实静默吞掉）。`info` 仍可为 NULL（调用方未要结果信息）。 */
+    err->abs = std::numeric_limits<double>::infinity();
+    err->rel = std::numeric_limits<double>::infinity();
     if (info != nullptr) {
         info->cert = XM_CERT_UNVERIFIED;
     }
@@ -456,6 +462,11 @@ void AdWriteUnverified(XmErrBound* err, XmAdResultInfo* info)
 XmStatus XmAdGraph_Evaluate(const XmAdGraph* g, const XmAdEvalRequest* req, XmAdEvalResult* res,
                              XmErrBound* err, XmAdResultInfo* info)
 {
+    /* 误差界出参**必填**（03 篇 §3.3 / §8 范式 1 第 2 条）⇒ 传 NULL ⇒ XM_BAD_PARAM。
+     * **优先**于其它任何检查判定：缺失必填出参是调用方违约，与请求内容无关。 */
+    if (err == nullptr) {
+        return XM_BAD_PARAM;
+    }
     XmStatus st = xm::ad::AdCheckEvalRequest(g, req);
     if (!XM_SUCCEEDED(st)) {
         return st;
