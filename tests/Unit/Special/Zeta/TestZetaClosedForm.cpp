@@ -514,6 +514,15 @@ void RunNoWriteOnFailure(xmt::Case& c)
     c.Status(XmSpecial_DirichletLClosedForm(nullptr, 2, &sentinel), XM_BAD_PARAM,
              "L 闭式：空字符句柄判坏参数");
     c.Check(sentinel == beforeL, "L 闭式：坏参数失败时出参一字未动");
+    /* ★ 释放上面那次**成功**调用拿到的 L 闭式句柄（否则泄漏 32 字节句柄 + 8 字节尾数）。
+     * ⚠ **只能释放一次**：`XmRational` 是**不透明指针句柄**
+     *   （`include/XMath/Arith/Rational.h`：`typedef struct XmRationalOpaque* XmRational;`）
+     *   ⇒ `const XmRational beforeL = sentinel;` 拷的是**指针值**，`beforeL` 与 `sentinel`
+     *   指向**同一块**分配 ⇒ 对两者都调 `XmRational_Release` = **双重释放**。
+     *   ⇒ 这里只释放 `sentinel`（持有活句柄的那一份）；`beforeL` 仅作**逐位比较**用，
+     *   从不解引用、也不释放（与本函数上半段 ζ 闭式的哨兵法同款）。
+     *   位置：本段**最后一条断言之后**（`beforeL` 的最后一次使用在此之前）。 */
+    XmRational_Release(sentinel);
     XmNumberTheory_CharRelease(chi4);
 }
 

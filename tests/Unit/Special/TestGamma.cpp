@@ -31,6 +31,14 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O702：L7 特殊函数第二批 —— Γ 族测试）
+ *      2026-10-25  rev2  **补 f32 档（`XmSpecial_LGammaF` / `XmSpecial_GammaIncF`）
+ *                      的负路径断言**（W-N4e）：两条 f32 档入口此前在 `tests/` 全树
+ *                      **零出现** ⇒ 逐条补齐 NaN / 空出参 ⇒ `XM_BAD_PARAM`、极点
+ *                      （非正整数）⇒ `XM_DOMAIN`、`a <= 0` / `x < 0` ⇒
+ *                      `XM_DOMAIN`、结果溢出 ⇒ `XM_NUMERIC`、中间量溢出 ⇒
+ *                      `XM_NUMERIC` ⇒ 并补"失败不写 value 与 err"（`Gamma.h:549`
+ *                      明文）与"成功时恒写入 err"⇒ **只改测试 ⇒ 公共 API 签名与
+ *                      ABI 零漂移**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -102,6 +110,118 @@ void RunNegPath(xmt::Case& c)
     c.Check(fv == static_cast<float>(kSentinel), "GammaF(NaN) 不写 value");
     c.Status(XmSpecial_GammaF(0.0f, &fv, &feb), XM_DOMAIN, "GammaF(0) 判定义域外");
     c.Status(XmSpecial_GammaF(1.0f, nullptr, &feb), XM_BAD_PARAM, "GammaF 空 value 判坏参数");
+}
+
+/// f32 档（`XmSpecial_LGammaF` / `XmSpecial_GammaIncF`）的负路径与档级契约
+/// @note **为什么 f32 档必须单独断言**（不能靠 f64 档的断言顺带覆盖）：两档是同
+///       一份模板的**不同实例化**，但 f32 档有**自己的**状态码契约 —— ① 舍入到
+///       f32 档时可因 **f32 量程**失败 ⇒ `XM_NUMERIC`（f64 档同一输入有限）；
+///       ② 极点 / 定义域判定虽同构，但失败码仍需各自钉住 ⇒ f64 的断言证明不了
+///       f32 档的任���一条失败码。
+/// @note **"失败不写出参"用哨兵法**（`Gamma.h:549` 明文）：value 与 err 的初值取
+///       **不可能是合法结果**的哨兵（err 用负值：误差界的分量按契约恒非负）。
+void RunNegPathF32(xmt::Case& c)
+{
+    const float nanf = std::numeric_limits<float>::quiet_NaN();
+    const float sentF = static_cast<float>(kSentinel);
+    /* err 的"未写入"哨兵：误差界分量按契约恒非负 ⇒ 负值即"没写" */
+    const XmErrBound ebUnwritten{-1.0, -1.0};
+
+    /* ── XmSpecial_LGammaF ── */
+    {
+        float v = sentF;
+        XmErrBound eb = ebUnwritten;
+        c.Status(XmSpecial_LGammaF(nanf, &v, &eb), XM_BAD_PARAM, "LGammaF(NaN) 判坏参数");
+        c.Check(v == sentF, "LGammaF(NaN) 不写 value");
+        c.Check(eb.abs == ebUnwritten.abs && eb.rel == ebUnwritten.rel, "LGammaF(NaN) 不写 err");
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_LGammaF(1.0f, nullptr, &eb), XM_BAD_PARAM, "LGammaF 空 value 判坏参数");
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_LGammaF(1.0f, &v, nullptr), XM_BAD_PARAM, "LGammaF 空 err 判坏参数");
+        /* 极点：非正整数处 log|Γ| 无有限值 ⇒ XM_DOMAIN */
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_LGammaF(-2.0f, &v, &eb), XM_DOMAIN, "LGammaF(-2) 判定义域外");
+        c.Check(v == sentF, "LGammaF 极点不写 value");
+        c.Check(eb.abs == ebUnwritten.abs && eb.rel == ebUnwritten.rel,
+                "LGammaF 极点不写 err");
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_LGammaF(0.0f, &v, &eb), XM_DOMAIN, "LGammaF(0) 判定义域外");
+        c.Check(v == sentF, "LGammaF(0) 不写 value");
+        /* 结果溢出：log|Γ(3e38)| 在 f64 档有限、在 f32 档超出量程 ⇒ XM_NUMERIC */
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_LGammaF(3.0e38f, &v, &eb), XM_NUMERIC, "LGammaF 结果溢出判数值失效");
+        c.Check(v == sentF, "LGammaF 溢出不写 value");
+        c.Check(eb.abs == ebUnwritten.abs && eb.rel == ebUnwritten.rel, "LGammaF 溢出不写 err");
+        /* 对照：同一输入在 f64 档**有限** ⇒ 该失败码是 f32 档自有契约 */
+        double dv = 0.0;
+        XmErrBound deb{1.0, 1.0};
+        c.Status(XmSpecial_LGamma(3.0e38, &dv, &deb), XM_OK, "LGamma(3e38) 在 f64 档成功（对照）");
+        /* 成功路径：err 恒写入 */
+        v = 0.0f;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_LGammaF(5.0f, &v, &eb), XM_OK, "LGammaF(5) 成功");
+        c.Check(std::isfinite(static_cast<double>(v)), "LGammaF(5) 有限");
+        c.Check(eb.abs >= 0.0 && eb.rel >= 0.0, "LGammaF 成功时恒写入 err");
+    }
+
+    /* ── XmSpecial_GammaIncF ── */
+    {
+        float v = sentF;
+        XmErrBound eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(nanf, 1.0f, &v, &eb), XM_BAD_PARAM,
+                 "GammaIncF(NaN,x) 判坏参数");
+        c.Check(v == sentF, "GammaIncF(NaN,x) 不写 value");
+        c.Check(eb.abs == ebUnwritten.abs && eb.rel == ebUnwritten.rel,
+                "GammaIncF(NaN,x) 不写 err");
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(1.0f, nanf, &v, &eb), XM_BAD_PARAM,
+                 "GammaIncF(a,NaN) 判坏参数");
+        c.Check(v == sentF, "GammaIncF(a,NaN) 不写 value");
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(1.0f, 1.0f, nullptr, &eb), XM_BAD_PARAM,
+                 "GammaIncF 空 value 判坏参数");
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(1.0f, 1.0f, &v, nullptr), XM_BAD_PARAM,
+                 "GammaIncF 空 err 判坏参数");
+        /* 定义域：a <= 0（正则化要求 Γ(a) 有限且为正）、x < 0 */
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(0.0f, 1.0f, &v, &eb), XM_DOMAIN,
+                 "GammaIncF(a=0) 判定义域外");
+        c.Check(v == sentF, "GammaIncF(a=0) 不写 value");
+        c.Check(eb.abs == ebUnwritten.abs && eb.rel == ebUnwritten.rel,
+                "GammaIncF(a=0) 不写 err");
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(1.0f, -1.0f, &v, &eb), XM_DOMAIN,
+                 "GammaIncF(x<0) 判定义域外");
+        c.Check(v == sentF, "GammaIncF(x<0) 不写 value");
+        c.Check(eb.abs == ebUnwritten.abs && eb.rel == ebUnwritten.rel,
+                "GammaIncF(x<0) 不写 err");
+        /* 中间量溢出：x 极大时 exp 因子的指数超出 exp 内核的可表示范围 ⇒ XM_NUMERIC
+         * （内部按 f64 计算 ⇒ 与 f64 档同阈值；`Gamma.h:160-163` 明文） */
+        v = sentF;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(1.0f, 1.0e30f, &v, &eb), XM_NUMERIC,
+                 "GammaIncF 中间量溢出判数值失效");
+        c.Check(v == sentF, "GammaIncF 中间量溢出不写 value");
+        c.Check(eb.abs == ebUnwritten.abs && eb.rel == ebUnwritten.rel,
+                "GammaIncF 中间量溢出不写 err");
+        /* 成功路径：err 恒写入 */
+        v = 0.0f;
+        eb = ebUnwritten;
+        c.Status(XmSpecial_GammaIncF(1.0f, 1.0f, &v, &eb), XM_OK, "GammaIncF(1,1) 成功");
+        c.Check(std::isfinite(static_cast<double>(v)), "GammaIncF(1,1) 有限");
+        c.Check(eb.abs >= 0.0 && eb.rel >= 0.0, "GammaIncF 成功时恒写入 err");
+    }
 }
 
 /// 锚点 1：Γ(n) 在 n = 1..22 恒等于 (n−1)! 的**双精度精确值**（逐位相等）
@@ -266,6 +386,7 @@ int XmTest_SpecialGamma_Run(void)
 {
     xmt::Case c;
     RunNegPath(c);
+    RunNegPathF32(c);
     RunAnchorExactFactorial(c);
     RunAnchorFunctionalEquation(c);
     RunAnchorLgammaIsFirstClass(c);
