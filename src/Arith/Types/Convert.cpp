@@ -38,6 +38,27 @@
  *      **R6 次正规区间整体判域外**（与 `XmRational_ToDouble` 的既有口径一致）：
  *      真值落在次正规区间（含「舍入后为 0」）⇒ `XM_DOMAIN` ⇒ 同一数学量在两条
  *      转换路径上给出**同一个**结果（不允许一条给次正规数、另一条判域外）。
+ *
+ *      **R7 零有理数（0/1）是**合法**的值，不是「值域外」**（2026-10-25 rev3）：
+ *      `XmBigReal_SetFromRational` 的除帧 `XmI_BigRealDivFrame` 的守卫是
+ *      `if ((la == 0) || (lb == 0)) return XM_DOMAIN;`（`BigRealCore.hpp:493`）——
+ *      它把**分子为零**也判成「值域外」（可它的注释写的是「除数为零」）⇒ 零有理数
+ *      的数学值（0）会被真真地返回 `XM_DOMAIN`。**判零必须在**调用除帧**之前**做，
+ *      且只改**调用点**：共享守卫被多条路径共用，改它会扩大 `retvallist --bidir`
+ *      的可达集 ⇒ 污染另一道门禁的读数。零 ⇒ 结果是**精确**的 0（未发生任何舍入
+ *      ⇒ `err = {0,0}`；精度退化时按 R5 的第三档给 `{+inf,+inf}`）。
+ *
+ *      **R8 舍入模式的入参权威要落到「句柄携带的模式」上**（2026-10-25 rev4，W-N4h
+ *      补修）：修前，四个 `SetFrom*` 入口在写回结果时把**句柄自己原有的模式**
+ *      （`handle->rep.rnd`）写进结果句柄 ⇒ ① **本次运算的舍入**本来就按**入参**
+ *      `rnd` 走（`DirFor(rnd, …)`，未改动），但 ② **结果句柄携带的模式**留在旧值
+ *      ⇒ `XmBigReal_GetRnd` 读出来**不是**本次入参 ⇒ **违反** `Convert.h` 盒式头
+ *      **R7**（"结果句柄携带的模式恒等于该入参"）。⇒ 修法：**写回时一律用入参
+ *      `rnd`**（`StoreRounded` 的 `rnd` 实参 ＋ 两条零值分支的 `zero.rnd`）⇒ 写回后
+ *      `GetRnd` 恒等于入参。★ **失败不写出参**（22 篇 §3.1）：模式与值在**同一次
+ *      提交**里写（`MakeRep` 失败 ⇒ 句柄一字未动）⇒ 失败路径**不改写**句柄
+ *      （含模式）。★ 共享的 `XmI_BigRealDivFrame` 守卫**未动**（动它会扩大
+ *      `retvallist --bidir` 的可达集 ⇒ 污染另一道门禁的读数）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、core/precision、arith/convert、arith/bigint、
  *          arith/rational、arith/fixed、arith/bigreal、arith/internal/types、
@@ -56,6 +77,14 @@
  *                    `XmFixed_ToDouble` **新增** `err` 出参；误差界改**三档**；
  *                    **回退次正规支持**（次正规区间整体判域外，与
  *                    `XmRational_ToDouble` 同口径）
+ *      2026-10-25  rev3  W-N4a 根因修复：`XmBigReal_SetFromRational` 增加**零分子**
+ *                    前置判定（调用点）⇒ 零有理数（0/1）不再被误判 `XM_DOMAIN`，
+ *                    改为返回**精确**的 0（`err = {0,0}`）；共享的
+ *                    `XmI_BigRealDivFrame` 守卫**未动**
+ *      2026-10-25  rev4  W-N4h 补修：四个 `SetFrom*` 入口（含两条零值分支）写回
+ *                    结果时改用**入参** `rnd` ⇒ 结果句柄携带的模式**恒等于入参**
+ *                    （`Convert.h` 盒式头 R7）；**舍入方向未变**（本来就按入参走）
+ *                    ⇒ 公共面**零签名漂移**
  *============================================================================*/
 
 #include "XMath/Arith/Convert.h"
@@ -136,6 +165,8 @@ XmBigIntRep MantView(const XmBigRealRep* rep)
 }
 
 /// 把舍入产出写回实数句柄（就地；失败时句柄不变）
+/// @param[in] rnd 本次操作的舍入模式（**入参**，唯一权威；R8）⇒ 写回后**句柄携带的
+///                模式恒等于该入参**（`XmBigReal_GetRnd` 可复核；R7）
 XmStatus StoreRounded(XmBigReal v, int8_t sign, int32_t prec, int8_t rnd,
                        const XmI_BigRealRounded* r)
 {
@@ -407,7 +438,7 @@ XmStatus XmBigReal_SetFromDouble(XmBigReal v, double x, XmRnd rnd, XmErrBound* e
             }
             const int8_t outSign =
                 (xm::arith::XmI_BigIntBitLength(&rounded.mag) == 0) ? 0 : sign;
-            st = StoreRounded(v, outSign, prec, handle->rep.rnd, &rounded);
+            st = StoreRounded(v, outSign, prec, static_cast<int8_t>(rnd), &rounded);
         }
         xm::arith::XmI_BigRealRoundedReset(&rounded);
     }
@@ -542,7 +573,7 @@ XmStatus XmBigReal_SetFromBigInt(XmBigReal v, const XmBigInt src, XmRnd rnd, XmE
                 (xm::arith::XmI_BigIntBitLength(&rounded.mag) == 0)
                     ? 0
                     : static_cast<int8_t>(srep->sign);
-            st = StoreRounded(v, outSign, prec, handle->rep.rnd, &rounded);
+            st = StoreRounded(v, outSign, prec, static_cast<int8_t>(rnd), &rounded);
         }
         xm::arith::XmI_BigRealRoundedReset(&rounded);
     }
@@ -576,6 +607,46 @@ XmStatus XmBigReal_SetFromRational(XmBigReal v, const XmRational src, XmRnd rnd,
     const XmBigIntRep* nrep = &static_cast<XmBigIntOpaque*>(num)->rep;
     const XmBigIntRep* drep = &static_cast<XmBigIntOpaque*>(den)->rep;
     const int8_t numSign = static_cast<int8_t>(nrep->sign);
+
+    /* ── 零分子（规范形 0/1）⇒ 值恒为 0（**精确**；不引入舍入）────────────
+     *   ★ 必须在调用 `XmI_BigRealDivFrame` **之前**判零：该除帧的守卫是
+     *   `if ((la == 0) || (lb == 0)) return XM_DOMAIN;`（`BigRealCore.hpp:493`）
+     *   —— 它把**分子为零**也判成「值域外」（可它的注释写的是「除数为零」）。
+     *   ⇒ 不在这里拦一道，零有理数（数学值应为 0）会被真真地返回 `XM_DOMAIN`。
+     *   ★ 共享守卫**不动**：它被多条路径共用，改它会扩大 `retvallist --bidir`
+     *   的可达集 ⇒ 污染另一道门禁的读数（故只改**调用点**）。
+     *   判据用 `XmI_BigIntBitLength`（零 ⇒ 0），与共享守卫的 `la == 0` 同口径；
+     *   分母恒 > 0（`XmRationalRep` 的不变量：分母为零在规约点就被 `XM_DOMAIN`
+     *   拦下）⇒ 零分子时**不存在**「除数为零」的歧义。 */
+    if (xm::arith::XmI_BigIntBitLength(nrep) == 0) {
+        XmBigRealRep zero;
+        zero.sign = 0;
+        zero.prec = prec;
+        zero.exp2 = 0;
+        zero.limbs = nullptr;
+        zero.rnd = static_cast<int8_t>(rnd);
+        st = xm::arith::XmI_BigRealMakeRep(0, prec, 0, static_cast<int8_t>(rnd), nullptr, 0, &zero);
+        if (!XM_SUCCEEDED(st)) {
+            XmBigInt_Release(num);
+            XmBigInt_Release(den);
+            return st;
+        }
+        XmBigRealOpaque* target = static_cast<XmBigRealOpaque*>(v);
+        if (target->rep.limbs != nullptr) {
+            XmMem_Free(target->rep.limbs);
+        }
+        target->rep.sign = 0;
+        target->rep.exp2 = 0;
+        target->rep.limbs = zero.limbs;
+        /* R8：结果句柄携带的模式**恒等于本次入参** `rnd`（零值路径也守 R7） */
+        target->rep.rnd = zero.rnd;
+        /* 零 ⇒ 精确（未发生任何舍入 ⇒ `err = {0,0}`；精度**退化**时按三档口径
+         *   给 `{+inf,+inf}` —— 03 篇 §3.1 / §3.3）。 */
+        WriteErr(err, handle->rep.degraded != 0, true, 0.0);
+        XmBigInt_Release(num);
+        XmBigInt_Release(den);
+        return XM_OK;
+    }
 
     XmI_BigRealFrame frame;
     xm::arith::XmI_BigRealFrameInit(&frame);
@@ -619,7 +690,7 @@ XmStatus XmBigReal_SetFromRational(XmBigReal v, const XmRational src, XmRnd rnd,
         }
         const int8_t outSign =
             (xm::arith::XmI_BigIntBitLength(&rounded.mag) == 0) ? 0 : numSign;
-        st = StoreRounded(v, outSign, prec, handle->rep.rnd, &rounded);
+        st = StoreRounded(v, outSign, prec, static_cast<int8_t>(rnd), &rounded);
     }
     xm::arith::XmI_BigRealRoundedReset(&rounded);
     XmBigInt_Release(num);
@@ -662,8 +733,8 @@ XmStatus XmBigReal_SetFromFixed(XmBigReal v, const XmFixed src, XmRnd rnd, XmErr
         zero.prec = prec;
         zero.exp2 = 0;
         zero.limbs = nullptr;
-        zero.rnd = handle->rep.rnd;
-        st = xm::arith::XmI_BigRealMakeRep(0, prec, 0, handle->rep.rnd, nullptr, 0, &zero);
+        zero.rnd = static_cast<int8_t>(rnd);
+        st = xm::arith::XmI_BigRealMakeRep(0, prec, 0, static_cast<int8_t>(rnd), nullptr, 0, &zero);
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
@@ -674,6 +745,8 @@ XmStatus XmBigReal_SetFromFixed(XmBigReal v, const XmFixed src, XmRnd rnd, XmErr
         target->rep.sign = 0;
         target->rep.exp2 = 0;
         target->rep.limbs = zero.limbs;
+        /* R8：结果句柄携带的模式**恒等于本次入参** `rnd`（零值路径也守 R7） */
+        target->rep.rnd = zero.rnd;
         WriteErr(err, handle->rep.degraded != 0, true, 0.0); /* 零 ⇒ 精确 */
         return XM_OK;
     }
@@ -707,7 +780,7 @@ XmStatus XmBigReal_SetFromFixed(XmBigReal v, const XmFixed src, XmRnd rnd, XmErr
                 (xm::arith::XmI_BigIntBitLength(&rounded.mag) == 0)
                     ? 0
                     : static_cast<int8_t>(sign);
-            st = StoreRounded(v, outSign, prec, handle->rep.rnd, &rounded);
+            st = StoreRounded(v, outSign, prec, static_cast<int8_t>(rnd), &rounded);
         }
         xm::arith::XmI_BigRealRoundedReset(&rounded);
     }

@@ -37,6 +37,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O202：L0-Arith 定标数契约）
+ *      2026-10-25  rev2  W-N4a：补登记 `@retval XM_OOM`（**签名与 ABI 零漂移**，
+ *                    只增承诺面、不改既有 `@retval` 行）：`XmFixed_FromI64` /
+ *                    `XmFixed_FromUnits` / `XmFixed_Add` / `XmFixed_Sub` /
+ *                    `XmFixed_Mul` 共 **5** 条（依据：实现真会返回 XM_OOM ——
+ *                    句柄/结果句柄分配失败）
  *============================================================================*/
 #ifndef XMATH_ARITH_FIXED_H
 #define XMATH_ARITH_FIXED_H
@@ -99,6 +104,7 @@ XmStatus XmFixed_New(int32_t frac_bits, XmFixed* out);
  * @retval XM_BAD_PARAM out 为空。
  * @retval XM_UNSUPPORTED frac_bits 超出本类型可表示范围（能力边界）。
  * @retval XM_NUMERIC    缩放后装不下（|value| 超过 2^(63-frac_bits)-1，溢出可检测）。
+ * @retval XM_OOM       内存不足：句柄分配失败。
  * @note 缩放是精确的左移，不引入舍入；值 = `value`（小数部分为 0）。
  * @note 要构造**带小数部分**的值，用 `XmFixed_FromUnits`（直接给原始单位数）。
  * @see XmFixed_FromUnits(), XmFixed_New()
@@ -114,6 +120,7 @@ XmStatus XmFixed_FromI64(int64_t value, int32_t frac_bits, XmFixed* out);
  * @retval XM_BAD_PARAM out 为空。
  * @retval XM_UNSUPPORTED frac_bits 超出本类型可表示范围（能力边界）。
  * @retval XM_NUMERIC    幅值装不下（|units| 超出可表示的幅值范围）。
+ * @retval XM_OOM       内存不足：句柄分配失败。
  * @note 与 `XmFixed_Units` 互为逆运算：构造进去的单位数原样取回。
  * @note 幅值以**非负量 + 符号**存储，故 |units| = 2^63（INT64_MIN）不可表示
  *       （幅值上限为 2^63-1）⇒ 判 XM_NUMERIC，不静默取反。
@@ -171,6 +178,7 @@ XmStatus XmFixed_IsZero(const XmFixed v, int32_t* is_zero);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空，或两个操作数的小数位数不同。
  * @retval XM_NUMERIC    结果装不下（溢出可检测，不饱和）。
+ * @retval XM_OOM       内存不足：结果句柄分配失败。
  * @note 小数位数不同即判坏参数：本层不自带舍入模式，补齐小数位必须由调用方显式
  *       指定舍入方式（04 篇 §4.4 纪律 7）。
  * @see XmFixed_Sub(), XmFixed_Mul()
@@ -185,6 +193,7 @@ XmStatus XmFixed_Add(const XmFixed a, const XmFixed b, XmFixed* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空，或两个操作数的小数位数不同。
  * @retval XM_NUMERIC    结果装不下（溢出可检测，不饱和）。
+ * @retval XM_OOM       内存不足：结果句柄分配失败。
  * @see XmFixed_Add()
  */
 XmStatus XmFixed_Sub(const XmFixed a, const XmFixed b, XmFixed* out);
@@ -198,6 +207,7 @@ XmStatus XmFixed_Sub(const XmFixed a, const XmFixed b, XmFixed* out);
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_UNSUPPORTED 结果的小数位数（两者之和）超出本类型可表示范围。
  * @retval XM_NUMERIC    结果装不下（幅值溢出）。
+ * @retval XM_OOM       内存不足：结果句柄分配失败。
  * @note 结果的小数位数为 `frac_bits(a) + frac_bits(b)`——两个定标数之积**精确地**
  *       是该小数位数的定点数，故本运算不引入任何舍入。
  * @see XmFixed_Add()

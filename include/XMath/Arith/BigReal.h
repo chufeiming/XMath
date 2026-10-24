@@ -75,6 +75,9 @@
  *                      操作数携带的模式；结果携带入参模式）；补写 `SetPrec` 的
  *                      **降级留痕**与 `Copy` 的**自拷贝**口径；`ToStr` 的两段式
  *                      容量口径与 `XmBigInt_ToStr` 对齐（需求长度**不含** `\0`）
+ *      2026-10-25  rev3  W-N4a：补登记 `XmBigReal_ToStr` 的 `@retval XM_OOM`
+ *                    （**签名与 ABI 零漂移**，只增承诺面、不改既有 `@retval` 行；
+ *                    依据：十进制展开缓冲分配失败时实现真会返回 XM_OOM）
  *============================================================================*/
 #ifndef XMATH_ARITH_BIGREAL_H
 #define XMATH_ARITH_BIGREAL_H
@@ -383,6 +386,7 @@ XmStatus XmBigReal_Abs(const XmBigReal a, XmBigReal* out);
  * @retval XM_OVERFLOW  容量不足（此时 *len 写入**需求长度**，buf 内容不作保证）。
  * @retval XM_UNSUPPORTED 该值的十进制展开超出本入口的输出能力边界
  *                       （整数部分或小数部分的位数超过上限）。
+ * @retval XM_OOM       内存不足：十进制转换缓冲分配失败。
  * @note **为什么是精确展开而不是科学计数法**：本层的身份是**精确值语义底座**，
  *       而实数的值是**二进有理数** ⇒ 它的十进制展开**必为有限** ⇒ 直接给出
  *       精确展开比给一个带舍入的近似串更诚实（近似串会引入第二份「真相」）。

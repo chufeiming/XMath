@@ -18,6 +18,19 @@
  *      **R3 模式的可判别性断言「同一对值在不同模式下给出不同结果」**：挑选
  *      恰落在两个可表示值**中间**的输入（2^53+3：double 的相邻间距为 2 ⇒
  *      它恰在中点）⇒ 向零与就近取偶给出不同的结果 ⇒ 模式确实生效。
+ *
+ *      **R4 零有理数（0/1）是合法输入**：它的数学值是 0 ⇒ 转换必须**成功**
+ *      并给出**精确**的零（`err = {0,0}`）⇒ **不判值域外**；判据用**位模式**
+ *      全等（正零 `0x0000000000000000`，本层没有 `-0` 形态）。
+ *
+ *      **R5 舍入模式的「入参权威」有两层，断言也分两层**（2026-10-25 rev3，
+ *      W-N4h 补修）：`Convert.h` 盒式头 **R7** 要求「本头每个入口的 `rnd` 入参
+ *      是本次操作的唯一权威」，且「结果句柄携带的模式恒等于该入参」⇒ 断言分两层：
+ *      ① **模式层**：`SetFrom*(v, src, rnd, &err)` 成功后 `XmBigReal_GetRnd(v)`
+ *      **恒等于**入参 `rnd`（**不是**句柄原模式）；② **值层**：结果值 == 用该模式
+ *      算出的值（**绝对黄金** + 容差 0）。★ 黄金值一律给**数学推导**（中点取偶、
+ *      ulp 步长），**不**取被测实现的自证 ⇒ 判据独立于被测。★ 另加两条边界：
+ *      **零值分支**（写回路径不同）同样守 R7；**失败路径**不改写句柄（含模式）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Case.h、Arith 公共头
  *  导出:   XmTest_ArithConvert_Run
@@ -26,6 +39,13 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-24  rev1  初版（W-L1：L0-Arith 跨类型转换族断言）
+ *      2026-10-25  rev2  W-N4a 根因修复的回归断言：零有理数（0/1）⇒
+ *                      `XmBigReal_SetFromRational` 返回 `XM_OK`、值 == 0、
+ *                      `err = {0,0}`（修前返回 `XM_DOMAIN`）；既有断言**未删**
+ *      2026-10-25  rev3  W-N4h 补修：R7「舍入模式的入参权威」回归断言四组
+ *                      （模式层 / 值层 / 确定性条款 / 失败路径守值）——
+ *                      修前**模式层红**（`GetRnd` 读出句柄原模式）；
+ *                      既有断言**未删**
  *============================================================================*/
 
 #include "XMath/Arith/BigReal.h"
@@ -37,6 +57,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "Framework/Assert.h"
@@ -67,6 +88,48 @@ constexpr const char* kTolExact =
 bool SameBits(double a, double b)
 {
     return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
+}
+
+/// 读回实数句柄携带的舍入模式（读失败返回 -1 ⇒ 断言必失败）
+int32_t ModeOf(XmBigReal v)
+{
+    int32_t mode = -1;
+    if (!XM_SUCCEEDED(XmBigReal_GetRnd(v, &mode))) {
+        return -1;
+    }
+    return mode;
+}
+
+/// 两个实数句柄的**值**是否逐位相等（`XmBigReal_Cmp` 的符号判据；读失败 ⇒ 不等）
+bool SameValue(XmBigReal a, XmBigReal b)
+{
+    int32_t sign = 0;
+    if (!XM_SUCCEEDED(XmBigReal_Cmp(a, b, &sign))) {
+        return false;
+    }
+    return sign == 0;
+}
+
+/// 实数句柄 → double（供绝对黄金比对；转换失败 ⇒ NaN 哨兵 ⇒ 比对必失败）
+double ToD(XmBigReal v)
+{
+    double d = 0.0;
+    XmErrBound e = {0.0, 0.0};
+    if (!XM_SUCCEEDED(XmBigReal_ToDouble(v, XM_RND_NEAREST_EVEN, &d, &e))) {
+        return std::bit_cast<double>(0x7FF8000000000000ULL); /* NaN 哨兵 */
+    }
+    return d;
+}
+
+/// 精确判据断言（模式 / 状态码逐位相等；**无容差**，来源内嵌在失败文本里 ——
+/// 21 篇 §3.1 的 tolSrc 纪律：连「无容差」的判据也要写清凭什么判）
+void CheckExact(xmt::Case& c, bool cond, const char* what)
+{
+    char msg[400];
+    std::snprintf(msg, sizeof msg,
+                  "%s [tolSrc: 精确判据（容差 0；模式 / 状态码逐位相等）；来源等级：本仓契约 R7]",
+                  what);
+    c.Check(cond, msg);
 }
 
 } /* namespace */
@@ -254,6 +317,37 @@ int XmTest_ArithConvert_Run(void)
         XmRational_Release(back);
         XmBigReal_Release(v);
         XmRational_Release(third);
+    }
+
+    /* ── 零有理数（0/1）⇒ 精确的 0（**不判值域外**）───────────────────────
+     *   回归（2026-10-25 rev2）：根因修复前，`XmBigReal_SetFromRational` 把
+     *   **零分子**也交给除帧 `XmI_BigRealDivFrame` 的「除数为零」守卫 ⇒ 零
+     *   有理数（数学值应为 0）被真真地返回 `XM_DOMAIN`。 */
+    {
+        XmRational zero = nullptr;
+        c.Status(XmRational_FromInts(0, 1, &zero), XM_OK, "构造零有理数 0/1");
+        XmBigReal v = nullptr;
+        c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+        XmErrBound err = {1.0, 1.0}; /* 哨兵：成功路径必须**覆写** err */
+        c.Status(XmBigReal_SetFromRational(v, zero, XM_RND_NEAREST_EVEN, &err), XM_OK,
+                 "零有理数 → 实数成功（数学值为 0 ⇒ 不判值域外）");
+        c.Check((err.abs == 0.0) && (err.rel == 0.0),
+                "零有理数 ⇒ err = {0,0}（未发生任何舍入 ⇒ 精确）");
+        double d = std::bit_cast<double>(kSentinelBits);
+        c.Status(XmBigReal_ToDouble(v, XM_RND_NEAREST_EVEN, &d, &err), XM_OK, "转 double");
+        c.Check(std::bit_cast<uint64_t>(d) == 0ULL, "零有理数的 double 位模式 = 正零（不是 -0）");
+        int32_t sign = 0;
+        c.Status(XmBigReal_Sign(v, &sign), XM_OK, "取符号");
+        c.Check(sign == 0, "零有理数的符号恒为 0（不存在 -0）");
+        XmRational back = nullptr;
+        c.Status(XmBigReal_ToRational(v, XM_RND_NEAREST_EVEN, &back, &err), XM_OK,
+                 "实数 → 有理数（恒精确）");
+        int32_t cmp = 0;
+        c.Status(XmRational_Cmp(back, zero, &cmp), XM_OK, "比较往返结果");
+        c.Check(cmp == 0, "零有理数往返一致（0/1 → 0 → 0/1）");
+        XmRational_Release(back);
+        XmBigReal_Release(v);
+        XmRational_Release(zero);
     }
 
     /* ── 定标数 ↔ 实数：往返一致 ───────────────────────────────────────── */
@@ -684,6 +778,250 @@ int XmTest_ArithConvert_Run(void)
         XmRational_Release(rat);
         XmBigInt_Release(bi);
         XmBigReal_Release(v);
+    }
+
+    /* ── R7 回归（2026-10-25 rev3，W-N4h）：舍入模式的**入参权威** ──────────
+     *   缺陷（负责人已核实；本组员用**独立探针当场复现**）：四个
+     *   `XmBigReal_SetFrom*` 入口在写回结果时把**句柄自己原有的模式**
+     *   （`handle->rep.rnd`）写进结果句柄 ⇒ `XmBigReal_GetRnd` 读出来**不是**
+     *   本次入参 ⇒ 违反 `Convert.h` 盒式头 **R7**（"结果句柄携带的模式恒等于
+     *   该入参"）。
+     *   ⚠ **诚实登记（把「实测到的」与「听说的」分开）**：探针实测表明，本次运算
+     *   的**舍入方向本来就按入参走**（入参 TOWARD_ZERO 时结果确实是向零的值）
+     *   ⇒ 缺陷**只**落在**句柄携带的模式**上，**不是**"入参被静默忽略"。
+     *   ⇒ 本组断言分两层：① **模式**层（`GetRnd(v) == 入参`；修前**红**
+     *   ⇒ 回归有效）；② **值**层（结果值 == 用该模式算出的值；绝对黄金 + 容差 0）。
+     */
+    {
+        XmBigInt bi53 = nullptr;   /* 2^53+3：在 53 位网格上**恰为中点** */
+        c.Status(XmBigInt_FromStr("9007199254740995", 10, &bi53), XM_OK, "构造 2^53+3");
+        XmRational fifth = nullptr; /* 1/5：在 53 位网格上**不精确** ⇒ 舍入发生 */
+        c.Status(XmRational_FromInts(1, 5, &fifth), XM_OK, "构造 1/5");
+        XmFixed fx61 = nullptr;     /* units = 2^60+1（61 位有效位）⇒ 舍入发生 */
+        c.Status(XmFixed_FromUnits(1152921504606846977LL, 0, &fx61), XM_OK, "构造 2^60+1");
+        XmRational zeroRat = nullptr;
+        c.Status(XmRational_FromInts(0, 1, &zeroRat), XM_OK, "构造零有理数 0/1");
+        XmFixed zeroFx = nullptr;
+        c.Status(XmFixed_FromUnits(0, 0, &zeroFx), XM_OK, "构造零定标数");
+        /* 0.125 + 2^-27 = 2^-3·(1 + 2^-24) ⇒ 在 **prec = 24** 的网格上**恰为中点**
+         *   ⇒ 舍入方向可判别（prec=53 时 double 恒精确 ⇒ 模式不可判别） */
+        const double tie = 0.125 + 0x1p-27;
+        XmErrBound err = {0.0, 0.0};
+
+        /* ── ① 模式层：结果句柄携带的模式 == 本次入参（修前**红**）───────── */
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（原模式 = 就近）");
+            c.Status(XmBigReal_SetFromDouble(v, 1.0, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromDouble（入参 = 向零）");
+            CheckExact(c, ModeOf(v) == static_cast<int32_t>(XM_RND_TOWARD_ZERO),
+                       "SetFromDouble 后：句柄携带的模式 == 入参（向零），不是句柄原模式（就近）");
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（原模式 = 就近）");
+            c.Status(XmBigReal_SetFromBigInt(v, bi53, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromBigInt（入参 = 向零）");
+            CheckExact(c, ModeOf(v) == static_cast<int32_t>(XM_RND_TOWARD_ZERO),
+                       "SetFromBigInt 后：句柄携带的模式 == 入参（向零）");
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（原模式 = 就近）");
+            c.Status(XmBigReal_SetFromRational(v, fifth, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromRational（入参 = 向零）");
+            CheckExact(c, ModeOf(v) == static_cast<int32_t>(XM_RND_TOWARD_ZERO),
+                       "SetFromRational 后：句柄携带的模式 == 入参（向零）");
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（原模式 = 就近）");
+            c.Status(XmBigReal_SetFromFixed(v, fx61, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromFixed（入参 = 向零）");
+            CheckExact(c, ModeOf(v) == static_cast<int32_t>(XM_RND_TOWARD_ZERO),
+                       "SetFromFixed 后：句柄携带的模式 == 入参（向零）");
+            XmBigReal_Release(v);
+        }
+        /* 零值分支（写回路径与主路径不同 ⇒ 同样要守 R7） */
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（原模式 = 就近）");
+            c.Status(XmBigReal_SetFromRational(v, zeroRat, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromRational(0/1)（入参 = 向零）");
+            CheckExact(c, ModeOf(v) == static_cast<int32_t>(XM_RND_TOWARD_ZERO),
+                       "SetFromRational(0/1) 后：句柄携带的模式 == 入参（零值分支也守 R7）");
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（原模式 = 就近）");
+            c.Status(XmBigReal_SetFromFixed(v, zeroFx, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromFixed(0)（入参 = 向零）");
+            CheckExact(c, ModeOf(v) == static_cast<int32_t>(XM_RND_TOWARD_ZERO),
+                       "SetFromFixed(0) 后：句柄携带的模式 == 入参（零值分支也守 R7）");
+            XmBigReal_Release(v);
+        }
+
+        /* ── ② 值层：结果值 == 用该模式算出的值（绝对黄金；容差 0）──────────
+         *   黄金来源是**数学推导**（不是被测实现的自证）：
+         *   ① 2^53+3 在 53 位网格上**恰为中点** ⇒ 就近取偶 ⇒ 2^53+4；向零 ⇒ 2^53+2；
+         *   ② 1/5 在 53 位网格上不精确 ⇒ 就近 ⇒ 0x1.999999999999ap-3；
+         *      向零 ⇒ 少 1 ulp（= 0x1.9999999999999p-3，ulp = 2^-55）；
+         *   ③ 2^60+1（61 位有效位）在 53 位网格上 ⇒ 网格步长 = 2^(exp2−prec)
+         *      = 2^(61−53) = 2^8 ⇒ 就近 ⇒ 2^60；向 +∞ ⇒ 2^60 + 2^8；
+         *   ④ 0.125 + 2^-27 在 prec = 24 的网格上**恰为中点** ⇒ 就近取偶 ⇒ 0.125；
+         *      向 +∞ ⇒ 0.125 + 2^-26。 */
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+            c.Status(XmBigReal_SetFromBigInt(v, bi53, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromBigInt(2^53+3, 向零)");
+            c.Near("2^53+3 向零 = 2^53+2（9007199254740994）", ToD(v), 9007199254740994.0, 0.0,
+                   kTolExact);
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+            c.Status(XmBigReal_SetFromBigInt(v, bi53, XM_RND_NEAREST_EVEN, &err), XM_OK,
+                     "SetFromBigInt(2^53+3, 就近)");
+            c.Near("2^53+3 就近取偶 = 2^53+4（9007199254740996）", ToD(v), 9007199254740996.0, 0.0,
+                   kTolExact);
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+            c.Status(XmBigReal_SetFromRational(v, fifth, XM_RND_NEAREST_EVEN, &err), XM_OK,
+                     "SetFromRational(1/5, 就近)");
+            c.Near("1/5 就近 = 0x1.999999999999ap-3（double 0.2）", ToD(v), 0x1.999999999999ap-3, 0.0,
+                   kTolExact);
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+            c.Status(XmBigReal_SetFromRational(v, fifth, XM_RND_TOWARD_ZERO, &err), XM_OK,
+                     "SetFromRational(1/5, 向零)");
+            c.Near("1/5 向零 = 0x1.9999999999999p-3（比就近少 1 ulp = 2^-55）", ToD(v),
+                   0x1.9999999999999p-3, 0.0, kTolExact);
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+            c.Status(XmBigReal_SetFromFixed(v, fx61, XM_RND_NEAREST_EVEN, &err), XM_OK,
+                     "SetFromFixed(2^60+1, 就近)");
+            c.Near("2^60+1 就近 = 2^60（1152921504606846976）", ToD(v), 0x1p+60, 0.0, kTolExact);
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+            c.Status(XmBigReal_SetFromFixed(v, fx61, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "SetFromFixed(2^60+1, 向 +∞)");
+            c.Near("2^60+1 向 +∞ = 2^60 + 2^8（1152921504606847232）", ToD(v),
+                   0x1.0000000000001p+60, 0.0, kTolExact);
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(24, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（prec = 24）");
+            c.Status(XmBigReal_SetFromDouble(v, tie, XM_RND_NEAREST_EVEN, &err), XM_OK,
+                     "SetFromDouble(中点, 就近)");
+            c.Near("中点在 prec=24 网格上就近取偶 = 0.125", ToD(v), 0x1p-3, 0.0, kTolExact);
+            XmBigReal_Release(v);
+        }
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(24, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数（prec = 24）");
+            c.Status(XmBigReal_SetFromDouble(v, tie, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "SetFromDouble(中点, 向 +∞)");
+            c.Near("中点在 prec=24 网格上向 +∞ = 0.125 + 2^-26", ToD(v), 0x1.000002p-3, 0.0,
+                   kTolExact);
+            XmBigReal_Release(v);
+        }
+
+        /* ── ③ R7 的确定性条款：句柄的**原模式不参与**本次运算 ─────────────
+         *   同一输入 + 同一入参模式 ⇒ 同一结果，**与句柄原模式无关**。 */
+        {
+            XmBigReal a = nullptr;
+            XmBigReal b = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &a), XM_OK, "新建实数 a（原模式 = 就近）");
+            c.Status(XmBigReal_New(53, XM_RND_TOWARD_ZERO, &b), XM_OK, "新建实数 b（原模式 = 向零）");
+            c.Status(XmBigReal_SetFromDouble(a, tie, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "a := 中点（向 +∞）");
+            c.Status(XmBigReal_SetFromDouble(b, tie, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "b := 中点（向 +∞）");
+            CheckExact(c, SameValue(a, b),
+                       "SetFromDouble：句柄原模式不同但入参相同 ⇒ 结果逐位相同（R7 确定性条款）");
+            XmBigReal_Release(a);
+            XmBigReal_Release(b);
+        }
+        {
+            XmBigReal a = nullptr;
+            XmBigReal b = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &a), XM_OK, "新建实数 a（原模式 = 就近）");
+            c.Status(XmBigReal_New(53, XM_RND_TOWARD_ZERO, &b), XM_OK, "新建实数 b（原模式 = 向零）");
+            c.Status(XmBigReal_SetFromBigInt(a, bi53, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "a := 2^53+3（向 +∞）");
+            c.Status(XmBigReal_SetFromBigInt(b, bi53, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "b := 2^53+3（向 +∞）");
+            CheckExact(c, SameValue(a, b),
+                       "SetFromBigInt：句柄原模式不同但入参相同 ⇒ 结果逐位相同（R7 确定性条款）");
+            XmBigReal_Release(a);
+            XmBigReal_Release(b);
+        }
+        {
+            XmBigReal a = nullptr;
+            XmBigReal b = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &a), XM_OK, "新建实数 a（原模式 = 就近）");
+            c.Status(XmBigReal_New(53, XM_RND_TOWARD_ZERO, &b), XM_OK, "新建实数 b（原模式 = 向零）");
+            c.Status(XmBigReal_SetFromRational(a, fifth, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "a := 1/5（向 +∞）");
+            c.Status(XmBigReal_SetFromRational(b, fifth, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "b := 1/5（向 +∞）");
+            CheckExact(c, SameValue(a, b),
+                       "SetFromRational：句柄原模式不同但入参相同 ⇒ 结果逐位相同（R7 确定性条款）");
+            XmBigReal_Release(a);
+            XmBigReal_Release(b);
+        }
+        {
+            XmBigReal a = nullptr;
+            XmBigReal b = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &a), XM_OK, "新建实数 a（原模式 = 就近）");
+            c.Status(XmBigReal_New(53, XM_RND_TOWARD_ZERO, &b), XM_OK, "新建实数 b（原模式 = 向零）");
+            c.Status(XmBigReal_SetFromFixed(a, fx61, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "a := 2^60+1（向 +∞）");
+            c.Status(XmBigReal_SetFromFixed(b, fx61, XM_RND_TOWARD_POS, &err), XM_OK,
+                     "b := 2^60+1（向 +∞）");
+            CheckExact(c, SameValue(a, b),
+                       "SetFromFixed：句柄原模式不同但入参相同 ⇒ 结果逐位相同（R7 确定性条款）");
+            XmBigReal_Release(a);
+            XmBigReal_Release(b);
+        }
+
+        /* ── ④ 失败路径：句柄（含模式）**一字未改**（22 篇 §3.1）─────────── */
+        {
+            XmBigReal v = nullptr;
+            c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
+            c.Status(XmBigReal_SetFromDouble(v, 1.0, XM_RND_NEAREST_EVEN, &err), XM_OK, "v := 1.0");
+            c.Status(XmBigReal_SetFromBigInt(v, nullptr, XM_RND_TOWARD_ZERO, &err), XM_BAD_PARAM,
+                     "SetFromBigInt(空源) ⇒ XM_BAD_PARAM");
+            CheckExact(c, ModeOf(v) == static_cast<int32_t>(XM_RND_NEAREST_EVEN),
+                       "失败后：句柄携带的模式**未变**（不被入参改写）");
+            c.Near("失败后：句柄的值**未变**（仍是 1.0）", ToD(v), 1.0, 0.0, kTolExact);
+            XmBigReal_Release(v);
+        }
+
+        XmFixed_Release(zeroFx);
+        XmRational_Release(zeroRat);
+        XmFixed_Release(fx61);
+        XmRational_Release(fifth);
+        XmBigInt_Release(bi53);
     }
 
     return c.Report("ArithConvert");

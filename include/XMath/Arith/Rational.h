@@ -72,6 +72,10 @@
  *                    ＋ **精确档**（V2-003 同口径复核：`p/q` 精确可表示 ⇒ `{0,0}`）
  *                    ＋ V2-002（**空串**判 `XM_BAD_PARAM`；公共面**零变更** ——
  *                    原 `@retval` 清单里的「s 为空」本就覆盖空串 ⇒ 零 ABI 漂移）
+ *      2026-10-25  rev5  W-N4a：补登记 `@retval XM_OOM`（**签名与 ABI 零漂移**，
+ *                    只增承诺面、不改既有 `@retval` 行）：`XmRational_Cmp` /
+ *                    `XmRational_ToStr` 共 **2** 条（依据：实现真会返回 XM_OOM ——
+ *                    交叉乘积尾数分配与十进制转换缓冲分配均可失败）
  *============================================================================*/
 #ifndef XMATH_ARITH_RATIONAL_H
 #define XMATH_ARITH_RATIONAL_H
@@ -264,6 +268,7 @@ XmStatus XmRational_Abs(const XmRational a, XmRational* out);
  * @param[out] sign 比较结果：-1（a < b）、0（a == b）、+1（a > b）（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / sign 为空。
+ * @retval XM_OOM       内存不足：交叉乘积尾数分配失败。
  * @note 比较用**交叉相乘的精确整数**完成，不经过浮点，故不引入任何误差。
  * @see XmRational_Add()
  */
@@ -278,6 +283,7 @@ XmStatus XmRational_Cmp(const XmRational a, const XmRational b, int32_t* sign);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v 为空、len 为空，或 cap > 0 而 buf 为空。
  * @retval XM_OVERFLOW  容量不足（此时 *len 写入**需求长度**）。
+ * @retval XM_OOM       内存不足：十进制转换缓冲分配失败。
  * @note 格式：`分子/分母`；分母为 1 时只输出分子（如 `6`）。负号只出现在分子前。
  * @note 两段式用法（04 篇 §5）：先以 `cap = 0` 查询需求长度，再以足够容量填充；
  *       本函数**不写**结尾的 '\0'，调用方自行写 `buf[len] = '\0'`。

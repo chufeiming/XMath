@@ -60,6 +60,16 @@
  *                      `XmBigReal_ToDouble` 与 `XmFixed_ToDouble` **新增** `err`
  *                      出参（03 篇 §8 范式 1：近似值入口必须带）；写明舍入模式的
  *                      单一权威（入参覆盖操作数携带的模式；结果携带入参模式）
+ *      2026-10-25  rev3  W-N4a：补登记 `XmBigReal_ToDouble` / `XmFixed_ToDouble` 的
+ *                      `@retval XM_OOM`（实现真会返回的码）；并写明
+ *                      `XmBigReal_SetFromRational` 的零分子（0/1）契约与
+ *                      「本函数不存在 `XM_DOMAIN` 路径」（根因修复在调用点，
+ *                      签名与既有 `@retval` 行**未动**）
+ *      2026-10-25  rev4  W-N4h 补修：写明四个 `SetFrom*` 入口的**模式语义**——
+ *                      成功后**结果句柄携带的模式恒等于入参 `rnd`**（R7）；
+ *                      并订正 `XmBigReal_SetFromDouble` 的 `@note`（原文
+ *                      "精度与模式不变"与"模式被入参覆盖"自相矛盾 ⇒ 改为
+ *                      "精度不变、模式变为入参"）。**签名零变更**（零 ABI 漂移）
  *============================================================================*/
 #ifndef XMATH_ARITH_CONVERT_H
 #define XMATH_ARITH_CONVERT_H
@@ -90,6 +100,7 @@ extern "C" {
  *                       `> DBL_MAX`；**下溢**：真值落在**次正规区间**，含「舍入后
  *                       为 0」）。次正规区间整体判域外，与 `XmRational_ToDouble`
  *                       的既有口径一致（避免同一数学量在两条路径上给出不同结果）。
+ * @retval XM_OOM       内存不足：尾数副本分配失败。
  * @note **可判定的契约**：`v == 0` ⇒ `*out == 0.0`（**正零**，位模式
  *       `0x0000000000000000`；本层没有 `-0` 形态）。
  * @note **误差界的口径（三档，03 篇 §3.1 / §3.3）**：① **未发生任何舍入** ⇒
@@ -125,7 +136,8 @@ XmStatus XmBigReal_ToDouble(const XmBigReal v, XmRnd rnd, double* out, XmErrBoun
  * @retval XM_OOM       尾数分配失败（此时**值不变**）。
  * @note NaN 入参判坏参数（03 篇 §5.1：NaN 不携带任何信息）。
  * @note 覆写是**就地**的：成功时 v 的值变为 x 按模式舍入到 v 的精度的结果，
- *       v 的**精度与模式不变**（v 携带的模式被本次入参 `rnd` **覆盖**）。
+ *       v 的**精度不变**；v 携带的**模式变为本次入参 `rnd`**（R7：入参是本次
+ *       操作的**唯一权威**，`XmBigReal_GetRnd` 可复核）。
  * @note **误差界的口径（三档）**：① x 在 v 的精度下**可精确表示** ⇒ `err = {0, 0}`
  *       （**只**表示精确）；② 发生舍入且精度未退化 ⇒ `err.abs = k·ulp_p(结果)`
  *       （`k` = ½（就近）或 1（定向），`ulp_p` = `2^(exp2 − prec)`）、`err.rel = 0`
@@ -144,6 +156,7 @@ XmStatus XmBigReal_SetFromDouble(XmBigReal v, double x, XmRnd rnd, XmErrBound* e
  * @param[out] err 误差界（**必填**：传 NULL ⇒ `XM_BAD_PARAM`；03 篇 §8 范式 1 第 2 条）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v 为空、out 为空、**err 为空**，或 rnd 不是合法的 XmRnd 值。
+ * @retval XM_OOM       内存不足：定标数尾数分配失败。
  * @note **模式何时生效**：定标数的幅值单位数是 64 位整数 ⇒ **有效位长 > 53**
  *       （有效位 = 剥掉二进制尾随零后的有效数字位）时转换**发生舍入**，此时模式
  *       决定结果；有效位长 ≤ 53 时**恒精确**（模式不改变结果）。
@@ -184,6 +197,8 @@ XmStatus XmFixed_ToDouble(const XmFixed v, XmRnd rnd, double* out, XmErrBound* e
  *       ½·ulp_p），定向模式的误差 ≤ 1·ulp_p。
  * @note 整数是**精确值** ⇒ 本转换的输入侧没有误差；唯一的误差来源是舍入。
  * @note **退化档**：v 的精度**曾被降级**（请求 p > 53）⇒ `err = {+inf, +inf}`。
+ * @note **成功后 v 携带的模式恒等于入参 `rnd`**（R7）：入参是本次操作的唯一权威，
+ *       v 携带的旧模式**不参与**本次舍入，也**不残留**在结果句柄上。
  * @warning 失败时不改变 v，也不写 err（22 篇 §3.1）。
  * @see XmBigReal_ToBigInt()
  */
@@ -205,6 +220,15 @@ XmStatus XmBigReal_SetFromBigInt(XmBigReal v, const XmBigInt src, XmRnd rnd, XmE
  *       的**余数**是真实存在的残差（不被舍入判定完全吸收）⇒ 不可省略第一项。
  * @note 有理数是**精确值** ⇒ 输入侧没有误差；唯一的误差来源是舍入。
  * @note **退化档**：v 的精度**曾被降级**（请求 p > 53）⇒ `err = {+inf, +inf}`。
+ * @note **成功后 v 携带的模式恒等于入参 `rnd`**（R7）：入参是本次操作的唯一权威，
+ *       v 携带的旧模式**不参与**本次舍入，也**不残留**在结果句柄上。
+ * @note **零分子（规范形 0/1）是合法输入**（2026-10-25 rev3，W-N4a 根因修复）：它的
+ *       数学值是 0 ⇒ 结果是**精确**的正零（本类型**不存在 -0**；未发生任何舍入 ⇒
+ *       `err = {0, 0}`，精度**退化**时按第三档给 `{+inf, +inf}`）⇒ **不判值域外**。
+ * @note **本函数不存在 `XM_DOMAIN` 路径**（2026-10-25 rev3）：有理数的分母恒 > 0
+ *       （分母为零在构造点就被 `XM_DOMAIN` 拦下 ⇒ 分母为零的有理数**造不出来**）⇒
+ *       除帧的「除数为零」守卫在本路径上不可达；零分子在**调用除帧之前**已被拦下
+ *       并走「精确 0」路径 ⇒ 合法输入只会得到 `XM_OK`（或 `XM_BAD_PARAM` / `XM_OOM`）。
  * @warning 失败时不改变 v，也不写 err（22 篇 §3.1）。
  * @see XmBigReal_ToRational()
  */
@@ -225,6 +249,8 @@ XmStatus XmBigReal_SetFromRational(XmBigReal v, const XmRational src, XmRnd rnd,
  *       `err.abs = k·ulp_p(结果)`（`k` = ½（就近）或 1（定向））、`err.rel = 0`
  *       ——**本路径是单项**：帧值**就是**真值（无对齐截断）⇒ 误差只有末步舍入。
  * @note **退化档**：v 的精度**曾被降级**（请求 p > 53）⇒ `err = {+inf, +inf}`。
+ * @note **成功后 v 携带的模式恒等于入参 `rnd`**（R7）：入参是本次操作的唯一权威，
+ *       v 携带的旧模式**不参与**本次舍入，也**不残留**在结果句柄上。
  * @warning 失败时不改变 v，也不写 err（22 篇 §3.1）。
  * @see XmBigReal_ToFixed()
  */

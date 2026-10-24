@@ -89,6 +89,12 @@
  *                    `3·2^52`、`2^54`、`5·2^52` 等点由「非零界」改为 `{0,0}`
  *                    （这些点的真误差本来就是 0 ⇒ 是**修正「精确信号丢失」**，
  *                    **不是**数值变化；登记见 04 篇）
+ *      2026-10-25  rev5  W-N4a：补登记 `@retval XM_OOM`（**签名与 ABI 零漂移**，
+ *                    只增承诺面、不改既有 `@retval` 行）：`XmBigInt_Add` /
+ *                    `XmBigInt_Sub` / `XmBigInt_Mul` / `XmBigInt_Div` /
+ *                    `XmBigInt_Mod` / `XmBigInt_ToStr` 共 **6** 条
+ *                    （依据：实现真会返回 XM_OOM —— 尾数/乘积/商余数尾数分配
+ *                    与十进制转换缓冲分配均可失败）
  *============================================================================*/
 #ifndef XMATH_ARITH_BIGINT_H
 #define XMATH_ARITH_BIGINT_H
@@ -278,6 +284,7 @@ XmStatus XmBigInt_ToDouble(const XmBigInt v, double* out, XmErrBound* err);
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_NUMERIC    结果幅值超出本构型的幅值能力边界（算得动但溢出）。
  * @retval XM_UNSUPPORTED 操作数本身超出本构型的幅值能力边界（表示能力边界）。
+ * @retval XM_OOM       内存不足：尾数（limbs）分配失败。
  * @note 误差恒为 0；不做任何舍入（精确类型）。
  * @note 内置后端为**多字**内核（尾数按 64 位字存放，跨字进位/借位）⇒ 操作数与
  *       结果都可超过 64 位（上限见 `XmBigInt_MaxBits()`）。
@@ -294,6 +301,7 @@ XmStatus XmBigInt_Add(const XmBigInt a, const XmBigInt b, XmBigInt* out);
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_NUMERIC    结果幅值超出本构型的幅值能力边界（算得动但溢出）。
  * @retval XM_UNSUPPORTED 操作数本身超出本构型的幅值能力边界（表示能力边界）。
+ * @retval XM_OOM       内存不足：尾数（limbs）分配失败。
  * @see XmBigInt_Add(), XmBigInt_Neg()
  */
 XmStatus XmBigInt_Sub(const XmBigInt a, const XmBigInt b, XmBigInt* out);
@@ -307,6 +315,7 @@ XmStatus XmBigInt_Sub(const XmBigInt a, const XmBigInt b, XmBigInt* out);
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_NUMERIC    结果幅值超出本构型的幅值能力边界（算得动但溢出）。
  * @retval XM_UNSUPPORTED 操作数本身超出本构型的幅值能力边界（表示能力边界）。
+ * @retval XM_OOM       内存不足：乘积尾数分配失败。
  * @note 内置回退为朴素 O(n²) 乘法，无 Karatsuba / FFT（04 篇 §4.3 纪律 6）。
  * @see XmBigInt_Add(), XmBigInt_Pow()
  */
@@ -321,6 +330,7 @@ XmStatus XmBigInt_Mul(const XmBigInt a, const XmBigInt b, XmBigInt* out);
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_DOMAIN    除数为零。
  * @retval XM_NUMERIC    商幅值超出本构型的幅值能力边界。
+ * @retval XM_OOM       内存不足：商/余数尾数分配失败。
  * @note 截断方向恒为**向零**（与 C 的整数除一致），不随平台变化。
  * @see XmBigInt_Mod()
  */
@@ -334,6 +344,7 @@ XmStatus XmBigInt_Div(const XmBigInt a, const XmBigInt b, XmBigInt* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_DOMAIN    除数为零。
+ * @retval XM_OOM       内存不足：商/余数尾数分配失败。
  * @note 余数满足 `a = q*b + r` 且 `|r| < |b|`，`r` 与 `a` 同号（向零截断的余数）。
  * @see XmBigInt_Div()
  */
@@ -399,6 +410,7 @@ XmStatus XmBigInt_Cmp(const XmBigInt a, const XmBigInt b, int32_t* sign);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v 为空、len 为空，或 cap > 0 而 buf 为空。
  * @retval XM_OVERFLOW  容量不足（此时 *len 写入**需求长度**，buf 内容不作保证）。
+ * @retval XM_OOM       内存不足：十进制转换缓冲分配失败。
  * @note 两段式用法（04 篇 §5）：先以 `cap = 0` 查询需求长度，再以足够容量填充；
  *       **本函数不写结尾的 '\0'**，调用方自行写 `buf[len] = '\0'`。
  * @note 需求长度**不含**结尾 '\0'。
