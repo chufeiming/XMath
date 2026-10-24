@@ -36,6 +36,17 @@
  *                   成功路径 `cert == XM_CERT_EXACT`、失败路径 `rel` 逐字节未变
  *                   （哨兵填充 + memcmp）、以及 `XmIntervalRelation` 的布局冻结断言
  *                   （`sizeof`=32、`err`@16、`cert`@8、`reserved`@12）。
+ *      2026-10-25  rev4  补两条公共入口的**负路径断言与契约断言**（负路径补断言波次）：
+ *                   ① `XmVerify_IntervalMul`：出参为空 / `res->structSize` 不匹配 ⇒
+ *                      `XM_BAD_PARAM`（失败不写出参）；四个端点积取极值后向外舍入 ⇒
+ *                      结果区间包含真值之积 [8, 15]、宽度只许向外膨胀 ≤ 4 ULP；
+ *                      依赖性口径（x · x 不得退化为精确集合 [0,1]；x − x 不得退化为
+ *                      {0,0}）被有意保留并登记；
+ *                   ② `XmVerify_IntervalCos`：出参为空 / `res->structSize` 不匹配 ⇒
+ *                      `XM_BAD_PARAM`（失败不写出参）；结果区间包含区间内各点的真值
+ *                      余弦（libm 参照）、跨多个单调段时覆盖 [−1, 1] 的全域包络且
+ *                      不超出 [−1, 1]
+ *                   ⇒ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "XMath/Verify/Interval.h"
 
@@ -485,6 +496,124 @@ extern "C" int XmTest_VerifyInterval_Run(void)
             c.Check(std::memcmp(&badsize, &badbefore, sizeof badsize) == 0,
                     "structSize 不匹配时不得写出参：rel 必须逐字节未变");
         }
+    }
+
+    /* ── 11. 区间乘法：负路径 + 端点积极值 + 依赖性口径 ─────────────────── */
+    {
+        XmInterval a{2.0, 3.0};
+        XmInterval b{4.0, 5.0};
+        XmInterval out{3.0, 4.0};
+        XmCertResult res = MakeRes();
+
+        /* 11.1 负路径（照 9 号块的现成写法）：出参为空 / `res->structSize` 不匹配
+         *       ⇒ `XM_BAD_PARAM`，且失败路径**不写出参**（22 篇 §3.1） */
+        c.Status(XmVerify_IntervalMul(nullptr, &b, &out, &res), XM_BAD_PARAM,
+                 "区间乘法：空操作数应判坏参数");
+        c.Status(XmVerify_IntervalMul(&a, nullptr, &out, &res), XM_BAD_PARAM,
+                 "区间乘法：空操作数应判坏参数");
+        c.Status(XmVerify_IntervalMul(&a, &b, nullptr, &res), XM_BAD_PARAM,
+                 "区间乘法：空出参应判坏参数");
+        c.Status(XmVerify_IntervalMul(&a, &b, &out, nullptr), XM_BAD_PARAM,
+                 "区间乘法：空结果容器应判坏参数");
+        XmCertResult bad = MakeRes();
+        bad.structSize = static_cast<uint32_t>(sizeof(XmCertResult)) + 4u;
+        c.Status(XmVerify_IntervalMul(&a, &b, &out, &bad), XM_BAD_PARAM,
+                 "区间乘法：structSize 不匹配应判坏参数");
+        c.Ulp("区间乘法：失败路径不得写出参（下端点）", out.lo, 3.0, 0.0);
+        c.Ulp("区间乘法：失败路径不得写出参（上端点）", out.hi, 4.0, 0.0);
+
+        /* 11.2 行为契约：四个端点积取极值后向外舍入 ⇒ 结果区间包含真值之积
+         *       （`[2,3] × [4,5]` 的四个端点积 = 8 / 10 / 12 / 15 ⇒ 极值 [8, 15]，
+         *        而真值之积的范围恰为 [8, 15]） */
+        XmInterval prod{0.0, 0.0};
+        XmCertResult pres = MakeRes();
+        c.Status(XmVerify_IntervalMul(&a, &b, &prod, &pres), XM_OK, "区间乘法应成功");
+        c.Check(prod.lo <= 8.0, "区间乘法：下界不得高于四个端点积的最小值（8）");
+        c.Check(prod.hi >= 15.0, "区间乘法：上界不得低于四个端点积的最大值（15）");
+        c.Check((prod.lo <= 8.0) && (prod.hi >= 15.0),
+                "区间乘法：结果区间必须包含真值之积 [8, 15]");
+        const double trueWidth = 15.0 - 8.0;
+        const double gotWidth = prod.hi - prod.lo;
+        c.Check(gotWidth <= trueWidth + 4.0 * Xm_UlpSize(prod.hi),
+                "区间乘法：区间宽度超出真实宽度 + 4 ULP（向外舍入的膨胀必须受限）");
+        c.Check(gotWidth >= trueWidth, "区间乘法：区间宽度不得小于真实宽度（不得过紧）");
+        c.Check(pres.certified == 1u, "区间乘法的界必须是可证界");
+
+        /* 11.3 依赖性口径（`Interval.h` 盒式头「依赖问题必须诚实登记」+ 头内
+         *       §4.5 第 1 条的明文）：**同一变量的两次出现被当成相互独立** ⇒
+         *       结果区间**不是**精确答案。`x · x`（x ∈ [−1, 1]）的真值之积集合是
+         *       [0, 1]，而四个端点积给出的是 [−1, 1] ⇒ 依赖性把结果**放宽**了
+         *       （这是区间算术的固有性质，不是缺陷）⇒ 断言它仍存在。 */
+        XmInterval sym{-1.0, 1.0};
+        XmInterval symOut{0.0, 0.0};
+        XmCertResult symRes = MakeRes();
+        c.Status(XmVerify_IntervalMul(&sym, &sym, &symOut, &symRes), XM_OK,
+                 "区间乘法：x · x 应成功");
+        c.Check((symOut.lo <= 0.0) && (symOut.hi >= 1.0),
+                "区间乘法：x · x 的结果区间必须包含真值之积 [0, 1]");
+        c.Check(symOut.lo < 0.0,
+                "区间乘法：x · x 的结果不得退化为精确集合 [0,1]（依赖性必须被有意保留）");
+        c.Check((symOut.hi >= 1.0) && (symOut.hi <= 1.0000000001),
+                "区间乘法：x · x 的上界仍被四个端点积的极值约束在 1 附近（只允许向外舍入）");
+
+        /* 11.4 依赖性口径的**原句**对照（`Interval.h` 的 `XmVerify_IntervalSub`
+         *       的 `@note` 明文登记）：`x − x` 的结果区间**不是** {0, 0} 而是
+         *       [−r, r] ⇒ 此处复述断言一次（4 号块之外的依赖性登记锚点）。 */
+        XmInterval same{1.0, 2.0};
+        XmInterval subOut{0.0, 0.0};
+        XmCertResult subRes = MakeRes();
+        c.Status(XmVerify_IntervalSub(&same, &same, &subOut, &subRes), XM_OK,
+                 "区间减法：x − x 应成功");
+        c.Check(!(IsZeroBit(subOut.lo) && IsZeroBit(subOut.hi)),
+                "x − x 的结果区间不得退化为 {0,0}（依赖性口径，头内明文登记）");
+        c.Check(subOut.lo < 0.0 && subOut.hi > 0.0,
+                "x − x 的结果区间应跨零（依赖性口径的 [−r, r] 形态）");
+    }
+
+    /* ── 12. 区间余弦：负路径 + 单调段分裂的包络 ─────────────────────────── */
+    {
+        /* 12.1 负路径（照 9 号块的现成写法） */
+        XmInterval a{0.0, 6.5};        /* 跨越 2π（约 6.283）⇒ 含多个单调段 */
+        XmInterval out{3.0, 4.0};
+        XmCertResult res = MakeRes();
+        c.Status(XmVerify_IntervalCos(nullptr, &out, &res), XM_BAD_PARAM,
+                 "区间余弦：空操作数应判坏参数");
+        c.Status(XmVerify_IntervalCos(&a, nullptr, &res), XM_BAD_PARAM,
+                 "区间余弦：空出参应判坏参数");
+        c.Status(XmVerify_IntervalCos(&a, &out, nullptr), XM_BAD_PARAM,
+                 "区间余弦：空结果容器应判坏参数");
+        XmCertResult bad = MakeRes();
+        bad.structSize = static_cast<uint32_t>(sizeof(XmCertResult)) + 4u;
+        c.Status(XmVerify_IntervalCos(&a, &out, &bad), XM_BAD_PARAM,
+                 "区间余弦：structSize 不匹配应判坏参数");
+        c.Ulp("区间余弦：失败路径不得写出参（下端点）", out.lo, 3.0, 0.0);
+        c.Ulp("区间余弦：失败路径不得写出参（上端点）", out.hi, 4.0, 0.0);
+
+        /* 12.2 行为契约：结果区间**包含真值余弦**（libm 参照：区间内若干点的真值
+         *       必须落在结果区间内） */
+        XmInterval cosOut{0.0, 0.0};
+        XmCertResult cosRes = MakeRes();
+        c.Status(XmVerify_IntervalCos(&a, &cosOut, &cosRes), XM_OK, "区间余弦应成功");
+        const double samples[] = {0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.5};
+        bool allInside = true;
+        for (double x : samples) {
+            const double truth = std::cos(x);
+            if (!((truth >= cosOut.lo) && (truth <= cosOut.hi))) {
+                allInside = false;
+            }
+        }
+        c.Check(allInside, "区间余弦：结果区间必须包含区间内各点的真值余弦");
+        c.Check(cosRes.certified == 1u, "区间余弦的界必须是可证界");
+
+        /* 12.3 余弦**非单调** ⇒ 按 2π 分裂单调段后逐段取端点包络：`cos` 在
+         *       [0, 6.5] 上取遍 ±1（0 与 2π 处取 +1、π 处取 −1）⇒ 包络必须覆盖
+         *       [−1, 1] 的全域（若实现把 cos 当成单调函数、只取整段端点，得到的是
+         *       [cos 6.5, cos 0] ≈ [0.977, 1] ⇒ 这条断言当场转红） */
+        c.Check((cosOut.lo <= -1.0) && (cosOut.hi >= 1.0),
+                "区间余弦：跨越多个单调段的区间必须覆盖 [-1, 1] 的全域包络");
+        /* |cos| <= 1 是数学事实 ⇒ 包络不得超出 [-1, 1]（只允许向外舍入的一格） */
+        c.Check((cosOut.lo >= -1.0000000001) && (cosOut.hi <= 1.0000000001),
+                "区间余弦：包络不得超出 [-1, 1]（|cos| <= 1 是数学事实）");
     }
 
     return c.Report("VerifyInterval");

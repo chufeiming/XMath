@@ -38,6 +38,15 @@
  *                      对照项用 `XmPlatform_BufferCreate` 证明注入确实生效）
  *                      ——公共头已撤回该 `@retval`（公共头与实现不一致 ⇒ 公共面
  *                      在说谎）
+ *      2026-10-25  rev4  补两条公共入口的**负路径断言与契约断言**（负路径补断言波次）：
+ *                      ① `XmPlatform_BufferRetain`：空缓冲 ⇒ `XM_BAD_PARAM`；retain 后
+ *                         引用计数加一（1 → 2）、视图派生再 +1、视图全部归还后回到 2、
+ *                         释放创建者那一份后缓冲**仍存活**（引用计数语义被钉住）；
+ *                      ② `XmPlatform_BufferData`：空缓冲 / 空出参 ⇒ `XM_BAD_PARAM`
+ *                         （且失败不写出参）；返回的基址与 `BufferCreate` 的字节数一致
+ *                         （写满 64 字节后经视图读回逐位一致 ⇒ 基址即缓冲内存、归缓冲
+ *                         所有、调用方不得 `free`）；字节数为 0 时基址为 NULL
+ *                      ⇒ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -431,6 +440,100 @@ extern "C" int XmTest_PlatformArray_Run(void)
         c.Status(XmPlatform_ArrayViewRelease(&owned), XM_OK, "缓冲：归还视图的引用");
         c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲：全部归还后再查询");
         c.Check(info.refCount == 1, "缓冲：全部归还后引用计数回到创建值 1");
+        XmPlatform_BufferRelease(buffer);
+    }
+    /* ── 缓冲 retain：引用计数语义（W-N4g 负路径补断言）────────────────────
+     * 契约（`Buffer.h` 的 `XmPlatform_BufferRetain`）：缓冲为空 ⇒ `XM_BAD_PARAM`；
+     * 成功时引用计数 +1。**引用计数语义必须被钉住**：retain 拿到的那份引用在调用方
+     * 显式 release 之前**不让缓冲消失** ⇒ 视图全部归还后缓冲仍存活。
+     */
+    {
+        c.Status(XmPlatform_BufferRetain(nullptr), XM_BAD_PARAM, "缓冲retain：空缓冲判坏参数");
+
+        XmBuffer* buffer = nullptr;
+        c.Status(XmPlatform_BufferCreate(64, &buffer), XM_OK, "缓冲retain：创建缓冲");
+        XmBufferInfo info{};
+        info.structSize = static_cast<uint32_t>(sizeof(XmBufferInfo));
+        c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲retain：retain 前查询");
+        c.Check(info.refCount == 1, "缓冲retain：retain 前引用计数为 1");
+
+        c.Status(XmPlatform_BufferRetain(buffer), XM_OK, "缓冲retain：retain 成功");
+        c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲retain：retain 后查询");
+        c.Check(info.refCount == 2, "缓冲retain：retain 后引用计数加一（1 → 2）");
+
+        /* 视图派生自缓冲 ⇒ 视图持有缓冲的一份引用（引用计数再 +1） */
+        const int64_t bufDims[2] = {2, 4};
+        XmArrayView owned{};
+        c.Status(XmPlatform_BufferView(buffer, XM_DTYPE_F64, bufDims, 2, &owned), XM_OK,
+                 "缓冲retain：构造视图");
+        c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲retain：视图派生后查询");
+        c.Check(info.refCount == 3, "缓冲retain：视图持有缓冲的一份引用（引用计数 = 3）");
+
+        /* 视图全部归还 ⇒ 引用计数回到 2（创建者那份 + retain 那份） */
+        c.Status(XmPlatform_ArrayViewRelease(&owned), XM_OK, "缓冲retain：归还视图的引用");
+        c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲retain：视图归还后查询");
+        c.Check(info.refCount == 2, "缓冲retain：视图归还后引用计数回到 2");
+
+        /* 释放创建者那一份 ⇒ 引用计数 2 → 1；缓冲**仍存活**（retain 那份还在）——
+         * 这正是"retain 的引用在显式 release 前不让缓冲消失"的机械证据。 */
+        XmPlatform_BufferRelease(buffer);
+        c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK,
+                 "缓冲retain：释放创建者那一份后缓冲仍存活");
+        c.Check(info.refCount == 1, "缓冲retain：释放创建者那一份后引用计数为 1（retain 那份仍在）");
+
+        XmPlatform_BufferRelease(buffer);   /* 归零 ⇒ 缓冲被释放（此后不得再访问） */
+    }
+    /* ── 缓冲取基址：字节数一致 + 所有权（W-N4g 负路径补断言）────────────────
+     * 契约（`Buffer.h` 的 `XmPlatform_BufferData`）：缓冲或出参为空 ⇒
+     * `XM_BAD_PARAM`；成功时返回**缓冲自己的数据基址**，与 `BufferCreate` 的字节数
+     * 一致；字节数为 0 时基址为 NULL；基址**归缓冲所有**（缓冲释放后失效、调用方
+     * **不得** `free` 它）。
+     */
+    {
+        XmBuffer* buffer = nullptr;
+        c.Status(XmPlatform_BufferCreate(64, &buffer), XM_OK, "缓冲数据：创建 64 字节缓冲");
+        XmBufferInfo info{};
+        info.structSize = static_cast<uint32_t>(sizeof(XmBufferInfo));
+        c.Status(XmPlatform_BufferQuery(buffer, &info), XM_OK, "缓冲数据：查询字节数");
+        c.Check(info.bytes == 64, "缓冲数据：查询到的字节数与创建时一致");
+
+        void* data = nullptr;
+        c.Status(XmPlatform_BufferData(buffer, &data), XM_OK, "缓冲数据：取基址成功");
+        c.Check(data != nullptr, "缓冲数据：非零字节数的缓冲基址不得为 NULL");
+
+        /* 写满 64 字节（与 `BufferCreate` 的字节数一致）⇒ 基址确实是这块缓冲的内存 */
+        double* cells = static_cast<double*>(data);
+        for (int64_t i = 0; i < 8; ++i) {
+            cells[i] = 1.5 + static_cast<double>(i);
+        }
+        /* 经**视图**读回 ⇒ 证明基址与视图数据**同一块内存**（基址归缓冲所有，
+         * 不是副本 ⇒ 调用方不得 `free` 它，释放权在缓冲） */
+        const int64_t bufDims[1] = {8};        /* 8 × 8 字节 = 64 字节 = 缓冲字节数 */
+        XmArrayView asF64{};
+        c.Status(XmPlatform_BufferView(buffer, XM_DTYPE_F64, bufDims, 1, &asF64), XM_OK,
+                 "缓冲数据：构造覆盖全部字节的视图");
+        const double* seen = static_cast<const double*>(asF64.data);
+        bool aliased = (seen != nullptr);
+        for (int64_t i = 0; aliased && (i < 8); ++i) {
+            aliased = Exact(seen[i], 1.5 + static_cast<double>(i));
+        }
+        c.Check(aliased, "缓冲数据：基址与视图数据同址（基址归缓冲所有，调用方不得 free）");
+        c.Status(XmPlatform_ArrayViewRelease(&asF64), XM_OK, "缓冲数据：归还视图的引用");
+
+        /* 负路径：缓冲 / 出参为空 ⇒ 坏参数；失败路径**不写出参**（22 篇 §3.1） */
+        void* before = data;
+        c.Status(XmPlatform_BufferData(nullptr, &data), XM_BAD_PARAM, "缓冲数据：空缓冲判坏参数");
+        c.Check(data == before, "缓冲数据：失败路径不得写出参（基址未被改写）");
+        c.Status(XmPlatform_BufferData(buffer, nullptr), XM_BAD_PARAM, "缓冲数据：空出参判坏参数");
+
+        /* 字节数为 0 ⇒ 基址为 NULL（不是野指针） */
+        XmBuffer* empty = nullptr;
+        c.Status(XmPlatform_BufferCreate(0, &empty), XM_OK, "缓冲数据：创建 0 字节缓冲");
+        void* emptyData = &before;   /* 非 NULL 的初值 ⇒ 证明是被写入成 NULL */
+        c.Status(XmPlatform_BufferData(empty, &emptyData), XM_OK, "缓冲数据：0 字节缓冲取基址成功");
+        c.Check(emptyData == nullptr, "缓冲数据：字节数为 0 时基址必须为 NULL");
+        XmPlatform_BufferRelease(empty);
+
         XmPlatform_BufferRelease(buffer);
     }
     /* ── 缓冲视图：`XM_OOM` 不可达（在册断言）──────────────────────────────
