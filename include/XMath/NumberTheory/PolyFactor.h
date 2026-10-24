@@ -58,6 +58,9 @@
  *      2026-10-23  rev1  初版（R7-WA：L1 数论第二批切片 —— 多项式与有限域）
  *      2026-10-24  rev2  增补 `XmNumberTheory_PolyFactor`（完整不可约因式分解：
  *                     Berlekamp + Cantor–Zassenhaus；公共面**只增不改**）
+ *      2026-10-24  rev3  补登记 `@retval XM_NUMERIC`（26 篇 A-144 反向判据）：逐条读
+ *                     实现判读后补 3 条（含触发条件）；另 5 条判为**静态可达性过近似**
+ *                     （经由层内 helper 理论可达、实际不可达）⇒ **不补**（公共承诺面不扩大）
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_POLYFACTOR_H
 #define XMATH_NUMBERTHEORY_POLYFACTOR_H
@@ -80,6 +83,7 @@ extern "C" {
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   清分母时的最小公倍数（或系数与倍数之积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 结果**首一**（首项系数 = 1）⇒ 唯一；**恒为有理系数**（整数输入的首一 GCD
  *       可能带分数系数）。
  * @note 结果在 `Q[x]` 中整除 a 与 b ⇒ 调用方可独立复算「整除」这一性质。
@@ -96,6 +100,7 @@ XmStatus XmNumberTheory_PolyGcd(const XmPoly a, const XmPoly b, XmPoly* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   中间量（GCD 与乘积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 结果**首一**（首项系数 = 1）⇒ 唯一；`lcm · gcd = a · b` 在 `Q[x]` 中成立
  *       （差一个整体有理因子）⇒ 调用方可独立复算。
  * @note 任一输入为零多项式 ⇒ 结果为零多项式。
@@ -112,6 +117,7 @@ XmStatus XmNumberTheory_PolyLcm(const XmPoly a, const XmPoly b, XmPoly* out);
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_DOMAIN    输入含非整数系数（结果式对有理系数多项式不再是整数）。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   中间量（首项系数的幂与累乘）幅值超出本构型的公共能力边界（> 65536 位），或实现侧自检发现结果式不是整数（内部不自洽）。
  * @note `Res(a, b) ≠ 0 ⟺ gcd(a, b) = 1`（05 篇 §4.2 纪律 10）⇒ 这是**最便宜**的
  *       互素性判定。
  * @note 结果式满足 `Res(a, b) = (-1)^(deg a · deg b) · Res(b, a)` ⇒ 调用方可据此

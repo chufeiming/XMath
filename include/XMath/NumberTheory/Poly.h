@@ -45,6 +45,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WA：L1 数论第二批切片 —— 多项式与有限域）
+ *      2026-10-24  rev2  补登记 `@retval XM_NUMERIC`（26 篇 A-144 反向判据）：逐条读
+ *                     实现判读后补 10 条（含触发条件）；另 24 条判为**静态可达性过近似**
+ *                     （经由层内 helper 理论可达、实际不可达）⇒ **不补**（公共承诺面不扩大）
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_POLY_H
 #define XMATH_NUMBERTHEORY_POLY_H
@@ -147,6 +150,7 @@ XmStatus XmNumberTheory_PolyCoeff(const XmPoly p, int32_t index, XmBigInt* num, 
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   系数相加的中间量（分子与对方分母的交叉乘积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 系数逐项相加并约分 ⇒ 结果恒为**精确有理数**（误差恒为 0）。
  * @see XmNumberTheory_PolySub(), XmNumberTheory_PolyMul()
  */
@@ -160,6 +164,7 @@ XmStatus XmNumberTheory_PolyAdd(const XmPoly a, const XmPoly b, XmPoly* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   系数相减的中间量（分子与对方分母的交叉乘积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 系数逐项相减并约分 ⇒ 结果恒为**精确有理数**（误差恒为 0）。
  * @see XmNumberTheory_PolyAdd(), XmNumberTheory_PolyMul()
  */
@@ -173,6 +178,7 @@ XmStatus XmNumberTheory_PolySub(const XmPoly a, const XmPoly b, XmPoly* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   系数相乘的中间量（分子的乘积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 逐项相乘后累加，**每个系数都保持约分状态** ⇒ 不产生「整体乘公共分母」的
  *       膨胀（05 篇 §4.2 纪律 7 的已知陷阱）。
  * @see XmNumberTheory_PolyAdd(), XmNumberTheory_PolyPow()
@@ -201,6 +207,7 @@ XmStatus XmNumberTheory_PolyNeg(const XmPoly a, XmPoly* out);
  * @retval XM_BAD_PARAM a / num / den / out 为空。
  * @retval XM_DOMAIN    num 或 den 为零。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   系数与标量相乘的中间量幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 标量为整数时（den == 1）走整数快路径（不产生分母）。
  * @see XmNumberTheory_PolyNeg()
  */
@@ -217,6 +224,7 @@ XmStatus XmNumberTheory_PolyScale(const XmPoly a, const XmBigInt num, const XmBi
  * @retval XM_BAD_PARAM a / b / quotient / remainder 为空。
  * @retval XM_DOMAIN    b 为零多项式（除以零无定义）。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   带余除法的中间量（首项系数之商与余式的乘积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 恒有 `a = quotient · b + remainder` 且 `deg(remainder) < deg(b)`
  *       （或 `b` 的次数为 -1 时的平凡情形）⇒ 结果可由调用方独立复算。
  * @note 余数在 `Q[x]` 中**唯一**（整系数带余除法的余数不唯一，本接口不提供那种
@@ -233,6 +241,7 @@ XmStatus XmNumberTheory_PolyDivMod(const XmPoly a, const XmPoly b, XmPoly* quoti
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   系数与次数相乘的中间量幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 形式导数 `f'(x) = Σ i·a_i·x^(i-1)`；常数与零多项式的导数为零多项式。
  * @see XmNumberTheory_PolyEval()
  */
@@ -246,6 +255,7 @@ XmStatus XmNumberTheory_PolyDerivative(const XmPoly a, XmPoly* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   幂运算的中间量（平方-乘法的部分积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 指数 0 ⇒ 常数多项式 1（**含 `0^0 = 1` 的约定**，与整数幂一致）。
  * @note 采用平方-乘法的快速幂 ⇒ 代价 `O(log exp)` 次乘法。
  * @see XmNumberTheory_PolyMul()
@@ -261,6 +271,7 @@ XmStatus XmNumberTheory_PolyPow(const XmPoly a, uint32_t exp, XmPoly* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / x / num / den 为空，或 a 为零多项式（零多项式无值）。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   Horner 求值的中间量（累加器与求值点的乘积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 求值点是**整数** ⇒ 结果恒为有理数（`Q[x]` 的系数使结果通常**不是**整数）。
  * @note 求值用 Horner 规则（`O(次数)` 次有理数乘加）⇒ 次数大时**不要**先展开幂。
  * @see XmNumberTheory_PolyDerivative()
@@ -275,6 +286,7 @@ XmStatus XmNumberTheory_PolyEval(const XmPoly a, const XmBigInt x, XmBigInt* num
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / num / den 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   清分母时的最小公倍数（或系数与倍数之积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 内容 `c` 的定义：`a = c · primitive(a)`，其中 `primitive(a)` 是**整系数**
  *       且系数 gcd 为 1、首项系数为正的多项式（见
  *       `XmNumberTheory_PolyPrimitivePart`）。⇒ 内容是**唯一**的有理数。
@@ -292,6 +304,7 @@ XmStatus XmNumberTheory_PolyContent(const XmPoly a, XmBigInt* num, XmBigInt* den
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / out 为空。
  * @retval XM_OOM       内存分配失败。
+ * @retval XM_NUMERIC   清分母时的最小公倍数（或系数与倍数之积）幅值超出本构型的公共能力边界（> 65536 位）⇒ 算得动但溢出。
  * @note 本原部分恒为**整系数**、系数 gcd 为 1、且**首项系数为正** ⇒ 唯一。
  * @note 零多项式的本原部分为零多项式。
  * @see XmNumberTheory_PolyContent(), XmNumberTheory_PolyNormalizeSign()

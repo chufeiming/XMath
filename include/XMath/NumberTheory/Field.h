@@ -48,6 +48,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WA：L1 数论第二批切片 —— 多项式与有限域）
+ *      2026-10-24  rev2  补登记 `@retval XM_UNSUPPORTED`（26 篇 A-144 反向判据）：6 个域
+ *                     算术入口补上「扩次数 `k > 64`」的触发条件；并订正 `FieldNewFpk` 既有
+ *                     一条 `@retval` 的触发条件（原措辞写 p 的幅值，实现实际按扩次数判定）
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_FIELD_H
 #define XMATH_NUMBERTHEORY_FIELD_H
@@ -127,7 +130,7 @@ typedef struct XmDlogArgs {
  *                   modpoly 为空。
  * @retval XM_DOMAIN    p < 2，或 k == 0，或不可约多项式非法（长度不符、非首一、
  *                   不可约）。
- * @retval XM_UNSUPPORTED p 的幅值超出本构型的判定能力边界。
+ * @retval XM_UNSUPPORTED 扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）。
  * @retval XM_OOM       内存分配失败。
  * @note **不可约性由本层验证**（失败返回 `XM_DOMAIN`）；本层**不承诺**提供通用的
  *       不可约性**证明**（05 篇 §5 的登记义务）。
@@ -148,6 +151,7 @@ XmStatus XmNumberTheory_FieldNewFpk(uint32_t p, uint32_t k, const uint32_t* modp
  * @retval XM_BAD_PARAM ctx / a / b / out 为空。
  * @retval XM_INVALID_STATE ctx 未初始化（`structSize` 不匹配）。
  * @retval XM_DOMAIN    输入元素越界（某项 ≥ p）。
+ * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）。
  * @note 扩域（k > 1）时为**逐系数**相加并模 p（基域 `F_p` 上的加法）。
  * @see XmNumberTheory_FieldMul()
  */
@@ -164,6 +168,7 @@ XmStatus XmNumberTheory_FieldAdd(const XmFieldCtx* ctx, const uint32_t* a, const
  * @retval XM_BAD_PARAM ctx / a / b / out 为空。
  * @retval XM_INVALID_STATE ctx 未初始化（`structSize` 不匹配）。
  * @retval XM_DOMAIN    输入元素越界（某项 ≥ p）。
+ * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）。
  * @see XmNumberTheory_FieldAdd()
  */
 XmStatus XmNumberTheory_FieldSub(const XmFieldCtx* ctx, const uint32_t* a, const uint32_t* b,
@@ -179,6 +184,7 @@ XmStatus XmNumberTheory_FieldSub(const XmFieldCtx* ctx, const uint32_t* a, const
  * @retval XM_BAD_PARAM ctx / a / b / out 为空。
  * @retval XM_INVALID_STATE ctx 未初始化（`structSize` 不匹配）。
  * @retval XM_DOMAIN    输入元素越界（某项 ≥ p）。
+ * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）。
  * @note 扩域（k > 1）时为**模不可约多项式的多项式乘法**（卷积 + 长除法归约）。
  * @note 模乘在任何输入下**不得溢出**：素域路径用 64 位中间量，扩域路径逐项模 p
  *       累加（05 篇 §4.3 纪律 12 的「模乘在任何输入下都不得产生溢出」）。
@@ -196,6 +202,7 @@ XmStatus XmNumberTheory_FieldMul(const XmFieldCtx* ctx, const uint32_t* a, const
  * @retval XM_BAD_PARAM ctx / a / out 为空。
  * @retval XM_INVALID_STATE ctx 未初始化（`structSize` 不匹配）。
  * @retval XM_DOMAIN    输入元素越界（某项 ≥ p），或元素为零（**零无逆**）。
+ * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）。
  * @note **本入口零分配**（逆元直接写调用方提供的 `out` 缓冲；扩域路径用定长栈上
  *       缓冲）⇒ **没有 `XM_OOM` 路径**。这是**实现形态的事实陈述**，不是对未来的
  *       承诺：调用方无需为「分配失败」准备任何清理逻辑（D-63 ③「预留码写成承诺」
@@ -217,6 +224,7 @@ XmStatus XmNumberTheory_FieldInv(const XmFieldCtx* ctx, const uint32_t* a, uint3
  * @retval XM_BAD_PARAM ctx / a / out 为空。
  * @retval XM_INVALID_STATE ctx 未初始化（`structSize` 不匹配）。
  * @retval XM_DOMAIN    输入元素越界（某项 ≥ p）。
+ * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）。
  * @note 指数 0 ⇒ 单位元 1（含 `0^0 = 1` 的约定）。
  * @note 平方-乘法 ⇒ 代价 `O(log exp)` 次乘法。
  * @see XmNumberTheory_FieldMul(), XmNumberTheory_FieldFermatPow()
@@ -233,6 +241,7 @@ XmStatus XmNumberTheory_FieldPow(const XmFieldCtx* ctx, const uint32_t* a, uint3
  * @retval XM_BAD_PARAM ctx / a / out 为空。
  * @retval XM_INVALID_STATE ctx 未初始化（`structSize` 不匹配），或 `k > 1`。
  * @retval XM_DOMAIN    输入元素越界（a ≥ p）。
+ * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）。
  * @note **只在素域成立**（费马小定理）；扩域（k > 1）返回
  *       `XM_INVALID_STATE`（能力边界，不是"算错了"）。
  * @note 本接口**不是**逆元的推荐路径（推荐 `XmNumberTheory_FieldInv` 的 egcd）：

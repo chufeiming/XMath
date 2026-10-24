@@ -650,6 +650,45 @@ void SectionGeneralizedBernoulli(xmt::Case& c)
                    "能力边界: 失败时出参逐字节未变（下标超上限）");
         XmNumberTheory_CharRelease(chi);
     }
+
+    /* ★ **2026-10-24 负责人复核新增**：**卷积句柄必须被「只支持实字符」的入口拒绝**。
+     *   背景：`XmNumberTheory_CharConvolve` 的输出是**除数和表**（**不是**字符）⇒
+     *   它的句柄被标记为**非实字符**（`real = 0`）⇒ 本层与 L7 的「实字符专用」入口
+     *   必须对它返回 `XM_UNSUPPORTED`，**而不是**拿除数和表当字符算出貌似合理的错值。
+     *   （此前 `real` 被硬写成 1 ⇒ 该守卫**结构性不可达** ⇒ 这是本断言要钉死的回归点。） */
+    {
+        XmDirichletChar q5 = nullptr;
+        CheckStatus(c, XmNumberTheory_CharNew(5u, kQuad5, 5, &q5), XM_OK,
+                    "卷积守卫段: 构造模 5 二次字符");
+        XmDirichletChar conv = nullptr;
+        CheckStatus(c, XmNumberTheory_CharConvolve(q5, q5, &conv), XM_OK,
+                    "卷积守卫段: 自卷积成功（除数和表）");
+        /* 前提自证：除数和表的取值**确实越出 {0,+1,−1}** ⇒ 它确实不是实字符 */
+        {
+            int32_t v = 0;
+            CheckStatus(c, XmNumberTheory_CharValue(conv, 2, &v), XM_OK,
+                        "卷积守卫段: 取值成功");
+            CheckExact(c, (v == -2), "卷积守卫段: 取值确实越出 {0,+1,−1}（n=2 处为 −2）");
+        }
+        {
+            const XmRational sentinel = MakeRatSentinel();
+            XmRational out = sentinel;
+            CheckStatus(c, XmNumberTheory_GeneralizedBernoulli(2, conv, &out), XM_UNSUPPORTED,
+                        "卷积守卫段: 非实字符 ⇒ XM_UNSUPPORTED（广义 Bernoulli）");
+            CheckExact(c, Unchanged(out, sentinel),
+                       "卷积守卫段: 失败时出参逐字节未变（广义 Bernoulli）");
+        }
+        {
+            const XmRational sentinel = MakeRatSentinel();
+            XmRational out = sentinel;
+            CheckStatus(c, XmNumberTheory_DirichletLClosedForm(conv, 2, &out), XM_UNSUPPORTED,
+                        "卷积守卫段: 非实字符 ⇒ XM_UNSUPPORTED（L 闭式）");
+            CheckExact(c, Unchanged(out, sentinel),
+                       "卷积守卫段: 失败时出参逐字节未变（L 闭式）");
+        }
+        XmNumberTheory_CharRelease(conv);
+        XmNumberTheory_CharRelease(q5);
+    }
 }
 
 /// ⑤ ζ 的精确闭式值（锚点 31）

@@ -36,6 +36,13 @@
  *  线程:   confined（输出句柄由调用方独占；无全局可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev2  **卷积表的 `real` 标记订正**：除数和表**不是字符** ⇒ 输出句柄
+ *                       改为标记为**非实字符**（`real = 0`）⇒ `GeneralizedBernoulli` /
+ *                       `DirichletLClosedForm` 的「非实字符 ⇒ `XM_UNSUPPORTED`」守卫
+ *                       **变为可达**（此前硬编码 `real = 1` ⇒ 该守卫**结构性不可达**
+ *                       ⇒ 会拿除数和表当字符算出**貌似合理的错值**）。
+ *                       **公共 API 签名不变 ⇒ ABI 零漂移**；取值表内容**不变**
+ *                       （仍如实承载除数和，不钳位）。
  *      2026-10-24  rev1  初版（L1 数论第三批切片：Dirichlet 特征的构造 / 取值 /
  *                       Dirichlet 卷积）
  *============================================================================*/
@@ -209,7 +216,17 @@ XmStatus XmNumberTheory_CharConvolve(const XmDirichletChar a, const XmDirichletC
     }
 
     XmDirichletChar res = nullptr;
-    st = AllocChar(L, L, 1, acc.Data(), &res);
+    /* ★ **2026-10-24 负责人复核订正（本波）**：除数和表**不是字符** ⇒ 句柄必须标记为
+     *   **非实字符**（real = 0），否则：
+     *   ① `XmNumberTheory_GeneralizedBernoulli` / `_DirichletLClosedForm` 的
+     *      「real == 0 ⇒ XM_UNSUPPORTED」守卫**不可达** ⇒ 会拿除数和表**当字符**算出
+     *      **貌似合理的错值**（例：模 5 的非主字符自卷积在 n=2 处为 −2，超出 {0,±1}）；
+     *   ② L7 的 `XmSpecial_DirichletL` / `_DirichletLClosedForm` 会**沿用**这个错标记，
+     *      把同一张除数和表当作实字符消费。
+     *   ⇒ 这里改为 real = 0：除数和表在语义上**永远不是实字符**（即便某次取值恰好
+     *   落在 {0,±1}，它也**不保证**是模 L 的周期函数 / 完全积性 ⇒ 不能当字符用）。
+     *   ⇒ 公共 API **签名不变** ⇒ **ABI 零漂移**。 */
+    st = AllocChar(L, L, 0, acc.Data(), &res);
     if (!XM_SUCCEEDED(st)) {
         return st;
     }

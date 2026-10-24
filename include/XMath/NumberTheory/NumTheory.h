@@ -172,6 +172,14 @@ XmStatus XmNumberTheory_CharValue(const XmDirichletChar chi, int64_t n, int32_t*
  *       （反例：模 3 的两个非主字符自卷积在 n = 2 处为 -2）⇒ 输出表的取值**如实**
  *       是除数和（**不**钳位到 {0,+1,-1}——钳位就是说谎）；且该采样表**不保证**是
  *       模 L 的周期函数 ⇒ 调用方若需要一个**真字符**，须自行验证周期性/完全积性。
+ * @note ★ **输出句柄被标记为「非实字符」**（2026-10-24 负责人复核订正）：除数和表
+ *       **永远不是**实字符 ⇒ 输出句柄的内部 `real` 标记为 **0** ⇒ **只支持实字符**
+ *       的入口（`XmNumberTheory_GeneralizedBernoulli` /
+ *       `XmNumberTheory_DirichletLClosedForm`，以及 L7 的 `XmSpecial_DirichletL` /
+ *       `XmSpecial_DirichletLClosedForm`）会把它**按非实字符拒绝**
+ *       （`XM_UNSUPPORTED`）⇒ ⇒ **「拿除数和表当字符用」这条路被结构性地堵住了**
+ *       （此前 `real` 被硬写成 1 ⇒ 那些守卫**不可达** ⇒ 会算出貌似合理的错值）。
+ *       ★ **公共 API 签名不变 ⇒ ABI 零漂移**；输出表的**取值内容不变**。
  * @see XmNumberTheory_CharNew()
  */
 XmStatus XmNumberTheory_CharConvolve(const XmDirichletChar a, const XmDirichletChar b,
@@ -185,7 +193,10 @@ XmStatus XmNumberTheory_CharConvolve(const XmDirichletChar a, const XmDirichletC
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM out 为空、chi 为空，或 n < 0。
  * @retval XM_DOMAIN    n = 0（闭式适用范围之外：公式含 1/n）。
- * @retval XM_UNSUPPORTED 字符为**复字符**（本层只支持实字符）；或下标超出
+ * @retval XM_UNSUPPORTED 字符**不是实字符**（本层只支持实字符）——★ **该分支可达**：
+ *                  公共构造入口 `XmNumberTheory_CharNew` 只造实字符 ⇒ 唯一的可达路径是
+ *                  **卷积句柄**（`XmNumberTheory_CharConvolve` 的输出被标记为非实字符）；
+ *                  或下标超出
  *                  `XM_NUMBERTHEORY_CHAR_MAX_BERNULLI_INDEX`；或模数超出
  *                  `XM_NUMBERTHEORY_CHAR_MAX_CONDUCTOR`；或结果装不进 `XmRational`。
  * @retval XM_OOM       内存分配失败。
@@ -237,7 +248,8 @@ XmStatus XmNumberTheory_ZetaClosedForm(int32_t n, XmRational* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM out 为空、chi 为空，或 n < 0。
  * @retval XM_DOMAIN    n = 0（闭式适用范围之外：公式含 1/n）。
- * @retval XM_UNSUPPORTED 字符为**复字符**（本层只支持实字符）；或下标/模数超出
+ * @retval XM_UNSUPPORTED 字符**不是实字符**（本层只支持实字符）——★ **该分支可达**
+ *                  （路径同上：卷积句柄）；或下标/模数超出
  *                  能力边界；或结果装不进 `XmRational`。
  * @retval XM_OOM       内存分配失败。
  * @note **公式**：L(1-n, χ) = **-B_{n,χ} / n**（B_{n,χ} 见
