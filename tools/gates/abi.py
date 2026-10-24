@@ -46,6 +46,18 @@ XMath — 工业级数学库内核引擎
         7) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
+   2026-10-23  rev3  ★ 修「不透明句柄别名被静默丢弃」的判据缺陷：
+                  `_parse_typedef` 原用「body 前 3 个 token 里有没有
+                  struct/union/enum」判聚合定义 ⇒ 把 `typedef struct X* Y;`
+                  （**不透明句柄别名**）误判成聚合定义 ⇒ 解析失败 ⇒ 别名丢失。
+                  后果有二：① 公共结构体按值持有句柄的成员布局算不出 ⇒ 快照记
+                  gap ⇒ 门禁自认「结论不可信」（实测命中 XmVarBinding）；② **全仓
+                  的句柄别名（XmBigInt / XmRational / XmSymExpr / …）根本没进
+                  [TYPEDEF] 段** ⇒ 这类公共类型的别名漂移对 ABI 门禁**完全不可见**
+                  （实测基线 [TYPEDEF] 15 条里一条句柄别名都没有 ⇒ 修后 31 条）。
+                  修法：判据改为「**有没有花括号**」；无花括号时只有基类型是
+                  `struct X*` 才登记为别名（`typedef struct X;` 是前置声明 ⇒
+                  不登记）。配套加判据自测 A15 + C1/C2/C3（自测 28 ⇒ 31 例）。
    2026-10-20  rev1  初版（阶段三：ABI 快照冻结与 G5 门禁）。
    2026-10-21  rev2  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并
                   计数、不崩；头集合/定义集合按新集合判断）+ 端到端自测。
@@ -1451,9 +1463,32 @@ def _parse_typedef(toks: Sequence[Tok], out: HeaderParse, rel: str,
     if not body:
         return
     if any(tok.is_id("struct", "union", "enum") for tok in body[:3]):
-        agg = parse_aggregate(body, rel, line, out.gaps)
-        if agg is not None:
-            out.aggregates.append(agg)
+        # ★ **「有没有花括号」才是聚合定义与别名的真正判据**（2026-10-23 修）：
+        #   `typedef struct X { ... } Y;`      ⇒ 聚合定义（走聚合分支）
+        #   `typedef struct X;`                ⇒ **前置声明**（既不是聚合也不是别名）
+        #   `typedef struct X* Y;`             ⇒ **指向不完整类型的句柄别名**
+        # 原判据只看「body 前 3 个 token 里有没有 struct/union/enum」⇒ 把
+        # `typedef struct X* Y;` **误判成聚合定义** ⇒ parse_aggregate 因无 `{`
+        # 返回 None ⇒ **该别名被静默丢弃** ⇒ 后果有二：
+        #   ① 公共结构体里**按值持有句柄**的成员（例：`XmVarBinding.value`）
+        #      布局算不出 ⇒ 快照记 gap ⇒ 门禁自认「结论不可信」；
+        #   ② **全仓的句柄别名（XmBigInt / XmRational / XmSymExpr / …）根本没进
+        #      [TYPEDEF] 段** ⇒ 这些公共类型的别名漂移对 ABI 门禁**完全不可见**
+        #      （实测：基线 [TYPEDEF] 15 条里**一条句柄别名都没有**）。
+        if any(tok.is_op("{") for tok in body):
+            agg = parse_aggregate(body, rel, line, out.gaps)
+            if agg is not None:
+                out.aggregates.append(agg)
+            return
+        # 无花括号：只有「基类型是指针」时才是一条**别名**（`struct X*`）；
+        # `typedef struct X;`（前置声明）的基类型是裸的 `struct` ⇒ 不登记。
+        ids = [tok for tok in body if tok.kind == TOK_ID]
+        if len(ids) >= 2:
+            alias_tok = ids[-1]
+            alias_pos = len(body) - 1 - body[::-1].index(alias_tok)
+            base = join_tokens(body[:alias_pos])
+            if base.endswith("*"):
+                out.typedefs.append((alias_tok.text, base))
         return
     text = join_tokens(body)
     m = RE_FNPTR_TYPEDEF.match(text)
@@ -2495,6 +2530,16 @@ typedef struct XmSampleInfo {
     const char*  name;
 } XmSampleInfo;
 
+/* 不透明句柄别名（**不透明指针形态**）：ABI 快照必须登记它，且按值持有它的
+   结构体布局必须可算 —— 否则公共结构体的 sizeof/offset 算不出来 ⇒ 门禁自认
+   「结论不可信」。本夹具同时锁住这两个行为。 */
+typedef struct XmSampleOpaque* XmSampleHandle;
+
+typedef struct XmSampleBinding {
+    const char*   name;
+    XmSampleHandle value;
+} XmSampleBinding;
+
 #define XM_SAMPLE_OK   0
 #define XM_SAMPLE_FLAG 0x0001u
 #define XM_SAMPLE_MAKE(seg, no) ((seg) << 16 | (no))
@@ -2632,6 +2677,11 @@ def selftest() -> int:
                   "{\n    (void)id;\n    if (out != nullptr) {\n"
                   "        *out = 0;\n    }\n    return XM_SAMPLE_LOW;\n}\n",
                   "", EXIT_SIG))
+    cases.append(("A15", "句柄别名的**被指类型**改名 ⇒ 必须报漂移"
+                  "（修前该别名根本没进快照 ⇒ 此类漂移对门禁完全不可见）",
+                  "typedef struct XmSampleOpaque* XmSampleHandle;",
+                  "typedef struct XmSampleOpaqueV2* XmSampleHandle;",
+                  None, None, EXIT_DRIFT))
     failures = 0
     total = 0
     for cid, desc, h_old, h_new, s_old, s_new, want in cases:
@@ -2643,6 +2693,43 @@ def selftest() -> int:
             failures += 1
             print("selftest FAILED %s：期望退出码 %d，实得 %d（%s）"
                   % (cid, want, got, desc))
+    # ── 回归锁：**不透明句柄别名**的登记与按值持有者的布局（2026-10-23 修的
+    #    那个判据的锁；跑的是**主流程用的同一批函数**，不是复制一份实现）────
+    for cid, desc, text, want_alias, want_size in (
+        ("C1", "typedef struct X* Y;（不透明句柄别名）⇒ 必须登记为别名",
+         "typedef struct XmSampleOpaque* XmSampleHandle;\n",
+         "XmSampleHandle", None),
+        ("C2", "typedef struct X;（纯前置声明）⇒ 不得登记为别名",
+         "typedef struct XmSampleOpaque;\n",
+         None, None),
+        ("C3", "按值持有句柄的结构体 ⇒ 布局必须完全确定（sizeof=16）",
+         "typedef struct XmSampleOpaque* XmSampleHandle;\n"
+         "typedef struct XmSampleBinding {\n"
+         "    const char*   name;\n"
+         "    XmSampleHandle value;\n"
+         "} XmSampleBinding;\n",
+         "XmSampleHandle", 16),
+    ):
+        total += 1
+        hp = parse_header(text, "fixture.h")
+        ctx = LayoutCtx()
+        for alias, base in hp.typedefs:
+            ctx.aliases.setdefault(alias, base)
+        for agg in hp.aggregates:
+            ctx.aggs.setdefault(agg.name, agg)
+        if want_alias is None:
+            ok = not hp.typedefs
+        else:
+            ok = any(a == want_alias for a, _ in hp.typedefs)
+        if ok and want_size is not None:
+            agg = ctx.aggs.get("XmSampleBinding")
+            got_size = compute_layout(agg, ctx)[0] if agg is not None else None
+            ok = got_size == want_size
+            if not ok:
+                desc = "%s（实得 sizeof=%s）" % (desc, got_size)
+        if not ok:
+            failures += 1
+            print("selftest FAILED %s：%s" % (cid, desc))
     # ── 签名规则的"不判红"用例（基线与改后一致，不产生漂移）────────────────
     no_red = [
         ("B1", "类型不符 ⇒ 未决，不判红（退出码 0）",

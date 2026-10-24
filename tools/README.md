@@ -22,14 +22,18 @@ tools/
 ├── README.md          本文件
 └── gates/             ★ 门禁本体的落位目录（每件门禁一个脚本）
     ├── abi.py         G5 ABI 快照冻结
-    ├── headercheck.py G4 公共头自足性
-    ├── numcheck.py    G7 数值正确性（oracle 交叉校验 + ULP + 收敛阶）
-    ├── bitwise.py     G8 位级可复现
-    ├── ghostapi.py    G4 幽灵 API
-    ├── deadopts.py    G9 死选项
-    ├── buildgraph.py  G4 构建图（CMake 层图 + 源文件逐个登记）
+    ├── asan_gate.py   G2 消毒器（ASan/UBSan/TSan 三构型）
     ├── benchgate.py   G6 性能回归
+    ├── bitwise.py     G8 位级可复现
+    ├── boxheader.py   盒式头框线（11 字段格式与横线框）
+    ├── buildgraph.py  G4 构建图（CMake 层图 + 源文件逐个登记）
+    ├── covermatrix.py G4 19 篇 ↔ 20 篇 能力表一致性
+    ├── deadopts.py    G9 死选项
+    ├── ghostapi.py    G4 幽灵 API
+    ├── headercheck.py G4 公共头自足性
     ├── installcheck.py G10 安装导出与下游可消费性（find_package CONFIG）
+    ├── numcheck.py    G7 数值正确性（oracle 交叉校验 + ULP + 收敛阶）
+    ├── retvallist.py  `@retval` 双向比对（公共头承诺 ↔ 实现背书）
     └── __init__.py    包标记
 ```
 
@@ -51,11 +55,17 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 本批次四件门禁按交付清单留在 `tools/` 根：当前 `tools/` 根只有 6 个 `.py`
 （4 件门禁 + 1 个编排器 + 1 个跨门禁共享基元 `xmfs.py`），扣除编排器豁免后计 4 件，
-**远未触及软阈 8**；批次 2 的 8 件门禁 + 后续落地的 `installcheck` 进入 `tools/gates/`（连同包标记共 10 件，仍在软阈内）。
+**远未触及软阈 8**；其余 13 件门禁落在 `tools/gates/`（连同包标记 `__init__.py` 共 14 个 `.py`）。
+⚠ **2026-10-24 订正（本文件多处漂移，一次查齐）**：① 本文件此前多处写「13 件门禁」，
+实为 **17 件**（`tools/` 根 4 件 + `tools/gates/` 13 件）；② §1 的**目录树此前漏列 4 件**
+（`boxheader.py` / `retvallist.py` / `asan_gate.py` / `covermatrix.py`）⇒ 已补全
+⇒ 树里的 `gates/` 条目数（13 + `__init__.py` = **14 个 `.py`**）与上面的计数**自洽**。
+唯一真值源仍是 `verify.py --list`；⚠ **本文件是说明，不是清单** ⇒ 改完清单**必须回头扫一遍本文件**
+（与 26 篇 A-074 记的八处漂移同族）。
 
 ---
 
-## 2. 退出码语义（统一，全部 13 件门禁 + 编排器一律照此）
+## 2. 退出码语义（统一，全部 17 件门禁 + 编排器一律照此）
 
 | 码 | 含义 | 说明 |
 |---|---|---|
@@ -71,7 +81,7 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 
 ---
 
-## 3. 门禁清单（当前已落地 13 件；**唯一真值源 = `verify.py --list`**）
+## 3. 门禁清单（当前已落地 17 件；**唯一真值源 = `verify.py --list`**）
 
 ### 3.1 `verify.py` —— 门禁编排器
 
@@ -308,8 +318,9 @@ XMath **从一开始就把门禁本体放在 `tools/gates/`**（GATES 表里它�
 - 各门禁的 `--selftest` 只覆盖**判据**的正反例，不覆盖"整仓真实树"——
   后者由编排器每次真跑给出。
 - **§3 只详述了五件门禁的判据口径**（`verify.py` / `lint.py` / `depscan.py` /
-  `plancheck.py` / `gbkscan.py`）；其余**九件**（`abi` / `headercheck` / `numcheck` /
-  `bitwise` / `ghostapi` / `deadopts` / `buildgraph` / `benchgate` / `installcheck`）**只有清单条目**，
+  `plancheck.py` / `gbkscan.py`）；其余**十三件**（`abi` / `headercheck` / `numcheck` /
+  `bitwise` / `ghostapi` / `deadopts` / `buildgraph` / `benchgate` / `installcheck` /
+  `boxheader` / `retvallist` / `asan` / `covermatrix`）**只有清单条目**，
   其判据口径**尚未在本文件展开** ⇒ 判据口径的正本在各脚本的**盒式文件头**与
   21 篇测试规范里。**本文件刻意不扩写**：扩写等于制造**第二份真值源**，违反本文件
   开头「任何门禁清单都不许写在第二个地方」的自陈纪律。

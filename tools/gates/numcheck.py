@@ -76,6 +76,17 @@ XMath — 工业级数学库内核引擎
         7) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
+   2026-10-23  rev3  ★ 修「函数指针 typedef 被抽成公共函数声明」的判据缺陷：
+                  本脚本的正则 `\b(Xm...)\s*\(([^;{}]*?)\)\s*([;{])` 遇到
+                  `typedef XmStatus (*XmFoo)(...);` 会把**返回类型 `XmStatus`**
+                  当成函数名、把 `*XmFoo)(...)` 整段当成参数表 ⇒ 产出**幻影
+                  声明**（本仓实测 **16 条**，名字全叫 `XmStatus`）⇒ 扫描面
+                  490 ⇒ **474**。危害不只计数：若某回调 typedef 的参数里出现
+                  `XmErrBound*` ⇒ 幻影的 has_errbound 会是 True ⇒ 它被当成
+                  **数值函数** ⇒ 触发「族登记表里没有对应族」的**假红**
+                  （本仓当前 16 条恰好都不带 ⇒ **尚未触发**，属**潜伏地雷**）。
+                  修法：命中位置所在**语句**（回溯到上一个 `;`/`}`/`{`）里出现
+                  `typedef` ⇒ 跳过。配套加判据自测 **NC23**（25 ⇒ **26 例**）。
    2026-10-20  rev1  初版（G7 落地）：覆盖面 + 双阈值 + ULP + 收敛阶 + 判据自测。
    2026-10-21  rev2  补**矩阵型探针形态**：登记表升 v2（新增入口集/豁免集两列），
                 段 1 判据按族表的声明核对（不再只看签名形状），段 2 新增矩阵
@@ -415,7 +426,22 @@ def _type_body_ranges(code: str) -> List[Tuple[int, int]]:
 
 
 def _decls_in(code: str, rel: str) -> List[FuncDecl]:
-    """从已挖空注释的源码里取公共函数声明（排除类/结构体内的成员声明）。"""
+    """从已挖空注释的源码里取公共函数声明（排除类/结构体内的成员声明）。
+
+    ★ **函数指针 typedef 必须排除**（2026-10-23 修）：本函数的正则
+    `\\b(Xm[A-Za-z0-9_]*)\\s*\\(([^;{}]*?)\\)\\s*([;{])` 遇到
+    `typedef XmStatus (*XmNumericEval)(const double* x, ..., void* userData);`
+    时，会把 **`XmStatus`（返回类型）当成函数名**、把
+    `*XmNumericEval)(...)` 整段当成参数表 ⇒ 产出一条**幻影声明**
+    （本仓实测 16 条，名字全叫 `XmStatus`）。
+    ⇒ 危害：① 扫描面计数被注水（实测 490 vs 真实 474）；
+    ② **更危险**：若某条回调 typedef 的参数里出现 `XmErrBound*`
+    ⇒ 这条幻影的 `has_errbound` 会是 **True** ⇒ 它会被当成**数值函数**
+    ⇒ 触发「族登记表里没有对应族」的**假红**（本仓当前 16 条恰好都不带
+    `XmErrBound*` ⇒ **尚未触发**，属**潜伏地雷**）。
+    ⇒ 判据：**函数指针 typedef 不是公共函数声明** ⇒ 命中位置所在的**语句**
+    （回溯到上一个 `;` / `}`）里出现 `typedef` ⇒ 跳过。
+    """
     out: List[FuncDecl] = []
     bodies = _type_body_ranges(code)
     for m in RE_DECL.finditer(code):
@@ -424,6 +450,10 @@ def _decls_in(code: str, rel: str) -> List[FuncDecl]:
             continue                      # 类/结构体内的成员声明不是公共 ABI 面
         if m.group(3) == "{":
             continue                      # 定义，不是声明
+        stmt_start = max(code.rfind(";", 0, pos), code.rfind("}", 0, pos),
+                         code.rfind("{", 0, pos)) + 1
+        if "typedef" in code[stmt_start:pos]:
+            continue                      # 函数指针 typedef：不是公共函数声明
         args = m.group(2)
         line = code.count("\n", 0, pos) + 1
         out.append(FuncDecl(m.group(1), rel, line, " ".join(args.split()),
@@ -2497,6 +2527,7 @@ def selftest(root: str) -> int:
       NC17 矩阵形态模板解析正例（rev2 新增路径）
       NC18 矩阵形态模板畸形 => 必须抛 ValueError
       NC19 非矩阵形态模板 => 返回 None
+      NC23 函数指针 typedef 不得被抽成公共函数声明（2026-10-23 修的判据的锁）
     """
     cases: List[Tuple[str, str, bool, str]] = []
 
@@ -2731,6 +2762,20 @@ def selftest(root: str) -> int:
                  "跳过" in vcache.hint(), "实得 %r" % vcache.hint())
         finally:
             globals()["read_text"] = orig_read
+
+    # NC23 **函数指针 typedef 不得被抽成公共函数声明**（2026-10-23 修的判据的锁）。
+    # 为什么必须锁：修前 `typedef XmStatus (*XmFoo)(...);` 会被抽成
+    # **一条名叫 `XmStatus` 的幻影声明** ⇒ 扫描面被注水（本仓实测 16 条）⇒
+    # 且若该回调的参数里出现 `XmErrBound*` ⇒ 幻影会被当成**数值函数**
+    # ⇒ 触发「没有对应族」的**假红** ⇒ 属**潜伏地雷**。
+    fp_code = (
+        "typedef XmStatus (*XmTest_Cb)(const double* x, int64_t n, double* out);\n"
+        "XmStatus XmTest_Real(double x, double* v, XmErrBound* eb);\n"
+    )
+    fp_decls = _decls_in(fp_code, "fixture.h")
+    case("NC23", "函数指针 typedef 不得被抽成公共函数声明（且真声明必须仍被抽到）",
+         [d.name for d in fp_decls] == ["XmTest_Real"],
+         "实得 %r" % ([d.name for d in fp_decls],))
 
     failed = [c for c in cases if not c[2]]
     for cid, desc, ok, detail in cases:
