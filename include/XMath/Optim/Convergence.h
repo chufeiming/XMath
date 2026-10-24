@@ -114,6 +114,7 @@ XmStatus XmOptim_CriteriaValidate(const XmOptimCriteria* c);
  * @param[out] cert   可判定性；**必填**；**本函数在两条路径上都写**（见下）。
  * @return XmStatus 收敛返回 XM_OK；未收敛返回 XM_CONVERGENCE。
  * @retval XM_BAD_PARAM 参数为空 / `c` 非法 / `res->structSize` 不匹配。
+ * @retval XM_CONVERGENCE 判据未达标（未收敛）。★ 本码是本函数的**主用返回码**：违反量超容差 / 单步停滞 / 判据未满足 三条路径都返回它。
  * @note **判定优先级（硬纪律，盒式头 R1）**：
  *       ① **可行性优先**：`res->feasibility > c->feasibilityTol` ⇒ **一律不判收敛**，
  *          `reason = XM_STOP_INFEASIBLE`（哪怕梯度范数为 0）；
