@@ -66,6 +66,21 @@ XMath — 工业级数学库内核引擎
    **探针编译关警告（-w）**：探针是一次性临时产物，警告归门禁 G1 管；本门禁只
    关心位模式，警告噪音会淹没报告。
 
+   **rev5 的三件事（都是「把承诺变成可查事实」的方向）**：
+   ① **对照构型必须真的有 FMA**（A-024）：`-ffp-contract=on` 只是**允许**收缩，
+      **能不能发出 FMA 指令**取决于目标指令集 ⇒ GCC 默认 `-march=x86-64`
+      **不含 FMA** ⇒ 实测「`-O3 -ffp-contract=on`（不带 `-mfma`）」的汇编与
+      `-ffp-contract=off` **逐字节相同** ⇒ **旧版 `opt3-fma` 对照构型没有
+      FMA** ⇒ 对照恒等 ⇒ **假绿** ⇒ ⇒ 对照构型改为**显式** `-mfma`（x86）/
+      `/arch:AVX2`（MSVC x86），并**扫 canary 汇编**证明 FMA 已落地
+      （没落地 ⇒ 判红，不是"没差异 ⇒ 通过"）。
+   ② **覆盖面审计机械化**：每个已实现的公共数值入口**必须**落在「测量面」或
+      「形态不支持清单」之一 ⇒ `n_silent_drops` **恒为 0** ⇒ 静默丢弃不可能
+      复活；形态不支持者**全量列出并附理由**。
+   ③ **逐族读数**：合规/对照/同源三类比对都给出**逐族**读数（差异点数、
+      受影响函数数、最大 ulp 距离）⇒ 可直接回答「哪些族一致、哪些不一致、
+      差多少 ulp」。
+
    **不承诺的诚实出口**（兜底，不是今天的常态）：扫描面为空（公共头里声明的数值
    函数在 src/ 里都没有定义）=> **SKIPPED（退出码 2）**，并明写"不是通过"
    （03 篇 §6 的承诺那天还**测不到**）。**当前仓库实测**（2026-10-24）：公共头
@@ -116,6 +131,18 @@ XMath — 工业级数学库内核引擎
                   （docs/BITWISE/f32-*.txt），f32 探针构建失败**不牵连** f64 测量；
                   ⑤ f32 允许差异清单独立成文件；⑥ 自测补 f32 三类对照 + 变异自证
                   + f32 正确舍入已知答案。
+   2026-10-25  rev5  提级三件套（R11 位级组员单）：
+                  ① **A-024 闭合动作**：对照构型显式落地 FMA（x86 加 `-mfma` /
+                  MSVC 加 `/arch:AVX2`；aarch64 的 FMA 是基线指令故不加），
+                  并新增**对照构型 FMA 落地自证**（扫 canary 汇编里的 FMA 助记符
+                  ⇒ 没落地即判红）⇒ 旧版「opt3-fma 实为无 FMA」的**假绿**被堵死；
+                  ② **覆盖面审计机械化**：指针形参按 C ABI 约定细分为「标量值出参」
+                  与「数组形参」（有歧义就不测），形态不支持者**全量列出并附理由**，
+                  非数值入口**另列**（也不静默），`Discovery.n_silent_drops` 恒为 0；
+                  ③ **逐族读数**：合规/对照/同源三类比对都输出逐族表（差异点数 /
+                  受影响函数数 / 最大 ulp），f32 同源另给「本样本集上『单次舍入』
+                  是否成立」的逐族判定；④ 自测补 S20–S23（FMA 落地检测 / 落地自证
+                  判定 / 逐族聚合 / 归属完备性夹具）。
 ==============================================================================*/
 """
 
@@ -212,6 +239,26 @@ MSVC_CFG = {
 # x86 上的扩展精度纪律（顶层 CMakeLists.txt：-msse2 -mfpmath=sse）。
 GCC_FP_X86 = ["-msse2", "-mfpmath=sse"]
 X86_NAMES = ("x86_64", "amd64", "i386", "i686", "x86")
+
+# ── FMA **指令集**落地旗串（rev5，A-024）────────────────────────────────────
+#
+# ★ **为什么必须显式打开 FMA 指令集**：`-ffp-contract=on` 只表示**允许**编译器
+#   把 `a*b+c` 收缩成 FMA ⇒ 但**能不能发出** FMA 指令取决于**目标指令集**。
+#   GCC 的默认 `-march=x86-64`（SSE2）**不含 FMA** ⇒ **实测**（2026-10-25，
+#   GCC 15.2.0）：`-O3 -ffp-contract=on`（**不带** `-mfma`）生成的 canary 汇编
+#   与 `-O3 -ffp-contract=off` **逐字节相同**（只有 `mulsd/addsd`，一条
+#   `vfmadd*` 都没有）⇒ ⇒ **旧版 `opt3-fma` 对照构型根本没有 FMA** ⇒
+#   对照恒等 ⇒ **假绿**（正是盒式头「旗串落地自证」要防的那一类）。
+#   ⇒ 对照构型必须**显式**加 `-mfma`（GCC）/ `/arch:AVX2`（MSVC）。
+#   ⚠ **aarch64 不加**：FMA 是 AArch64 **基线**指令 ⇒ `-ffp-contract=on` 即生效
+#   ⇒ 加了反而是非法选项（`-mfma` 在 aarch64 GCC 上不被接受）。
+GCC_FMA_X86 = ["-mfma"]
+MSVC_FMA_X86 = ["/arch:AVX2"]
+
+# FMA 助记符族（**汇编扫描**用；按目标架构分列，避免互相误命中：
+# x86 的 `vfmadd132sd` 里含有子串 `fmadd` ⇒ 若不分列，x86 上会误判为 ARM 命中）。
+FMA_MNEMONICS_X86 = ("vfmadd", "vfnmadd", "vfmsub", "vfnmsub")
+FMA_MNEMONICS_ARM = ("fmadd", "fmla", "fmsub", "fnmadd", "fnmul")
 
 BASELINE_NAMES = {"A": "opt1-strict", "B": "opt3-strict", "C": "opt3-fma"}
 CONFIG_LABELS = {
@@ -340,6 +387,19 @@ class Candidate(NamedTuple):
         return len([p for p in self.params if p.kind == "int_in"])
 
     @property
+    def n_array_params(self) -> int:
+        """**数组形参**个数（`T*` / `const T*`）。
+
+        ★ rev5：数组形参**不是**标量形态 ⇒ 任何带数组形参的入口都**不进**
+          测量面（旧写法把 `const double*` 当成标量值出参 ⇒ 形如
+          `F(double x, const double* a)` 的入口会被**误判为合规** ⇒ 探针会把
+          单个 `double v` 的地址当数组传进去 ⇒ **探针自身越界**）。
+        """
+        return len([p for p in self.params
+                    if p.kind in ("double_array_in", "double_array_out",
+                                  "float_array_in", "float_array_out")])
+
+    @property
     def is_f32(self) -> bool:
         """该入口是不是 **f32 档**（有 float 形参）。"""
         return self.n_float_in > 0 or self.n_float_out > 0
@@ -351,16 +411,65 @@ class Candidate(NamedTuple):
         return "f32" if self.is_f32 else "f64"
 
 
+def refine_params(params: Sequence[Param]) -> Tuple[Param, ...]:
+    """把「指针形参」细分为「**标量值出参**」与「**数组形参**」（rev5）。
+
+    ★ **为什么必须细分**：本库的 C ABI 约定是「标量值出参 = `double*`」⇒
+      ⇒ **有指针不等于数组**。旧写法把所有 `double*` 一律当 `double_out` ⇒
+      形如 `F(double x, const double* a)` 的入口会被**误判为合规** ⇒ 探针把
+      单个 `double v` 的地址当数组传进去 ⇒ **探针自身越界写** ⇒ 测出来的
+      位模式是垃圾。
+    ★ **判据（保守优先）**：当且仅当「**没有** `const T*` 形参」**且**「**恰好
+      一个** `T*` 形参」时，才把那个 `T*` 当作**标量值出参**；否则**全部**按
+      数组处理 ⇒ ⇒ **有歧义就不测**（宁可列进「形态不支持」，也不测出垃圾读数）。
+    ★ `XmErrBound*`（唯一的诊断出参形态）不参与该判定，始终是 `err`。
+    """
+    n_double_ptr = len([p for p in params if p.kind == "double_ptr"])
+    n_double_cptr = len([p for p in params if p.kind == "double_cptr"])
+    n_float_ptr = len([p for p in params if p.kind == "float_ptr"])
+    n_float_cptr = len([p for p in params if p.kind == "float_cptr"])
+    promote_double = (n_double_cptr == 0 and n_double_ptr == 1)
+    promote_float = (n_float_cptr == 0 and n_float_ptr == 1)
+    out: List[Param] = []
+    for p in params:
+        if p.kind == "double_ptr":
+            out.append(Param("double_out" if promote_double else "double_array_out",
+                             p.name, p.base))
+        elif p.kind == "double_cptr":
+            out.append(Param("double_array_in", p.name, p.base))
+        elif p.kind == "float_ptr":
+            out.append(Param("float_out" if promote_float else "float_array_out",
+                             p.name, p.base))
+        elif p.kind == "float_cptr":
+            out.append(Param("float_array_in", p.name, p.base))
+        else:
+            out.append(p)
+    return tuple(out)
+
+
 def classify_param(text: str) -> Param:
     """把一个形参文本归类。
 
     **f32 档形参（rev4）**：`float` 形参归 float_in / float_out ⇒ f32 档入口
     不再被「有没有 double」这一条判据排除（那正是静默丢弃的根因）。
+
+    ★ **rev5：区分「数组形参」与「标量形参」**（口径修正，不是风格问题）：
+      旧写法只看「有没有 `*`」⇒ `const double*`（**数组入参**）被归成
+      `double_out`（**标量**值出参）⇒
+      ① 形态不支持的**理由**会写错（把「1 个数组入参 + 1 个数组出参」说成
+         「double 值出参 2 个」）；
+      ② 更危险：形如 `XmStatus F(double x, const double* a)` 的入口会被
+         **误判为合规** ⇒ 探针把单个 `double v` 的地址当数组传进去 ⇒
+         **探针自身越界写** ⇒ 测出来的位模式是垃圾。
+      ⇒ 现在按 `const` 区分：`const T*` = 数组入参、`T*` = 数组出参；两者
+      **都不是**标量形态 ⇒ 一律进「形态不支持」清单（**列出来**，不许静默）。
+      ⇒ `XmErrBound*` 例外：它是**唯一的诊断出参**形态（不是数组）⇒ 仍归 err。
     """
     raw = text.strip()
     if not raw:
         return Param("unsupported", "", "")
     ptr = "*" in raw
+    is_const = "const" in raw
     base = raw.replace("const", " ").replace("*", " ").strip()
     parts = " ".join(base.split()).split(" ")
     name = ""
@@ -368,12 +477,15 @@ def classify_param(text: str) -> Param:
         name = parts[-1]
         base = " ".join(parts[:-1])
     if ptr:
-        if base in DOUBLE_TYPES:
-            return Param("double_out", name, base)
-        if base in FLOAT_TYPES:
-            return Param("float_out", name, base)
         if base == "XmErrBound":
             return Param("err", name, base)
+        # ★ **rev5：指针形参先标成「待定角色」**（`double_ptr` / `double_cptr` …）
+        #   ⇒ 由 refine_params 统一决定它是「标量值出参」还是「数组形参」
+        #   （本库的 C ABI 约定「标量值出参 = `double*`」⇒ **有指针不等于数组**）。
+        if base in DOUBLE_TYPES:
+            return Param("double_cptr" if is_const else "double_ptr", name, base)
+        if base in FLOAT_TYPES:
+            return Param("float_cptr" if is_const else "float_ptr", name, base)
         return Param("unsupported", name, base)
     if base in DOUBLE_TYPES:
         return Param("double_in", name, base)
@@ -425,11 +537,86 @@ def collect_defined(root: str, cache: Optional[xmfs.XmSourceCache] = None
     return defined
 
 
-def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None
-            ) -> Tuple[List[Candidate], List[str], int]:
-    """发现可探测的已实现数值函数。
+class Discovery(NamedTuple):
+    """发现结果（**测量面 + 全量形态不支持清单 + 审计口径计数**）。"""
 
-    返回 (可探测候选, 已实现但形态不支持的函数名, 公共头个数)。
+    cands: List[Candidate]          # 测量面（形态合规的已实现公共入口）
+    unsupported: List[str]          # **数值入口**中形态不支持者（全量，去重）
+    non_numeric: List[str]          # 已实现但**无数值形参**的入口（全量，去重）
+    reasons: Dict[str, str]         # 形态不支持**逐条理由**（两类都有）
+    n_headers: int                  # 公共头**文件**数
+    n_declared: int                 # 公共头声明的 Xm* 函数（去重）
+    n_implemented: int              # 其中在 src/ 有定义的
+    n_numeric: int                  # 已实现公共入口中「含 double/float 形参」者
+    n_ghost: int                    # 声明了但 src/ 无定义（幽灵 API；ghostapi 门禁覆盖）
+
+    @property
+    def n_measured(self) -> int:
+        return len(self.cands)
+
+    @property
+    def n_non_numeric(self) -> int:
+        return len(self.non_numeric)
+
+    @property
+    def n_silent_drops(self) -> int:
+        """**静默丢弃**：已实现数值入口中**既不在测量面、也不在形态不支持清单**者。
+
+        ★ 必须恒为 **0**（A-172 的纪律：形态不支持者**全量列出**，不许静默漏测）。
+          本式是**可证的**：分子 = 「含 double/float 形参的已实现公共入口」，
+          分母 = 「测量面 ∪ 形态不支持清单」⇒ 两者相等 ⇒ 每个数值入口都**有归属**
+          ⇒ 静默丢弃不可能复活（除非有人改分类逻辑 ⇒ 自测有变异夹具钉住）。
+        """
+        return self.n_numeric - self.n_measured - len(self.unsupported)
+
+
+def shape_reasons(cand: Candidate) -> List[str]:
+    """该入口**为何**进不了测量面（**逐条**理由；空列表 = 形态合规）。
+
+    ★ 为什么要逐条理由：盒式头承诺「形态不符者**全量列出来**」⇒ 只列名字
+      不说理由 ⇒ 读者无法判断「这是设计如此（数组/矩阵/句柄形态）还是缺陷」
+      ⇒ ⇒ 理由是**义务**的一部分，不是注释。
+    """
+    reasons: List[str] = []
+    params = cand.params
+    n_err = len([p for p in params if p.kind == "err"])
+    bad = sorted(set(p.base for p in params if p.kind == "unsupported"))
+    has_d = any(p.kind in ("double_in", "double_out",
+                            "double_array_in", "double_array_out")
+                for p in params)
+    has_f = any(p.kind in ("float_in", "float_out",
+                            "float_array_in", "float_array_out")
+                for p in params)
+    if cand.ret != "XmStatus":
+        reasons.append("返回类型不是 XmStatus（实际 `%s`）"
+                       % (cand.ret or "（未识别）"))
+    if bad:
+        reasons.append("形参类型不支持：%s" % "、".join(bad))
+    if n_err > 1:
+        reasons.append("XmErrBound 出参 %d 个（须 ≤ 1）" % n_err)
+    if cand.n_array_params:
+        reasons.append("含数组形参 %d 个（数组不是标量形态）" % cand.n_array_params)
+    if has_d and has_f:
+        reasons.append("混档（同时含 double 与 float 形参）⇒ 两档都不合规")
+    elif has_d:
+        if cand.n_double_out != 1:
+            reasons.append("f64 档 double 标量值出参 %d 个（须恰好 1 个）"
+                           % cand.n_double_out)
+        if cand.n_double_in < 1:
+            reasons.append("f64 档无 double 入参（须 ≥ 1 个同档入参）")
+    elif has_f:
+        if cand.n_float_out != 1:
+            reasons.append("f32 档 float 标量值出参 %d 个（须恰好 1 个）"
+                           % cand.n_float_out)
+        if cand.n_float_in < 1:
+            reasons.append("f32 档无 float 入参（须 ≥ 1 个同档入参）")
+    else:
+        reasons.append("无数值形参（形参仅 int/句柄/结构体等）⇒ 非数值入口")
+    return reasons
+
+
+def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None) -> Discovery:
+    """发现可探测的已实现数值函数（**测量面 + 全量形态不支持清单 + 审计口径**）。
 
     **集合类判据按新集合判断**：公共头集合本身是测量面的一半，已消失的公共头
     不进集合（它已经不在那棵树里了）。
@@ -444,6 +631,13 @@ def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None
     **两者都不许静默跳过**。
     ⇒ `ENABLE_F32=False`（自测用的「拿掉 f32 支持」变异）⇒ f32 档入口全部落到
     「形态不支持」清单 ⇒ **可见但不被测量** ⇒ 读数必然变化 ⇒ 变异被杀死。
+
+    ★ **rev5：数值入口的归属是**完备**的**（把覆盖面审计从「嘴说」变成「可证」）：
+    每个「含 double/float 形参的已实现公共入口」**必须**落在「测量面」或
+    「形态不支持清单」之一 ⇒ `Discovery.n_silent_drops` 恒为 0 ⇒
+    **静默丢弃不可能复活**（除非有人改分类逻辑 ⇒ 自测有变异夹具钉住）。
+    ⇒ 非数值入口（int/句柄/结构体形态）**也进清单**（附理由）⇒
+    「没进清单的」这一类**不存在** ⇒ 审计无死角。
     """
     if cache is None:
         cache = new_cache()
@@ -451,7 +645,13 @@ def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None
     defined = collect_defined(root, cache)
     cand_map: Dict[str, Candidate] = {}
     unsupported: List[str] = []
+    non_numeric: List[str] = []
+    reasons: Dict[str, str] = {}
+    seen: Set[str] = set()
     n_headers = 0
+    n_declared = 0
+    n_impl = 0
+    n_numeric = 0
     for full in headers:
         rel_inc = os.path.relpath(full, os.path.join(root, "include")).replace("\\", "/")
         raw = cache.get(rel_inc, full)
@@ -461,18 +661,33 @@ def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None
         masked = mask_code(raw)
         for m in RE_DECL.finditer(masked):
             name = m.group(1)
-            if name in cand_map or name not in defined:
-                continue
+            if name in seen:
+                continue                        # 同一入口已在别的头里见过（去重）
+            seen.add(name)
+            n_declared += 1
+            if name not in defined:
+                continue                        # 幽灵 API（ghostapi 门禁覆盖）
+            n_impl += 1
             prefix = masked[:m.start(1)]
             cut = max(prefix.rfind(";"), prefix.rfind("}"), prefix.rfind("{"))
             stmt = prefix[cut + 1:]
             rm = RE_RET.search(stmt)
             ret = rm.group(1) if rm else ""
-            params = tuple(classify_param(p) for p in m.group(2).split(","))
+            params = refine_params(tuple(classify_param(p)
+                                         for p in m.group(2).split(",")))
             cand = Candidate(name=name, header=rel_inc, ret=ret, params=params)
             # ★ 「是不是数值入口」：double **或** float 形参都算（rev4 修静默丢弃）
             numeric = any(p.kind in ("double_in", "double_out",
-                                      "float_in", "float_out") for p in params)
+                                      "float_in", "float_out",
+                                      "double_array_in", "double_array_out",
+                                      "float_array_in", "float_array_out")
+                          for p in params)
+            if not numeric:
+                # ★ **rev5：非数值入口也要有归属**（不静默）⇒ 进清单并写明理由。
+                non_numeric.append(name)
+                reasons[name] = "；".join(shape_reasons(cand))
+                continue
+            n_numeric += 1
             # 可探测形态：03 篇 §8.1 的规范形态——XmStatus 返回、恰好一个**同档**
             # 值出参、至少一个**同档**入参、可选一个 XmErrBound 误差界出参。
             # ★ **不得混档**：一个入口若同时有 double 与 float 形参 ⇒ 两档都不合
@@ -482,20 +697,22 @@ def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None
             shape_f64 = (ret == "XmStatus" and cand.n_double_out == 1
                          and cand.n_double_in >= 1
                          and cand.n_float_in == 0 and cand.n_float_out == 0
+                         and cand.n_array_params == 0
                          and n_err <= 1 and no_unsupported)
             shape_f32 = (ENABLE_F32 and ret == "XmStatus" and cand.n_float_out == 1
                          and cand.n_float_in >= 1
                          and cand.n_double_in == 0 and cand.n_double_out == 0
+                         and cand.n_array_params == 0
                          and n_err <= 1 and no_unsupported)
             shape_ok = shape_f64 or shape_f32
-            if not numeric:
-                continue
             if not shape_ok:
                 unsupported.append(name)
+                reasons[name] = "；".join(shape_reasons(cand))
                 continue
             cand_map[name] = cand
     cands = [cand_map[k] for k in sorted(cand_map)]
-    return cands, sorted(unsupported), n_headers
+    return Discovery(cands, sorted(unsupported), sorted(non_numeric), reasons,
+                     n_headers, n_declared, n_impl, n_numeric, n_declared - n_impl)
 
 
 # ── 固定输入集 ─────────────────────────────────────────────────────────────
@@ -1162,9 +1379,32 @@ def common_flags(family: str) -> List[str]:
     return flags
 
 
+def fma_flags(family: str) -> List[str]:
+    """**显式**打开 FMA 指令集的旗串（**按目标架构**；非 x86 返回空）。
+
+    ★ 为什么按架构分列（rev5，A-024）：
+      - **x86**（x86_64/amd64/i386/i686/x86）：FMA **不在**基线指令集里 ⇒
+        必须显式加 `-mfma`（GCC）/ `/arch:AVX2`（MSVC）⇒ 否则
+        `-ffp-contract=on` 是**空旗**（实测：汇编与 `-ffp-contract=off` 逐字节相同）。
+      - **aarch64 等**：FMA 是**基线**指令 ⇒ `-ffp-contract=on` 即生效 ⇒
+        **不加**（`-mfma` 在 aarch64 GCC 上是非法选项）。
+    """
+    if platform.machine().lower() not in X86_NAMES:
+        return []
+    return list(MSVC_FMA_X86) if family == "msvc" else list(GCC_FMA_X86)
+
+
 def config_flags(family: str, key: str) -> List[str]:
+    """某个构型的**专属**旗串（不含公共旗串）。
+
+    ★ **rev5（A-024）**：对照构型（C）追加**显式**的 FMA 指令集旗串 ⇒
+      否则对照构型**没有 FMA** ⇒ 对照恒等 ⇒ **假绿**。
+    """
     table = MSVC_CFG if family == "msvc" else GCC_CFG
-    return list(table[key])
+    flags = list(table[key])
+    if key == "C":
+        flags += fma_flags(family)
+    return flags
 
 
 def config_all_flags(family: str, key: str) -> List[str]:
@@ -1464,6 +1704,103 @@ def compare_dumps(lines_a: Sequence[str], lines_b: Sequence[str], pair: str,
     return DiffResult(common, items, kept, exempt, used)
 
 
+# ── 逐族读数（rev5）：把「差异」翻译成「哪个族、差多少 ulp」────────────────
+#
+# ★ **为什么需要**：对照（A vs C）的差异若只报「共 N 行不同」，读者无法回答
+#   派工单的问题「**哪些族**位级一致、哪些不一致、**差多少 ulp**、为什么」⇒
+#   ⇒ 必须**逐族**聚合（且 ulp 距离要**按档位**算：f64 用 64 位、f32 用 32 位）。
+
+RE_VALUE_FIELD = re.compile(r"\|v=([0-9a-f]+)")
+
+
+def family_of(func_name: str) -> str:
+    """函数名 -> **族**（前缀到首个下划线；如 `XmSpecial_Sin` -> `XmSpecial`）。"""
+    return func_name.split("_", 1)[0] if "_" in func_name else func_name
+
+
+def is_f64_nan(bits: int) -> bool:
+    """该 f64 位模式是不是 NaN。"""
+    return ((bits & 0x7FF0000000000000) == 0x7FF0000000000000
+            and (bits & 0x000FFFFFFFFFFFFF) != 0)
+
+
+def f64_ordinal(bits: int) -> int:
+    """f64 位模式 -> 单调整数序（负数取负的幅值；与 f32 同款口径）。"""
+    mag = bits & 0x7FFFFFFFFFFFFFFF
+    return -mag if (bits >> 63) else mag
+
+
+def f64_ulp_distance(a: int, b: int) -> Optional[int]:
+    """两个 f64 位模式的 ulp 距离；NaN 不可比 => None。"""
+    if is_f64_nan(a) or is_f64_nan(b):
+        return None
+    return abs(f64_ordinal(a) - f64_ordinal(b))
+
+
+def value_ulp_distance(a_line: str, b_line: str, width: int) -> Optional[int]:
+    """两侧 dump 行的 `v=` 字段之间的 ulp 距离（不可比 => None）。
+
+    `width`：64 = f64 档（16 位十六进制）；32 = f32 档（8 位十六进制）。
+    """
+    ma = RE_VALUE_FIELD.search(a_line)
+    mb = RE_VALUE_FIELD.search(b_line)
+    if ma is None or mb is None:
+        return None
+    ha, hb = ma.group(1), mb.group(1)
+    if width == 32:
+        if len(ha) != 8 or len(hb) != 8:
+            return None
+        return f32_ulp_distance(int(ha, 16), int(hb, 16))
+    if len(ha) != 16 or len(hb) != 16:
+        return None
+    return f64_ulp_distance(int(ha, 16), int(hb, 16))
+
+
+class FamilyDiff(NamedTuple):
+    """一个族在对照比对里的差异读数。"""
+
+    family: str
+    n_points: int             # 差异点数
+    n_funcs: int              # 受影响的函数数
+    max_ulp: Optional[int]    # 最大 ulp 距离（None = 无可比的值位）
+    funcs: List[str]          # 受影响的函数（去重、排序）
+
+
+def aggregate_by_family(items: Sequence[DiffItem], width: int) -> List[FamilyDiff]:
+    """把差异项**逐族**聚合（width = 64 ⇒ f64 档；32 ⇒ f32 档）。"""
+    n_points: Dict[str, int] = {}
+    funcs: Dict[str, Set[str]] = {}
+    max_ulp: Dict[str, Optional[int]] = {}
+    for item in items:
+        if item.kind != "changed":
+            continue
+        fn = item.func()
+        fam = family_of(fn)
+        n_points[fam] = n_points.get(fam, 0) + 1
+        funcs.setdefault(fam, set()).add(fn)
+        d = value_ulp_distance(item.a, item.b, width)
+        if d is None:
+            max_ulp.setdefault(fam, None)
+            continue
+        cur = max_ulp.get(fam)
+        max_ulp[fam] = d if cur is None else max(cur, d)
+    return [FamilyDiff(fam, n_points[fam], len(funcs[fam]), max_ulp.get(fam),
+                       sorted(funcs[fam])) for fam in sorted(n_points)]
+
+
+def print_family_table(title: str, rows: Sequence[FamilyDiff]) -> None:
+    """打印逐族差异表（**族 / 差异点数 / 受影响函数数 / 最大 ulp**）。"""
+    if not rows:
+        print("    %s: 无差异" % title)
+        return
+    print("    %s:" % title)
+    for r in rows:
+        ulp = "不可比" if r.max_ulp is None else "%d ulp" % r.max_ulp
+        print("      %-14s 差异点 %3d；受影响函数 %2d；最大偏离 %s；函数: %s"
+              % (r.family, r.n_points, r.n_funcs, ulp,
+                 "、".join(r.funcs[:6]) + ("…" if len(r.funcs) > 6 else "")))
+
+
 def flip_one_bit(line: str) -> str:
     """把一行 dump 的十六进制位模式翻一位（自测用的反例构造）。
 
@@ -1533,6 +1870,10 @@ class F32SrcResult(NamedTuple):
     n_nan: int                       # 参考值是 NaN ⇒ 不可比
     budget: int                      # 偏离预算（Δ>0 的点数上限）
     per_func: Dict[str, int]         # 逐函数偏离点数
+    # ★ **rev5：逐族读数**——族 -> (可比点, 逐位全等, 偏离点数)
+    #   为什么按族分列：派工单问的是「**哪些族**能证到 ≤ 1 ulp32、哪些族
+    #   因二次舍入**不能**证『单次舍入』」⇒ 逐函数太散、总数太粗 ⇒ 按族分列。
+    per_family: Dict[str, Tuple[int, int, int]]
 
     @property
     def n_deviating(self) -> int:
@@ -1560,6 +1901,7 @@ def check_f32_source(lines: Sequence[str]) -> F32SrcResult:
     n_no_value = 0
     n_nan = 0
     per_func: Dict[str, int] = {}
+    per_family: Dict[str, Tuple[int, int, int]] = {}
     for raw in lines:
         ln = raw.strip()
         if not ln:
@@ -1591,17 +1933,23 @@ def check_f32_source(lines: Sequence[str]) -> F32SrcResult:
             n_nan += 1
             continue
         n_pairs += 1
+        fam = family_of(fn)
+        fp = per_family.get(fam, (0, 0, 0))
         if dist == 0:
             n_exact += 1
+            per_family[fam] = (fp[0] + 1, fp[1] + 1, fp[2])
         elif dist == 1:
             n_ulp1 += 1
             per_func[fn] = per_func.get(fn, 0) + 1
+            per_family[fam] = (fp[0] + 1, fp[1], fp[2] + 1)
         else:
             violations.append((fn, v_bits, ref_bits, dist))
             per_func[fn] = per_func.get(fn, 0) + 1
+            per_family[fam] = (fp[0] + 1, fp[1], fp[2] + 1)
     budget = decide_f32_deviation_budget(n_pairs)
     return F32SrcResult(n_lines, n_pairs, n_exact, n_ulp1, violations,
-                         n_no_ref, n_no_value, n_nan, budget, per_func)
+                         n_no_ref, n_no_value, n_nan, budget, per_func,
+                         per_family)
 
 
 # ── 判定辅助（**不许留死代码**：下面每个函数都被主流程或自测真实调用）──────
@@ -1629,6 +1977,43 @@ def decide_selfproof(flags_a: Sequence[str], flags_b: Sequence[str],
     if asm_differs or obj_sizes_differ:
         return EXIT_PASS
     return EXIT_FAIL
+
+
+# ── 对照构型的 **FMA 落地自证**（rev5，A-024）──────────────────────────────
+#
+# ★ **为什么必须单独设一道自证**：合规自证（A vs B）只证明「两份构建**不是**
+#   同一份」⇒ 它**无法**证明对照构型（C）**真的有 FMA**。旧版对照构型正是
+#   栽在这里：`-ffp-contract=on` 是**空旗**（目标指令集不含 FMA）⇒ C 与 B
+#   的目标码**逐字节相同** ⇒ 对照恒等 ⇒ **假绿**，而门禁当时**照样绿灯**
+#   （合规比对 A vs B 通过 ⇒ 判 OK）。
+#   ⇒ 判据必须是**机械的**：**扫描 canary 汇编里有没有 FMA 指令**。
+#   ⇒ 没有 ⇒ 对照**无意义** ⇒ 判红（不是"没差异 ⇒ 通过"）。
+
+def detect_fma(asm_text: str, machine: Optional[str] = None) -> bool:
+    """汇编文本里**有没有** FMA 指令（对照构型落地的机械判据）。
+
+    助记符按目标架构分列（FMA_MNEMONICS_X86 / FMA_MNEMONICS_ARM）：
+    x86 的 `vfmadd132sd` **含有**子串 `fmadd` ⇒ 不分列就会在 x86 上误命中
+    ARM 的键（反之亦然）⇒ 分列是**必需**的，不是风格问题。
+    """
+    if not asm_text:
+        return False
+    mach = (machine or platform.machine()).lower()
+    keys = FMA_MNEMONICS_X86 if mach in X86_NAMES else FMA_MNEMONICS_ARM
+    low = asm_text.lower()
+    for key in keys:
+        # `\b` + 键 ⇒ 命中 `vfmadd132sd` / `fmadd` 等助记符前缀。
+        if re.search(r"\b%s" % re.escape(key), low):
+            return True
+    return False
+
+
+def decide_fma_selfproof(fma_landed: bool) -> int:
+    """对照构型的 FMA 落地自证：没有 FMA 指令 ⇒ 对照无意义 ⇒ 判红。
+
+    返回 0 = FMA 已落地（对照有意义）；1 = 未落地（**假绿**防护 ⇒ 判红）。
+    """
+    return EXIT_PASS if fma_landed else EXIT_FAIL
 
 
 # ── 基线 ───────────────────────────────────────────────────────────────────
@@ -1791,7 +2176,10 @@ def run_gate(root: str, write: bool, keep_temp: bool,
         cache = new_cache()
     print("bitwise G8 位级可复现门禁")
     print("  根目录: %s" % root)
-    cands, unsupported, n_headers = discover(root, cache)
+    disc = discover(root, cache)
+    cands = disc.cands
+    unsupported = disc.unsupported
+    n_headers = disc.n_headers
     cands64 = [c for c in cands if not c.is_f32]
     cands32 = [c for c in cands if c.is_f32]
     cands64_by_name = {c.name: c for c in cands64}
@@ -1803,14 +2191,34 @@ def run_gate(root: str, write: bool, keep_temp: bool,
     print("  扫描面: 公共头 %d 个；已实现数值函数 %d 个（f64 档 %d + f32 档 %d）；"
           "形态不支持 %d 个"
           % (n_headers, len(cands), len(cands64), len(cands32), len(unsupported)))
+    # ★ **rev5：覆盖面审计（先口径、再数字）**——每个数字都写明口径 ⇒ 可复核。
+    print("  覆盖面审计:")
+    print("    口径：公共头 include/XMath/**/*.h 声明的 Xm* 函数（**去重**）；"
+          "「数值入口」= 含 double/float 形参者（含数组形参）")
+    print("    声明总数 %d；已实现 %d；声明未实现（幽灵 API，另由 ghostapi 门禁覆盖）%d"
+          % (disc.n_declared, disc.n_implemented, disc.n_ghost))
+    print("    数值入口 %d = 测量面 %d（f64 档 %d + f32 档 %d）+ 形态不支持 %d"
+          % (disc.n_numeric, disc.n_measured, len(cands64), len(cands32),
+             disc.n_numeric - disc.n_measured))
+    print("    非数值入口（无数值形参 ⇒ 不在数值测量口径内）%d（**同样全量列出**）"
+          % disc.n_non_numeric)
+    print("    ★ 静默丢弃 %d 个（数值入口 − 测量面 − 形态不支持）⇒ %s"
+          % (disc.n_silent_drops,
+             "合格（必须为 0）" if disc.n_silent_drops == 0 else "**不合格**"))
     if unsupported:
         # ⚠ **全量列出，一行一个**（2026-10-24 修）：旧写法用 `unsupported[:20]`
         #   **截断** ⇒ 实测「形态不支持 59 个」只列出 20 个 ⇒ **39 个静默未列**
         #   ⇒ 与盒式头「形态不符者**列出来**（不许静默漏测）」直接冲突。
         #   承诺是"不许静默漏测" ⇒ 那就**全列**（不许"清单被截断却声称列全"）。
-        print("  形态不支持（**全量列出**以免静默漏测，共 %d 个）:" % len(unsupported))
+        # ★ **rev5：附理由**——只列名字不列理由 ⇒ 读者分不清「设计如此」与「缺陷」。
+        print("  形态不支持（数值入口，**全量列出**以免静默漏测，共 %d 个）:"
+              % len(unsupported))
         for name in unsupported:
-            print("    - %s" % name)
+            print("    - %s  —— %s" % (name, disc.reasons.get(name, "（无理由）")))
+    if disc.non_numeric:
+        print("  非数值入口（**全量列出**，共 %d 个）:" % len(disc.non_numeric))
+        for name in disc.non_numeric:
+            print("    - %s  —— %s" % (name, disc.reasons.get(name, "（无理由）")))
     if cands32:
         # ★ **f32 档测量面必须列出来**（rev4）：f32 档入口**不再被静默丢弃** ⇒
         #   每个 f32 入口要么在这里（可探测），要么在上面的「形态不支持」清单里。
@@ -1931,9 +2339,23 @@ def run_gate(root: str, write: bool, keep_temp: bool,
             print("        => 合规比对必然恒等 => **假绿** => 判红（不是通过）")
             return EXIT_FAIL
         print("    结论: 旗串已落地（两份构建确实不同，比对有意义）")
-        print("    对照自证: canary 目标码 A vs C: %s%s"
-              % ("不同" if asm_ac else "相同",
-                 "" if asm_ac else "（本机目标可能不含 FMA 指令，收缩无可观测效应）"))
+        # ── 对照构型的 **FMA 落地自证**（rev5，A-024）────────────────────────
+        # ★ 合规自证只证明「A 与 B 不是同一份构建」⇒ **证明不了 C 真的有 FMA**。
+        #   旧版对照构型正栽在这里（`-ffp-contract=on` 在默认 x86-64 目标上是
+        #   **空旗** ⇒ C 与 B 的目标码逐字节相同 ⇒ 对照恒等 ⇒ **假绿**）。
+        fma_landed = detect_fma(builds["C"].asm_text)
+        print("  对照构型 FMA 落地自证（**对照有没有意义**的前提）:")
+        print("    C 构型 canary 汇编含 FMA 指令: %s"
+              % ("是" if fma_landed else "否"))
+        print("    C 构型旗串: %s" % " ".join(config_all_flags(comp.family, "C")))
+        if decide_fma_selfproof(fma_landed) != EXIT_PASS:
+            print("  ERROR 对照构型未落地 FMA ⇒ 对照恒等 ⇒ **假绿** ⇒ 判红（不是通过）")
+            print("        ⇒ 对照构型必须**显式**打开 FMA 指令集"
+                  "（x86: -mfma / /arch:AVX2；aarch64: FMA 是基线指令）")
+            return EXIT_FAIL
+        print("    结论: FMA 已落地（对照构型有意义）")
+        print("    对照自证: canary 目标码 A vs C: %s"
+              % ("不同" if asm_ac else "相同"))
 
         # ── 合规比对（A vs B：两个 -ffp-contract=off，不同优化级别）─────────
         used_rules: Set[int] = set()
@@ -1960,13 +2382,16 @@ def run_gate(root: str, write: bool, keep_temp: bool,
         else:
             print("    对照无差异 => 本机目标上收缩无可观测效应"
                   "（**不是**「收缩不影响结果」的证据）")
+        # ★ **rev5：逐族读数**（派工单问的是「哪些族一致 / 哪些不一致 / 差多少 ulp」）
+        print_family_table("f64 档对照逐族读数（A vs C，FMA 收缩构型）",
+                           aggregate_by_family(diff_ac.items, 64))
 
         # ── f32 档：合规比对 + 对照 + **同源比对**（rev4）────────────────────
         f32_lines: Dict[str, Sequence[str]] = {k: builds[k].lines32
                                                 for k in CONFIG_KEYS}
         diff32_ab = compare_dumps([], [], pair_ab, [])
         diff32_ac = compare_dumps([], [], pair_ac, [])
-        src = F32SrcResult(0, 0, 0, 0, [], 0, 0, 0, 0, {})
+        src = F32SrcResult(0, 0, 0, 0, [], 0, 0, 0, 0, {}, {})
         if probe_text32 and not f32_build_failed:
             diff32_ab = compare_dumps(f32_lines["A"], f32_lines["B"], pair_ab,
                                       f32_rules)
@@ -1998,6 +2423,22 @@ def run_gate(root: str, write: bool, keep_temp: bool,
                 print("    逐函数偏离点数: %s"
                       % "、".join("%s=%d" % (k, v)
                                   for k, v in sorted(src.per_func.items())))
+            # ★ **rev5：f32 逐族读数**——「哪些族能证到 ≤ 1 ulp32、哪些族只能到
+            #   ≤ 1 ulp32 但**不能**证『单次舍入』」的机械读数：
+            #   偏离点数 = 0 的族 ⇒ 在本样本集上 f32 位模式 == 单次正确舍入的
+            #   参考位模式 ⇒ **本样本集上**「单次舍入」成立（全局仍是 2^-29 概率
+            #   的双重舍入风险 ⇒ 不等于全局可证）；偏离点数 > 0 的族 ⇒ 只能证到
+            #   「≤ 1 ulp32」。
+            if src.per_family:
+                print("    f32 逐族读数（族: 可比点 / 逐位全等 / 偏离(Δ=1) / Δ>1 违反）:")
+                for fam in sorted(src.per_family):
+                    n_p, n_e, n_d = src.per_family[fam]
+                    verdict = ("**本样本集上『单次舍入』成立**" if n_d == 0
+                               else "只能证到 ≤ 1 ulp32（不能证『单次舍入』）")
+                    print("      %-14s 可比点 %3d；逐位全等 %3d；偏离 %d；%s"
+                          % (fam, n_p, n_e, n_d, verdict))
+            print_family_table("f32 档对照逐族读数（A vs C，FMA 收缩构型）",
+                               aggregate_by_family(diff32_ac.items, 32))
             for fn, v, ref, d in src.violations[:10]:
                 print("    ★ 同源违反: %s  f32=%08x  参考=%08x  距离 %d ulp32"
                       % (fn, v, ref, d))
@@ -2213,6 +2654,90 @@ def _make_mini_repo(root: str) -> str:
     return mini
 
 
+# ── 「形态」夹具（rev5）：把**四种落选/入选形态**放在一个微型库里 ──────────
+#
+# ★ **为什么要单独的夹具**：既有 MINI / MINI_F32 夹具**全是**合规形态 ⇒ 改它们
+#   会让 S5/S9/S10/S12… 的读数全变 ⇒ ⇒ 另立一份（互不影响）。
+# ★ **这个夹具钉的是「归属完备性」**：四种入口分别落在
+#   「测量面」/「形态不支持（数值）」/「非数值入口」三处 ⇒
+#   **每一种都必须有归属且带理由** ⇒ 静默丢弃不可能复活。
+
+MINI_SHAPE_HEADER = r"""
+#ifndef XMATH_DEMO_DEMOSHAPE_H
+#define XMATH_DEMO_DEMOSHAPE_H
+
+#include <stdint.h>
+
+typedef int32_t XmStatus;
+typedef struct XmErrBound { double abs; double rel; } XmErrBound;
+#define XM_OK 0
+#define XM_BAD_PARAM 1
+
+/* ① 规范形态 ⇒ 测量面 */
+XmStatus XmDemo_Square(double x, double* value, XmErrBound* err);
+/* ② 无数值形参 ⇒ 非数值入口 */
+XmStatus XmDemo_Count(int n, int* out);
+/* ③ 数组形参 ⇒ 形态不支持（**不得**进测量面：探针会把 double 的地址当数组传） */
+XmStatus XmDemo_Scale(const double* src, int n, double* dst);
+/* ④ 混档（double + float）⇒ 形态不支持 */
+XmStatus XmDemo_Mixed(double x, float y, double* value);
+/* ⑤ 标量入参 + 数组入参 ⇒ **旧分类会误判为合规** ⇒ 必须落选 */
+XmStatus XmDemo_ArrayMix(double x, const double* a, double* value);
+
+#endif
+"""
+
+MINI_SHAPE_SOURCE = r"""
+#include "XMath/Demo/DemoShape.h"
+
+XmStatus XmDemo_Square(double x, double* value, XmErrBound* err)
+{
+    if (x != x) {
+        return XM_BAD_PARAM;
+    }
+    *value = x * x + 1.0;
+    err->abs = 0.0;
+    err->rel = 0.0;
+    return XM_OK;
+}
+
+XmStatus XmDemo_Count(int n, int* out)
+{
+    *out = n;
+    return XM_OK;
+}
+
+XmStatus XmDemo_Scale(const double* src, int n, double* dst)
+{
+    for (int i = 0; i < n; ++i) {
+        dst[i] = src[i] * 2.0;
+    }
+    return XM_OK;
+}
+
+XmStatus XmDemo_Mixed(double x, float y, double* value)
+{
+    *value = x + (double)y;
+    return XM_OK;
+}
+
+XmStatus XmDemo_ArrayMix(double x, const double* a, double* value)
+{
+    *value = x + a[0];
+    return XM_OK;
+}
+"""
+
+
+def _make_mini_shape_repo(root: str, name: str = "mini_shape") -> str:
+    """造一个含「四种形态」的微型库（归属完备性夹具），返回其根目录。"""
+    mini = os.path.join(root, name)
+    _write(os.path.join(mini, "include", "XMath", "Demo", "DemoShape.h"),
+           MINI_SHAPE_HEADER)
+    _write(os.path.join(mini, "src", "Demo", "DemoShape.cpp"), MINI_SHAPE_SOURCE)
+    return mini
+
+
 # ── f32 档的微型夹具（rev4）────────────────────────────────────────────────
 #
 # **为什么要单独的夹具**：既有 MINI_HEADER/MINI_SOURCE **一个 f32 形参都没有**
@@ -2379,10 +2904,13 @@ def selftest() -> int:
     else:
         with tempfile.TemporaryDirectory(prefix="xmath_bitwise_e2e_") as tmp:
             mini = _make_mini_repo(tmp)
-            cands, unsup, _n = discover(mini)
+            d9 = discover(mini)
+            cands, unsup = d9.cands, d9.unsupported
             expect(len(cands) == 2, "S9：微型库的已实现数值函数应被发现（实得 %d）"
                    % len(cands))
             expect(unsup == [], "S9：微型库不应有形态不支持的函数")
+            expect(d9.n_silent_drops == 0,
+                   "S9：微型库的静默丢弃必须为 0（实得 %d）" % d9.n_silent_drops)
             probe_text = gen_probe(cands)
             srcs = iter_files(mini, "src", CPP_EXTS)
             ba = build_config(mini, tmp, "A", comp, srcs, probe_text)
@@ -2493,7 +3021,8 @@ def selftest() -> int:
         # ★ 这条杀死的就是「静默丢弃」那个变异：若 discover 又把 f32 入口
         #   `continue` 掉，f32 读数会是 0 ⇒ 本断言失败。
         mini = _make_mini_f32_repo(tmp)
-        cands, unsup, _n = discover(mini)
+        d12 = discover(mini)
+        cands, unsup = d12.cands, d12.unsupported
         f32c = [c for c in cands if c.is_f32]
         f64c = [c for c in cands if not c.is_f32]
         expect(len(f32c) == 1,
@@ -2510,7 +3039,8 @@ def selftest() -> int:
 
         # ── S13 阴性对照：没有 f32 入口的夹具 ⇒ f32 读数必须为 0 ─────────
         mini64 = _make_mini_repo(os.path.join(tmp, "only64"))
-        cands64, unsup64, _n = discover(mini64)
+        d13 = discover(mini64)
+        cands64, unsup64 = d13.cands, d13.unsupported
         f32b = [c for c in cands64 if c.is_f32]
         expect(len(f32b) == 0,
                "S13 阴性对照：无 f32 入口的夹具 ⇒ f32 读数必须为 0（实得 %d）"
@@ -2518,7 +3048,8 @@ def selftest() -> int:
 
         # ── S14 保守对照：夹具不可定位（声明了但无实现）⇒ 跳过而非编造 ────
         minigh = _make_mini_f32_repo(tmp, name="mini_ghost", ghost=True)
-        candsg, unsupg, _n = discover(minigh)
+        d14 = discover(minigh)
+        candsg, unsupg = d14.cands, d14.unsupported
         f32g = [c for c in candsg if c.is_f32]
         expect(len(f32g) == 1,
                "S14 保守对照：只有**已实现**的 f32 入口进测量面（实得 %d）"
@@ -2532,7 +3063,8 @@ def selftest() -> int:
         #   「形态不支持」清单）⇒ 「静默丢弃」不可能复活。
         globals()["ENABLE_F32"] = False
         try:
-            cm, um, _n = discover(mini)
+            d15 = discover(mini)
+            cm, um = d15.cands, d15.unsupported
             f32m = [c for c in cm if c.is_f32]
         finally:
             globals()["ENABLE_F32"] = True
@@ -2663,7 +3195,8 @@ def selftest() -> int:
     else:
         with tempfile.TemporaryDirectory(prefix="xmath_bitwise_f32e2e_") as tmp:
             mini = _make_mini_f32_repo(tmp, name="mini_f32_e2e")
-            cands, unsup, _n = discover(mini)
+            d19 = discover(mini)
+            cands, unsup = d19.cands, d19.unsupported
             f64m = {c.name: c for c in cands if not c.is_f32}
             f32m = [c for c in cands if c.is_f32]
             probe32_text = gen_probe32(f32m, f64m)
@@ -2686,6 +3219,96 @@ def selftest() -> int:
                 expect(r19.n_pairs >= 1, "S19：f32 同源比对应有可比点")
                 expect(r19.t1_ok, "S19：夹具的 f32 与 f64 同源应成立（逐点）")
                 expect(r19.t2_ok, "S19：夹具的 f32 与 f64 同源应成立（预算）")
+
+    # ══ rev5：FMA 落地自证 + 逐族读数 + 覆盖面归属完备性 ═════════════════════
+    # ── S20 FMA 落地检测（对照构型有没有 FMA 的**机械判据**）───────────────
+    # ★ 这条钉的是「A-024 的根因」：`-ffp-contract=on` 在默认 x86-64 目标上
+    #   是**空旗** ⇒ 汇编与 `-ffp-contract=off` **逐字节相同** ⇒ 对照恒等 ⇒
+    #   **假绿** ⇒ ⇒ 判据必须**扫汇编**，不能靠旗串字面。
+    expect(detect_fma("\tvfmadd132sd %xmm1, %xmm2, %xmm0\n", "x86_64"),
+           "S20：x86 汇编里的 vfmadd 必须被认出来")
+    expect(detect_fma("\tvfmadd213pd %xmm0, %xmm1, %xmm2\n", "x86_64"),
+           "S20：x86 汇编里的 vfmadd213pd 必须被认出来")
+    expect(not detect_fma("\tmulsd %xmm1, %xmm0\n\taddsd %xmm2, %xmm0\n",
+                          "x86_64"),
+           "S20：只有 mulsd/addsd 的汇编**不得**被认成有 FMA（旧对照构型的真相）")
+    expect(detect_fma("\tfmadd %s0, %s1, %s2\n", "aarch64"),
+           "S20：aarch64 汇编里的 fmadd 必须被认出来")
+    expect(not detect_fma("\tfmul %s0, %s1, %s2\n", "aarch64"),
+           "S20：aarch64 的 fmul 不是 FMA")
+    expect(not detect_fma("", "x86_64"),
+           "S20：空汇编不得被认成有 FMA")
+    # ★ **分列的必要性**：x86 的 `vfmadd132sd` **含有**子串 `fmadd` ⇒ 若不分列，
+    #   x86 上会误命中 ARM 的键 ⇒ 反向也要钉住。
+    expect(not detect_fma("\tvfmadd132sd %xmm1, %xmm2, %xmm0\n", "aarch64"),
+           "S20：x86 的 vfmadd 不得被当成 aarch64 的 fmadd（助记符必须分列）")
+
+    # ── S21 FMA 落地自证的判定：没落地 ⇒ 判红（假绿防护）─────────────────
+    expect(decide_fma_selfproof(True) == EXIT_PASS,
+           "S21：FMA 已落地 ⇒ 对照有意义 ⇒ 判据通过")
+    expect(decide_fma_selfproof(False) == EXIT_FAIL,
+           "S21：FMA 未落地 ⇒ 对照恒等（假绿）⇒ 必须判红")
+
+    # ── S22 逐族读数：族归并 + ulp 距离 + 聚合表 ───────────────────────────
+    expect(family_of("XmSpecial_Sin") == "XmSpecial",
+           "S22：族归并取首个下划线前缀")
+    expect(family_of("XmSpecial") == "XmSpecial",
+           "S22：无下划线的名字归到自身")
+    la = "XmSpecial_Sin|3ff0000000000000|st=0|v=3ff0000000000000|a=0|r=0"
+    lb = "XmSpecial_Sin|3ff0000000000000|st=0|v=3ff0000000000001|a=0|r=0"
+    lc = "XmVerify_RoundUp|3ff0000000000000|st=0|v=4000000000000000|a=0|r=0"
+    lc2 = "XmVerify_RoundUp|3ff0000000000000|st=0|v=4000000000000001|a=0|r=0"
+    expect(value_ulp_distance(la, lb, 64) == 1,
+           "S22：f64 档相邻位模式的 ulp 距离为 1")
+    expect(value_ulp_distance("X|v=3f800000", "X|v=3f800001", 32) == 1,
+           "S22：f32 档相邻位模式的 ulp 距离为 1")
+    expect(value_ulp_distance(la, lb, 32) is None,
+           "S22：位宽不符 ⇒ 不可比（不得硬算）")
+    rows = aggregate_by_family([DiffItem("changed", la, lb),
+                                DiffItem("changed", lc, lc2)], 64)
+    expect(len(rows) == 2, "S22：两个族 ⇒ 两行读数（实得 %d）" % len(rows))
+    expect(any(r.family == "XmSpecial" and r.n_points == 1 and r.n_funcs == 1
+               and r.max_ulp == 1 for r in rows),
+           "S22：XmSpecial 行的点数/函数数/最大 ulp 正确")
+    expect(any(r.family == "XmVerify" and r.n_points == 1 for r in rows),
+           "S22：XmVerify 行正确（逐族不混）")
+    expect(aggregate_by_family([], 64) == [],
+           "S22：无差异 ⇒ 空表（不得凭空造族）")
+
+    # ── S23 覆盖面归属**完备性**：每个入口都必须有归属 + 理由 ───────────────
+    # ★ 这条是「静默丢弃必须为 0」的**回归夹具**：若有人把「无数值形参」或
+    #   「数组形参」的入口重新 `continue` 掉 ⇒ 本组断言失败。
+    with tempfile.TemporaryDirectory(prefix="xmath_bitwise_shape_") as tmp:
+        mini = _make_mini_shape_repo(tmp)
+        ds = discover(mini)
+        names = [c.name for c in ds.cands]
+        expect(names == ["XmDemo_Square"],
+               "S23：只有规范形态的入口进测量面（实得 %s）" % names)
+        expect("XmDemo_Scale" in ds.unsupported,
+               "S23：数组形参入口必须落「形态不支持」（不得进测量面）")
+        expect("XmDemo_Mixed" in ds.unsupported,
+               "S23：混档入口必须落「形态不支持」")
+        expect("XmDemo_ArrayMix" in ds.unsupported,
+               "S23：标量入参 + 数组入参的入口必须落选（旧分类会误判为合规）")
+        expect("XmDemo_Count" in ds.non_numeric,
+               "S23：无数值形参的入口必须落「非数值入口」（**不得**静默丢弃）")
+        expect("XmDemo_Count" not in ds.unsupported,
+               "S23：非数值入口不得混进「数值入口形态不支持」清单")
+        expect(ds.n_silent_drops == 0,
+               "S23：静默丢弃必须为 0（实得 %d）" % ds.n_silent_drops)
+        expect(ds.n_numeric == 4 and ds.n_non_numeric == 1,
+               "S23：数值入口 %d / 非数值入口 %d（口径正确性）"
+               % (ds.n_numeric, ds.n_non_numeric))
+        for nm in ds.unsupported + ds.non_numeric:
+            expect(bool(ds.reasons.get(nm)),
+                   "S23：%s 必须有落选理由（不许空理由）" % nm)
+        # ★ **阳性对照**：理由文本必须真的指向落选原因（不许空串或占位）。
+        expect("数组" in ds.reasons.get("XmDemo_Scale", ""),
+               "S23：数组入口的理由必须点明「数组」（实得 %r）"
+               % ds.reasons.get("XmDemo_Scale"))
+        expect("混档" in ds.reasons.get("XmDemo_Mixed", ""),
+               "S23：混档入口的理由必须点明「混档」（实得 %r）"
+               % ds.reasons.get("XmDemo_Mixed"))
 
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
