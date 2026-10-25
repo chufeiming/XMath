@@ -28,6 +28,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L9-T1：L9 自动微分层）
+ *      2026-10-25  rev2  **椭圆第三类 Pi 对特征 n 的偏导改为诚实失败**：删除旧式
+ *                       dPi/dn = (E+(m-n)K)/(n-m)^2（与数值微分参照偏 2.6~22 倍 ⇒
+ *                       是错值）；完全 Pi 的该偏导在 {K,E,Pi} 基下不可约、无可证闭式
+ *                       ⇒ 显式返回 XM_UNSUPPORTED（不写出参）。**值路径不变**；
+ *                       公共面零变更（ABI 不漂移）。详见 13 篇 §7.13。
  *============================================================================*/
 #ifndef XMATH_AUTODIFF_INTERNAL_OPSIMPL_H
 #define XMATH_AUTODIFF_INTERNAL_OPSIMPL_H
@@ -297,22 +302,25 @@ inline XmStatus FamilyPartialsD(XmAdOp op, int32_t argc, const double* args, dou
             }
             return st;
         }
-        /* dPi/dn = (E + (m-n)K) / (n-m)^2（入参：kind, m, n） */
-        const double m = args[1];
-        const double n = args[2];
-        double k = 0.0;
-        double e = 0.0;
-        XmStatus st = XmSpecial_EllipticK(m, &k, &err);
-        if (XM_SUCCEEDED(st)) {
-            st = XmSpecial_EllipticE(m, &e, &err);
-        }
-        if (XM_SUCCEEDED(st)) {
-            const double dn = n - m;
-            partials[0] = 0.0;
-            partials[1] = 0.0;
-            partials[2] = (e + (m - n) * k) / (dn * dn);
-        }
-        return st;
+        /* dPi/dn：**无闭式可证 ⇒ 显式失败**（2026-10-25 rev2：删除已知错误的旧式）
+         *
+         * 旧实现 (E + (m-n)K) / (n-m)^2 已被对账证伪：与数值微分参照相比偏
+         * 5.2 ~ 9.6 倍（3 个断言参考点；另 3 个探索点的区间为 2.6 ~ 22 倍），
+         * 13 篇 §7.13 已登记。
+         *
+         * 为什么给不出闭式：完全 Pi 对特征 n 的偏导
+         *     dPi(n,m)/dn = ∫_0^{pi/2} sin^2 t / ((1-n sin^2 t)^2 sqrt(1-m sin^2 t)) dt
+         * 的被积函数含**二重极点**；在基 {K, E, Pi} 下做代数化简会多出一个
+         * 1/((1-n sin^2 t)^2) 型基元 ⇒ 该偏导不是 {K, E, Pi} 的有理组合。
+         * 数值参照进一步显示：该偏导在 n = m 处**解析**（无 1/(n-m) 奇性），
+         * 而经典候选式 [nE + (m-n)K - mPi] / [2(n-1)(n-m)] 在 n = m 处有假极点，
+         * 且与真值之比落在 0.05 ~ 0.35（不是 1）⇒ 对**完全** Pi 不成立。
+         *
+         * 契约：宁可显式不支持，也不给一个已知错误的数（13 篇 §4.4 禁止改走
+         * 数值差分；22 篇 §3.1：失败不写出参）。**Pi 的值路径不受影响**——值
+         * 仍可求出，被诚实地拒绝的只有"对 n 的偏导"这一入口。
+         */
+        return XM_UNSUPPORTED;
     }
     default:
         return XM_UNSUPPORTED;

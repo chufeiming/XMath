@@ -43,6 +43,12 @@
  *                       ctest 判绿 ⇒ 回归不可机读 ⇒ 改为仓内通用写法
  *                       `return c.Report(...)`（与 Verify / Stats / Symbolic 等
  *                       族同款）⇒ **只改套件收尾，不改任何断言**。
+ *      2026-10-25  rev5  补两节断言（W-AD 收口波）：§10 椭圆第三类 Pi 对特征 n
+ *                       的偏导**显式不支持**（旧式 (E+(m-n)K)/(n-m)^2 与数值微分
+ *                       参照偏 2.6~9.6 倍 ⇒ 改为 XM_UNSUPPORTED 诚实拒绝；断言
+ *                       覆盖"值路径仍可用 / 方向导数与反向梯度均失败且不写出参 /
+ *                       旧式确为错值"三件事）；§11 erf 一阶偏导三路对拍
+ *                       （AD vs 解析 2/sqrt(pi)*exp(-x^2) vs 5 点中心差分参照）。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -51,6 +57,8 @@
 #include "XMath/Autodiff/HighOrder.h"
 #include "XMath/Autodiff/Reverse.h"
 #include "XMath/Core/Precision.h"
+#include "XMath/Special/Elliptic.h"
+#include "XMath/Special/ErrorFunction.h"
 
 #include <cmath>
 #include <cstring>
@@ -66,6 +74,19 @@ const double kSentinel = -1.2345678901234567e+100;
 /// ⇒ 差异限于末位舍入；64·eps = 64·2^-52 ≈ 1.42e-14，向上取整到 1e-13。
 const char kTolSrcTwoPaths[] = "两条独立推导路径（对偶数代数 vs 解析偏导）的浮点运算次序不同 => 差异限于末位"
                                "舍入；容差 = 64*eps = 64*2^-52 ~= 1.42e-14，向上取整到 1e-13";
+
+/// 容差来源（erf 一阶偏导 · 解析式对拍）：AD 的 erf 偏导就是解析式
+/// `2/sqrt(pi)*exp(-x^2)`（OpsImpl.h）⇒ 两者同源，差异只应来自浮点运算次序与
+/// 求值点写法；容差 1e-12 相对 = 64*eps 的 ~4500 倍（宽松但仍远严于公式错误）。
+const char kTolSrcErfAnalytic[] = "AD 的 erf 偏导与解析式 2/sqrt(pi)*exp(-x^2) 同源 => 差异只来自浮点运算次序；"
+                                  "容差 1e-12 相对（= 64*eps 的 ~4500 倍，宽于舍入噪声、远严于公式错误）";
+
+/// 容差来源（erf 一阶偏导 · 数值微分对拍）：参照 = 对 L7 的 Erf 值做 5 点中心
+/// 差分（O(h^4)，h = 1e-4）⇒ 截断 ~ h^4*|f^(5)|/30 ≈ 1e-17 量级；噪声 =
+/// 8 ulp / h ≈ 1e-16/1e-4 = 1e-12（相对）⇒ 参考值精度 ~1e-11 相对；断言用
+/// 1e-8 相对容差（比参考误差宽 3 个数量级，比任何公式错误严 3 个数量级）。
+const char kTolSrcErfNumeric[] = "参照 = 对 L7 的 Erf 值做 5 点中心差分（O(h^4)，h=1e-4）：截断 ~1e-17，"
+                                  "噪声 ~8ulp/h = 1e-12 相对 => 参考精度 ~1e-11 相对；容差 1e-8 相对";
 
 /**
  * @brief 建一个 f(x, y) = sin(x) * exp(y) + x * y 的图。
@@ -466,6 +487,174 @@ extern "C" int XmTest_AutodiffForward_Run(void)
                  "Evaluate 正常路径（err 非 NULL）");
         c.Check(Xm_IsInf(err.abs) && Xm_IsInf(err.rel),
                 "Evaluate 成功时**必写**误差界 {+inf,+inf}（不可认证，不伪造 0）");
+    }
+
+    /* ── 10. 椭圆第三类的**特征偏导**：显式不支持（不返回错值） ─────────── */
+    /* 2026-10-25（W-AD）：旧实现 dPi/dn = (E + (m-n)K) / (n-m)^2 经对账证伪
+     * （与数值微分参照偏 5.2 ~ 9.6 倍，见本节 3 个参考点）⇒ 改为**诚实拒绝**：
+     * XM_UNSUPPORTED。
+     * 本节断言三件事：
+     *   ① 判别力：方向导数 / 梯度必须**失败**（XM_UNSUPPORTED）且**不写**出参
+     *      —— 若有人把旧式改回来，这几条断言立刻转红；
+     *   ② **值路径不受影响**：Pi 的值仍可求（与 L7 同源）；
+     *   ③ 缺陷的量化证据：数值微分参照给出的真值与旧式相差 > 2 倍（钉住
+     *      "旧式是错的"这一事实，免得有人凭记忆把它改回来）。 */
+    {
+        /* 参照：对 L7 的 Pi 值做 5 点中心差分（O(h^4)）——L6 风格的数值微分参照 */
+        const double hRef = 1.0e-4;
+        struct PiPoint {
+            double n;
+            double m;
+        };
+        const PiPoint kRefPts[3] = {{-0.70, 0.20}, {-0.30, 0.60}, {-1.20, 0.40}};
+        for (const PiPoint& pt : kRefPts) {
+            double v[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+            XmErrBound eRef{};
+            bool ok = true;
+            for (int i = 0; i < 5; ++i) {
+                const double nn = pt.n + (static_cast<double>(i) - 2.0) * hRef;
+                if (XmSpecial_EllipticPi(nn, pt.m, &v[i], &eRef) != XM_OK) {
+                    ok = false;
+                    break;
+                }
+            }
+            c.Check(ok, "参照：L7 的 Pi 在参考点上求值成功");
+            if (!ok) {
+                continue;
+            }
+            const double dTruth = (v[0] - 8.0 * v[1] + 8.0 * v[3] - v[4]) / (12.0 * hRef);
+            double kk = 0.0;
+            double ee = 0.0;
+            XmErrBound eRef2{};
+            XmSpecial_EllipticK(pt.m, &kk, &eRef2);
+            XmSpecial_EllipticE(pt.m, &ee, &eRef2);
+            const double dn = pt.n - pt.m;
+            const double dLegacy = (ee + (pt.m - pt.n) * kk) / (dn * dn);
+            const double ratio = std::fabs(dLegacy / dTruth);
+            c.Check(ratio > 2.0,
+                    "旧式 (E+(m-n)K)/(n-m)^2 与数值微分参照的真值相差 > 2 倍（旧式确实是错的）");
+        }
+    }
+    {
+        /* 图：Pi(n, m)，入参约定 (kind=2, m, n)，被微变量恒为最后一个入参 */
+        XmAdGraph* g6 = nullptr;
+        int32_t kindId = 0;
+        int32_t mId = 0;
+        int32_t nId = 0;
+        int32_t piId = 0;
+        c.Status(XmAdGraph_Create(&g6), XM_OK, "建图（Pi）");
+        c.Status(XmAdGraph_Input(g6, &kindId), XM_OK, "Pi：建 kind 输入节点");
+        c.Status(XmAdGraph_Input(g6, &mId), XM_OK, "Pi：建 m 输入节点");
+        c.Status(XmAdGraph_Input(g6, &nId), XM_OK, "Pi：建 n 输入节点");
+        const int32_t piArgs[3] = {kindId, mId, nId};
+        c.Status(XmAdGraph_Apply(g6, XM_AD_OP_ELLIP, piArgs, 3, &piId), XM_OK, "Pi：建 ELLIP 节点");
+        c.Status(XmAdGraph_Output(g6, piId), XM_OK, "Pi：标记输出");
+        c.Status(XmAdGraph_Finalize(g6), XM_OK, "Pi：终结化");
+
+        const double piInputs[3] = {2.0, 0.20, -0.70};
+
+        /* ② 值路径不受影响（只有偏导被拒绝） */
+        XmAdEvalRequest req{};
+        FillRequest(&req, piInputs, 3, piId, nullptr, 0);
+        XmAdEvalResult res{};
+        res.structSize = static_cast<uint32_t>(sizeof(XmAdEvalResult));
+        double out = kSentinel;
+        res.out = &out;
+        res.outCap = 1;
+        XmErrBound err{};
+        XmAdResultInfo info{};
+        info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
+        c.Status(XmAdGraph_Evaluate(g6, &req, &res, &err, &info), XM_OK, "Pi 的**值**仍可求（只拒绝偏导）");
+        double piL7 = 0.0;
+        XmErrBound eL7{};
+        c.Status(XmSpecial_EllipticPi(-0.70, 0.20, &piL7, &eL7), XM_OK, "L7 的 Pi 同点求值成功");
+        c.Rel("Pi 的 AD 值 == L7 的 Pi 值（同源调用）", out, piL7, 1.0e-15, kTolSrcTwoPaths);
+
+        /* ① 方向导数：必须**诚实失败**（判别力用例） */
+        const double dirN[3] = {0.0, 0.0, 1.0};
+        XmAdEvalRequest dreq{};
+        FillRequest(&dreq, piInputs, 3, piId, dirN, 3);
+        XmAdEvalResult dres{};
+        dres.structSize = static_cast<uint32_t>(sizeof(XmAdEvalResult));
+        double dout = kSentinel;
+        dres.out = &dout;
+        dres.outCap = 1;
+        XmErrBound derr{};
+        XmAdResultInfo dinfo{};
+        dinfo.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
+        c.Status(XmAdGraph_Directional(g6, &dreq, &dres, &derr, &dinfo), XM_UNSUPPORTED,
+                 "Pi 对 n 的方向导数 ⇒ XM_UNSUPPORTED（诚实拒绝，不返回错值）");
+        c.Check(dout == kSentinel, "Pi 偏导失败时**不写**输出（哨兵值保持）");
+
+        /* ① 反向梯度：同一条规则 ⇒ 同样诚实失败 */
+        XmAdEvalRequest greq{};
+        FillRequest(&greq, piInputs, 3, piId, nullptr, 0);
+        XmAdEvalResult gres{};
+        gres.structSize = static_cast<uint32_t>(sizeof(XmAdEvalResult));
+        double grad[3] = {kSentinel, kSentinel, kSentinel};
+        gres.out = grad;
+        gres.outCap = 3;
+        XmAdResultInfo ginfo{};
+        ginfo.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
+        c.Status(XmAdGraph_Gradient(g6, &greq, &gres, &derr, &ginfo), XM_UNSUPPORTED,
+                 "Pi 的反向梯度 ⇒ XM_UNSUPPORTED（同一条规则 ⇒ 两条路径一致）");
+        c.Check(grad[0] == kSentinel && grad[1] == kSentinel && grad[2] == kSentinel,
+                "Pi 反向失败时**不写**梯度（哨兵值保持）");
+        c.Status(XmAdGraph_Destroy(g6), XM_OK, "销毁 Pi 图");
+    }
+
+    /* ── 11. erf 一阶偏导：三路对拍（AD / 解析 / 数值微分参照） ──────────── */
+    {
+        XmAdGraph* g7 = nullptr;
+        int32_t x7 = 0;
+        int32_t erfId = 0;
+        c.Status(XmAdGraph_Create(&g7), XM_OK, "建图（erf）");
+        c.Status(XmAdGraph_Input(g7, &x7), XM_OK, "erf：建输入节点");
+        const int32_t erfArgs[1] = {x7};
+        c.Status(XmAdGraph_Apply(g7, XM_AD_OP_ERF, erfArgs, 1, &erfId), XM_OK, "erf：建算子节点");
+        c.Status(XmAdGraph_Output(g7, erfId), XM_OK, "erf：标记输出");
+        c.Status(XmAdGraph_Finalize(g7), XM_OK, "erf：终结化");
+
+        const double kErfPts[3] = {0.0, 0.75, -1.25};
+        for (int pi = 0; pi < 3; ++pi) {
+            const double xv = kErfPts[pi];
+            const double in1[1] = {xv};
+            const double dir1[1] = {1.0};
+            XmAdEvalRequest req{};
+            FillRequest(&req, in1, 1, erfId, dir1, 1);
+            XmAdEvalResult res{};
+            res.structSize = static_cast<uint32_t>(sizeof(XmAdEvalResult));
+            double out = kSentinel;
+            res.out = &out;
+            res.outCap = 1;
+            XmErrBound err{};
+            XmAdResultInfo info{};
+            info.structSize = static_cast<uint32_t>(sizeof(XmAdResultInfo));
+            c.Status(XmAdGraph_Directional(g7, &req, &res, &err, &info), XM_OK, "erf 的方向导数成功");
+
+            /* 解析导数：2/sqrt(pi) * exp(-x^2) */
+            const double want = (2.0 / std::sqrt(3.14159265358979323846)) * std::exp(-xv * xv);
+            /* 数值微分参照：对 L7 的 Erf 值做 5 点中心差分 */
+            const double h = 1.0e-4;
+            double ev[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+            XmErrBound ee{};
+            bool ok = true;
+            for (int i = 0; i < 5; ++i) {
+                const double xx = xv + (static_cast<double>(i) - 2.0) * h;
+                if (XmSpecial_Erf(xx, &ev[i], &ee) != XM_OK) {
+                    ok = false;
+                    break;
+                }
+            }
+            c.Check(ok, "参照：L7 的 Erf 在参考点求值成功");
+            if (!ok) {
+                continue;
+            }
+            const double num = (ev[0] - 8.0 * ev[1] + 8.0 * ev[3] - ev[4]) / (12.0 * h);
+            c.Rel("erf' 的 AD 偏导 == 解析 2/sqrt(pi)*exp(-x^2)", out, want, 1.0e-12, kTolSrcErfAnalytic);
+            c.Rel("erf' 的 AD 偏导 == 数值微分参照（5 点中心差分）", out, num, 1.0e-8, kTolSrcErfNumeric);
+        }
+        c.Status(XmAdGraph_Destroy(g7), XM_OK, "销毁 erf 图");
     }
 
     c.Status(XmAdGraph_Destroy(g), XM_OK, "销毁图");
