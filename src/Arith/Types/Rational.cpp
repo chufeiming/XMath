@@ -62,6 +62,12 @@
  *                    出参**（03 篇 §8 范式 1：近似值入口必须带；**必填**，NULL ⇒
  *                    `XM_BAD_PARAM`）；误差界**机器化** rev3 已承诺的上界
  *                    （零 ⇒ `{0,0}`；非零 ⇒ `{2^-50·|*out|, 2^-51}`）
+ *      2026-10-25  rev5  W-N6c：整改 `XmRational_ToStr` 的**失败路径写出参**违规
+ *                    （26 篇 A-171 的 L0 一条）：原实现把调用方的 `buf` 直接交给
+ *                    下层 `XmBigInt_ToStr` 写（P3）且「先写分子 + '/'、再写分母」
+ *                    （P2）⇒ 分母十进制转换分配失败（`XM_OOM`）时调用方的 `buf`
+ *                    已留下半截文本 ⇒ 改为**内部工作区算完 → 最后一次性提交**
+ *                    （22 篇 §3.1）。**公共签名与 ABI 零漂移**（只改实现）
  *============================================================================*/
 
 #include "XMath/Arith/Rational.h"
@@ -660,22 +666,43 @@ XmStatus XmRational_ToStr(const XmRational v, char* buf, size_t cap, size_t* len
         XmBigInt_Release(denHandle);
         return XM_OVERFLOW;
     }
+    /* ★ 22 篇 §3.1（通用判据，D-105）：失败路径**一律不写任何调用方出参**。
+     *   ⇒ 原实现把**调用方的 `buf` 直接交给下层 `XmBigInt_ToStr` 写**（P3），
+     *     且是「先写分子 + '/'、再写分母」（P2）⇒ 分母那次十进制转换若分配失败
+     *     （`XM_OOM`），调用方的 `buf` 里已留下**半截文本**，而 `*len` 仍未写
+     *     ⇒ 调用方无从分辨（这正是公共头「除 XM_OVERFLOW 外不写 len 与 buf」的
+     *     反例）。
+     *   ⇒ 正解：**内部工作区算完 → 最后一次性提交**：先在内部缓冲里把全文拼好，
+     *     全部可能失败的步骤做完之后，再一次性拷进调用方的 `buf`。 */
+    void* rawText = nullptr;
+    st = XmMem_Alloc(need + 1u, &rawText);
+    if (!XM_SUCCEEDED(st)) {
+        XmBigInt_Release(numHandle);
+        XmBigInt_Release(denHandle);
+        return st; /* `XM_OOM`：`buf` 与 `*len` 保持调用方原值 */
+    }
+    char* text = static_cast<char*>(rawText);
     size_t written = 0u;
-    st = XmBigInt_ToStr(numHandle, buf, cap, &written);
+    st = XmBigInt_ToStr(numHandle, text, need + 1u, &written);
     if (XM_SUCCEEDED(st) && !denIsOne) {
-        buf[written] = '/';
+        text[written] = '/';
         ++written;
-        st = XmBigInt_ToStr(denHandle, buf + written, cap - written, &denLen);
+        size_t denWritten = 0u;
+        st = XmBigInt_ToStr(denHandle, text + written, (need + 1u) - written, &denWritten);
         if (XM_SUCCEEDED(st)) {
-            written += denLen;
+            written += denWritten;
         }
     }
-    XmBigInt_Release(numHandle);
-    XmBigInt_Release(denHandle);
     if (!XM_SUCCEEDED(st)) {
-        return st;
+        XmMem_Free(rawText);
+        XmBigInt_Release(numHandle);
+        XmBigInt_Release(denHandle);
+        return st; /* 失败：`buf` 与 `*len` 保持调用方原值 */
     }
-    *len = need;
+    /* ★ 一次性提交：此后再无任何可能失败的调用 */
+    std::memcpy(buf, text, written);
+    XmMem_Free(rawText);
+    *len = written;
     return XM_OK;
 }
 

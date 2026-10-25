@@ -49,12 +49,17 @@
  *      **R7 能力边界如实登记**（04 篇 §4.3 纪律 6）：内置回退**不承诺** p > 53
  *      的多精度浮点内核。上表里的「53 位」是**能力边界**，不是待补的 bug。
  *
- *      **R8 舍入模式的单一权威（2026-10-24 rev2，M4 整改）**：每个带 `XmRnd` 的入口
- *      的**入参**是本次操作的**唯一权威**——它**覆盖**操作数自身携带的模式
- *      （`XmBigReal_GetRnd` 可查）；**结果句柄携带的模式恒等于该入参**
+ *      **R8 舍入模式的单一权威（2026-10-24 rev2，M4 整改；2026-10-25 rev4 补边界）**：
+ *      每个带 `XmRnd` 的入口的**入参**是本次操作的**唯一权威**——它**覆盖**操作数
+ *      自身携带的模式（`XmBigReal_GetRnd` 可查）；**结果句柄携带的模式恒等于该入参**
  *      （`XmBigReal_GetRnd` 可复核）。⇒ **不存在**「入参与操作数携带的模式不一致
  *      时以谁为准」的歧义，也**不存在**「结果该带哪个模式」的歧义；
  *      同一输入 + 同一模式 ⇒ 同一结果（03 篇 §6 的位级可复现）。
+ *      ⚠ **边界（2026-10-25 rev4 补登；台账 A-169）**：本条**只管「带 `XmRnd` 的
+ *      入口」**。本头**唯一**两个**不带** `XmRnd` 的入口是 `XmBigReal_Neg` 与
+ *      `XmBigReal_Abs` ⇒ 它们**确实写模式**（结果句柄携带**源句柄**的模式），但
+ *      **不受本条覆盖** ⇒ 其模式的唯一权威是**源句柄**（逐入口的 `@note` 已写明）。
+ *      除此之外，本头**没有第三种**模式来源（无隐式默认、无全局态）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision（XmErrBound）
  *  导出:   XmRnd、XmBigReal、XmBigReal_Release、XmBigReal_Copy、XmBigReal_New、
@@ -78,6 +83,11 @@
  *      2026-10-25  rev3  W-N4a：补登记 `XmBigReal_ToStr` 的 `@retval XM_OOM`
  *                    （**签名与 ABI 零漂移**，只增承诺面、不改既有 `@retval` 行；
  *                    依据：十进制展开缓冲分配失败时实现真会返回 XM_OOM）
+ *      2026-10-25  rev4  W-N6c（台账 **A-169** 承诺面缺口，**纯注释**）：① R8 补
+ *                    **边界**——本条只管「带 `XmRnd` 的入口」，`Neg` / `Abs` 是
+ *                    本头唯二**不带** `XmRnd` 的入口；② `XmBigReal_Neg` 与
+ *                    `XmBigReal_Abs` 各补 `@note`：二者**确实写模式**——结果句柄
+ *                    携带**源句柄**的模式（源句柄是唯一权威）。**签名与 ABI 零漂移**
  *============================================================================*/
 #ifndef XMATH_ARITH_BIGREAL_H
 #define XMATH_ARITH_BIGREAL_H
@@ -359,6 +369,11 @@ XmStatus XmBigReal_Cmp(const XmBigReal a, const XmBigReal b, int32_t* sign);
  * @retval XM_BAD_PARAM a 为空或 out 为空。
  * @retval XM_OOM       尾数分配失败。
  * @note 零的相反数仍是零（**不存在 -0**）；本运算**恒精确**（不设误差界出参）。
+ * @note **模式语义（2026-10-25 rev4 补登；台账 A-169）**：本入口**没有 `XmRnd`
+ *       入参** ⇒ 盒式头 R8 的「入参是唯一权威」**不适用**；本入口**确实写模式**
+ *       ——**结果句柄携带「源句柄 `a` 的模式」**（原样继承，可用
+ *       `XmBigReal_GetRnd` 复核）⇒ **源句柄是本入口模式的唯一权威**，调用方
+ *       无法在本入口指定模式（要换模式请先 `XmBigReal_SetPrec` / `SetPrecExact`）。
  * @see XmBigReal_Abs()
  */
 XmStatus XmBigReal_Neg(const XmBigReal a, XmBigReal* out);
@@ -371,6 +386,11 @@ XmStatus XmBigReal_Neg(const XmBigReal a, XmBigReal* out);
  * @retval XM_BAD_PARAM a 为空或 out 为空。
  * @retval XM_OOM       尾数分配失败。
  * @note 本运算**恒精确**（不设误差界出参）。
+ * @note **模式语义（2026-10-25 rev4 补登；台账 A-169）**：本入口**没有 `XmRnd`
+ *       入参** ⇒ 盒式头 R8 的「入参是唯一权威」**不适用**；本入口**确实写模式**
+ *       ——**结果句柄携带「源句柄 `a` 的模式」**（原样继承，可用
+ *       `XmBigReal_GetRnd` 复核）⇒ **源句柄是本入口模式的唯一权威**，调用方
+ *       无法在本入口指定模式（要换模式请先 `XmBigReal_SetPrec` / `SetPrecExact`）。
  * @see XmBigReal_Neg()
  */
 XmStatus XmBigReal_Abs(const XmBigReal a, XmBigReal* out);

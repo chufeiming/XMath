@@ -60,6 +60,12 @@
  *                    未知）；`Rep` 追加**降级留痕**字段 `degraded` 并在
  *                    `New`/`SetPrec`/`SetPrecExact`/`Copy`/`Neg`/`Abs`/算术上
  *                    按 R5b 传播
+ *      2026-10-25  rev3  W-N6c：整改 **A-170**（26 篇台账）—— `BinaryOp`
+ *                    （`XmBigReal_Add`/`Sub`/`Mul`/`Div`）**先写 `err` 出参、后
+ *                    `Publish` 句柄** ⇒ `Publish` 的句柄分配失败（`XM_OOM`）时
+ *                    `err` 已被改写 ⇒ 与 22 篇 §3.1「其余失败一律不写」相悖。
+ *                    ⇒ 改为「先 `Publish`、成功后才写 `err`」（**4 处**：
+ *                    三个零参与分支 + 通用分支）。**公共签名与 ABI 零漂移**
  *============================================================================*/
 
 #include "XMath/Arith/BigReal.h"
@@ -245,24 +251,38 @@ XmStatus BinaryOp(XmBigRealOp op, const XmBigReal a, const XmBigReal b, int32_t 
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
+        /* ★ A-170（22 篇 §3.1）：`err` 的写入必须排在**全部可能失败点之后**
+         *   ⇒ 先 `Publish`（它可能 `XM_OOM`），成功后才写 `err`。 */
+        const XmStatus pubSt = Publish(&result, out);
+        if (!XM_SUCCEEDED(pubSt)) {
+            return pubSt; /* 失败：`err` 保持调用方原值 */
+        }
         xm::arith::XmI_WriteErrBound(err, degraded, true, 0.0);
-        return Publish(&result, out);
+        return XM_OK;
     }
     if ((op == XM_BIGREAL_OP_DIV) && aZero) {
         const XmStatus st = xm::arith::XmI_BigRealMakeRep(0, prec, 0, static_cast<int8_t>(rnd), nullptr, 0, &result);
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
+        const XmStatus pubSt = Publish(&result, out);
+        if (!XM_SUCCEEDED(pubSt)) {
+            return pubSt; /* 失败：`err` 保持调用方原值 */
+        }
         xm::arith::XmI_WriteErrBound(err, degraded, true, 0.0);
-        return Publish(&result, out);
+        return XM_OK;
     }
     if ((op != XM_BIGREAL_OP_MUL) && (op != XM_BIGREAL_OP_DIV) && (aZero && bZero)) {
         const XmStatus st = xm::arith::XmI_BigRealMakeRep(0, prec, 0, static_cast<int8_t>(rnd), nullptr, 0, &result);
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
+        const XmStatus pubSt = Publish(&result, out);
+        if (!XM_SUCCEEDED(pubSt)) {
+            return pubSt; /* 失败：`err` 保持调用方原值 */
+        }
         xm::arith::XmI_WriteErrBound(err, degraded, true, 0.0);
-        return Publish(&result, out);
+        return XM_OK;
     }
 
     const XmBigIntRep ma = MantView(ra);
@@ -402,8 +422,15 @@ XmStatus BinaryOp(XmBigRealOp op, const XmBigReal a, const XmBigReal b, int32_t 
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
+    /* ★ A-170（22 篇 §3.1）：`err` 的写入必须排在**全部可能失败点之后** ——
+     *   `Publish` 末尾要分配句柄（`XM_OOM` 可达）⇒ 先提交结果句柄，成功后才写
+     *   `err`；失败时 `err` 保持调用方原值（22 篇 §3.1 通则；`XM_OOM` 不属 E1/E2）。*/
+    const XmStatus pubSt = Publish(&result, out);
+    if (!XM_SUCCEEDED(pubSt)) {
+        return pubSt; /* 失败：`err` 保持调用方原值 */
+    }
     xm::arith::XmI_WriteErrBound(err, degraded, exact, absBound);
-    return Publish(&result, out);
+    return XM_OK;
 }
 
 /// 十进制展开的构造（精确展开；不含结尾 '\0'）

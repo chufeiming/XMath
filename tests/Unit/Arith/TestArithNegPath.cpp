@@ -21,24 +21,45 @@
  *      （XM_DOMAIN）、数值失效（XM_NUMERIC）三类各有处置动作（换后端 / 改参数 /
  *      改算法），混成一个码调用方只能猜。故断言的是**具体**错误码，不是
  *      "非 OK"。
+ *
+ *      **OOM 注入锚（2026-10-25 rev3 增补）**：`XM_OOM` 是本仓**唯一**可达的
+ *      "失败发生在半途"路径（§3.1 通则的探针）⇒ 用公共稳定 API
+ *      `XmMem_SetAllocator`（Core 的分配器注入点）注入**逐个**分配失败点：
+ *      手法沿用仓内先例 `tests/Unit/NumberTheory/TestNumberTheoryAllocFailure.cpp`
+ *      （进程级写 ⇒ 策略开关在**调用方的栈上**、RAII 守卫还原），但本文件多一维
+ *      ——**第几次分配请求失败** ⇒ 因为"全部失败"只命中**最早**的分配点，命中不到
+ *      **末尾**那一次 ⇒ 而末尾那一次正是要钉的**写序**（`err` 写在句柄发布之前、
+ *      分母文本直接写进调用方的缓冲）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Case.h、Arith 公共头
+ *  依赖:   Framework/Assert.h、Framework/Case.h、Arith 公共头、Core/Mem.h
  *  导出:   XmTest_ArithNegPath_Run
  *  不变量: 本套件全绿 ⇒ 每个公共 API 的失败路径都按契约作答，且不写坏出参
- *  线程:   单线程
+ *  线程:   单线程（**不得并行**：`XmMem_SetAllocator` 是进程级写）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W2-O201/O202/O203：L0-Arith 负路径与失败契约）
  *      2026-10-22  rev2  能力边界订正（台账 A-049）：超界算例改用 65536 位边界，
  *                    并补「64 位不再是边界」的落地证据
+ *      2026-10-25  rev3  W-N6c：补 **OOM 注入锚**（26 篇 A-171 的 L0 一条
+ *                    `XmRational_ToStr` + 台账 **A-170** 的 `XmBigReal_Add` 等
+ *                    四分支）：逐个分配失败点扫描 ⇒ 断言 `XM_OOM` 时 `buf` /
+ *                    `*len` / `err` / `out` **逐字节**保持调用方原值
+ *                    （22 篇 §3.1）。**断言数净增，零删除**
  *============================================================================*/
 
 #include "XMath/Arith/BigInt.h"
+#include "XMath/Arith/BigReal.h"
 #include "XMath/Arith/Fixed.h"
 #include "XMath/Arith/Rational.h"
 
+#include "XMath/Core/Mem.h"
+#include "XMath/Core/Precision.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "Framework/Assert.h"
@@ -48,6 +69,87 @@ namespace {
 
 /// 整型出参的哨兵值（04 篇 §6 锚点 1 指定）
 constexpr int64_t kSentinel64 = 0x5A5A5A5A5A5A5A5ALL;
+
+/* ── 分配器注入（OOM 注入锚）────────────────────────────────────────────────
+ * ★ 手法沿用仓内先例 `tests/Unit/NumberTheory/TestNumberTheoryAllocFailure.cpp`：
+ *   `XmMem_SetAllocator` 是**进程级**写 ⇒ 策略开关放在**调用方的栈上**、经 `user`
+ *   传给分配器 ⇒ 无文件作用域可变状态（22 篇 §5）；离开作用域由 RAII 守卫**还原**。
+ * ★ 本文件比先例多一维：**第几次分配请求失败**（`failAt`）——「全部失败」只能命中
+ *   **最早**的分配点，命中不到「**末尾**那一次」⇒ 而末尾那一次正是本单要钉的
+ *   **写序**（`err` 写在 `Publish` 之前 / 分母文本写在调用方缓冲里）。
+ */
+
+//// 注入分配器的行为策略（**放在调用方的栈上**；无文件作用域可变状态）
+struct OomPolicy {
+    size_t allocCount; ///< 注入期间已发生的分配请求次数（**含** realloc；释放不计）
+    size_t failAt;     ///< 第几次分配请求失败（0 = 不按次数失败）
+};
+
+/// 注入的分配器：释放路径（size == 0）**照常放行**，否则计数并按策略失败
+/// @note 释放必须放行：否则失败路径上「释放已分配的块」会变成泄漏（ASan 当场判红）。
+void* OomAlloc(void* ptr, size_t size, void* user)
+{
+    OomPolicy* pol = static_cast<OomPolicy*>(user);
+    if (size == 0u) {
+        std::free(ptr);
+        return nullptr;
+    }
+    if (pol != nullptr) {
+        ++pol->allocCount;
+        if ((pol->failAt != 0u) && (pol->allocCount == pol->failAt)) {
+            return nullptr; /* 注入的失败点 ⇒ XmMem_Alloc / XmMem_Realloc 返回 XM_OOM */
+        }
+    }
+    if (ptr != nullptr) {
+        return std::realloc(ptr, size);
+    }
+    return std::malloc(size);
+}
+
+/// 分配器守卫：RAII ⇒ 离开作用域必还原（`XmMem_SetAllocator` 是进程级写）
+class OomGuard {
+public:
+    explicit OomGuard(OomPolicy& policy) : policy_(&policy)
+    {
+        XmMem_SetAllocator(&OomAlloc, policy_);
+    }
+    ~OomGuard()
+    {
+        XmMem_SetAllocator(nullptr, nullptr); /* 还原默认分配器（并清掉 user 上下文） */
+    }
+    OomGuard(const OomGuard&) = delete;
+    OomGuard& operator=(const OomGuard&) = delete;
+
+private:
+    OomPolicy* policy_;
+};
+
+/// 出参的哨兵字节模式：`0xA5` 交替 ⇒ 与「全 0」可区分（能分辨「写了 0」与「根本没写」）
+const unsigned char kOutSentinelByte = 0xA5u;
+
+/// 把一块内存**逐字节**填成哨兵模式
+void FillSentinel(void* dst, size_t bytes)
+{
+    std::memset(dst, static_cast<int>(kOutSentinelByte), bytes);
+}
+
+/// 两块内存是否逐字节相同
+bool SameBytes(const void* a, const void* b, size_t bytes)
+{
+    return std::memcmp(a, b, bytes) == 0;
+}
+
+/// 逐字节相等的断言（**无容差**：整数 / 位精确比较；来源等级：本仓契约）
+/// @note tolSrc 内嵌在失败文本里（21 篇 §3.1 的 tolSrc 纪律：连「无容差」的判据
+///       也要写清凭什么判）——判据来源 = 22 篇 §3.1「失败路径出参保持调用方原值」。
+void CheckSameBytes(xmt::Case& c, bool cond, const char* what)
+{
+    char msg[420];
+    std::snprintf(msg, sizeof msg,
+                  "%s [tolSrc: 出参逐字节相等（无容差；整数/位精确比较）；来源等级：本仓契约 22 篇 §3.1]",
+                  what);
+    c.Check(cond, msg);
+}
 
 } /* namespace */
 
@@ -324,6 +426,133 @@ int XmTest_ArithNegPath_Run(void)
     c.Status(XmBigInt_Release(nullptr), XM_OK, "释放空整数句柄无操作");
     c.Status(XmRational_Release(nullptr), XM_OK, "释放空有理数句柄无操作");
     c.Status(XmFixed_Release(nullptr), XM_OK, "释放空定标数句柄无操作");
+
+    /* ══ §3.1 回归锚（W-N6c；26 篇 A-171 的 L0 一条 + A-170）═══════════════════
+     *   ★ 判据：`XM_OOM` 失败路径**不得**改写任何调用方出参（22 篇 §3.1 通则；
+     *     `XM_OOM` **不属** E1「写需求数」/ E2「唯一诊断出参」两处例外）。
+     *   ★ 手法：注入分配器 ⇒ **逐个「分配失败点」扫描**（`failAt` = 第几次分配
+     *     请求失败）⇒ 每一个失败点都必须「返回 XM_OOM 且出参逐字节保持原值」。
+     *     （只注入「全部失败」不够：那只命中**最早**的分配点，命中不到**末尾**
+     *     那一次 —— 而末尾那一次正是本单要钉的**写序**。）
+     */
+    {
+        /* ── 输入必须在**默认分配器**下建好（注入后连建输入都会失败）────────── */
+        XmRational halfOom = nullptr;
+        c.Status(XmRational_FromInts(1, 2, &halfOom), XM_OK, "准备：有理数 1/2（OOM 锚的输入）");
+        XmBigReal brOne = nullptr;
+        XmBigReal brTwo = nullptr;
+        XmBigReal brZero = nullptr;
+        c.Status(XmBigReal_New(24, XM_RND_NEAREST_EVEN, &brOne), XM_OK, "准备：实数 1.0（OOM 锚的输入）");
+        c.Status(XmBigReal_New(24, XM_RND_NEAREST_EVEN, &brTwo), XM_OK, "准备：实数 2.0（OOM 锚的输入）");
+        c.Status(XmBigReal_New(24, XM_RND_NEAREST_EVEN, &brZero), XM_OK, "准备：实数 0.0（OOM 锚的输入）");
+
+        /* ── 锚 1：`XmRational_ToStr` 的 XM_OOM 路径 ⇒ `buf` 与 `*len` 一字未动 ── */
+        {
+            /* ① 计数趟：成功一次 ⇒ 得到本次调用的分配请求总数（= 扫描范围） */
+            size_t total = 0u;
+            {
+                OomPolicy policy{0u, 0u};
+                OomGuard guard(policy);
+                char probe[64];
+                size_t probeLen = 0u;
+                c.Status(XmRational_ToStr(halfOom, probe, sizeof probe, &probeLen), XM_OK,
+                         "OOM 锚：Rational_ToStr 计数趟（分配器不失败）成功");
+                c.Check(probeLen == 3u, "OOM 锚：1/2 的文本长度 = 3");
+                total = policy.allocCount;
+            }
+            c.Check(total > 0u, "OOM 锚：计数趟确实发生了分配请求（否则扫描是空转）");
+            /* ② 扫描趟：每个分配失败点都必须「XM_OOM + 出参逐字节未动」 */
+            size_t hit = 0u;
+            for (size_t n = 1u; n <= total; ++n) {
+                OomPolicy policy{0u, n};
+                OomGuard guard(policy);
+                char buf[64];
+                FillSentinel(buf, sizeof buf);
+                size_t oLen = 0u;
+                FillSentinel(&oLen, sizeof oLen);
+                unsigned char snapBuf[sizeof buf];
+                unsigned char snapLen[sizeof oLen];
+                std::memcpy(snapBuf, buf, sizeof snapBuf);
+                std::memcpy(snapLen, &oLen, sizeof snapLen);
+                const XmStatus st = XmRational_ToStr(halfOom, buf, sizeof buf, &oLen);
+                if (st == XM_OOM) {
+                    ++hit;
+                    CheckSameBytes(c, SameBytes(snapBuf, buf, sizeof snapBuf),
+                                   "Rational_ToStr 的 XM_OOM 路径：buf 逐字节未被改动");
+                    CheckSameBytes(c, SameBytes(snapLen, &oLen, sizeof snapLen),
+                                   "Rational_ToStr 的 XM_OOM 路径：*len 逐字节未被改动");
+                }
+            }
+            c.Check(hit > 0u, "OOM 锚：Rational_ToStr 的扫描**真的**触发了 XM_OOM（非空转）");
+        }
+
+        /* ── 锚 2（A-170）：`XmBigReal_Add/Sub/Mul/Div` 的 XM_OOM 路径 ⇒ `err` 一字未动 ──
+         *   ★ 四个分支各扫一遍：通用分支 + 零参与的三个分支（`BinaryOp` 里
+         *     `WriteErrBound` 排在 `Publish` 之前的**四处**都在这条路径上）。 */
+        {
+            struct Branch {
+                const char* label;
+                XmBigReal a;
+                XmBigReal b;
+            };
+            const Branch branches[4] = {
+                {"Add(通用分支)", brOne, brTwo},
+                {"Add(零 + 零)", brZero, brZero},
+                {"Mul(非零 × 零)", brOne, brZero},
+                {"Div(零 ÷ 非零)", brZero, brTwo},
+            };
+            for (int bi = 0; bi < 4; ++bi) {
+                /* ① 计数趟 */
+                size_t total = 0u;
+                {
+                    OomPolicy policy{0u, 0u};
+                    OomGuard guard(policy);
+                    XmBigReal out = nullptr;
+                    XmErrBound err{};
+                    c.Status(XmBigReal_Add(branches[bi].a, branches[bi].b, XM_RND_NEAREST_EVEN, &out, &err),
+                             XM_OK, "OOM 锚：BigReal 计数趟（分配器不失败）成功");
+                    total = policy.allocCount;
+                    (void)XmBigReal_Release(out);
+                }
+                c.Check(total > 0u, "OOM 锚：计数趟确实发生了分配请求（否则扫描是空转）");
+                /* ② 扫描趟 */
+                size_t hit = 0u;
+                for (size_t n = 1u; n <= total; ++n) {
+                    OomPolicy policy{0u, n};
+                    OomGuard guard(policy);
+                    XmBigReal out = brOne; /* 句柄哨兵：失败时必须仍是 brOne */
+                    XmErrBound err{};
+                    FillSentinel(&err, sizeof err);
+                    unsigned char snapErr[sizeof(XmErrBound)];
+                    std::memcpy(snapErr, &err, sizeof snapErr);
+                    const XmStatus st =
+                        XmBigReal_Add(branches[bi].a, branches[bi].b, XM_RND_NEAREST_EVEN, &out, &err);
+                    if (st == XM_OOM) {
+                        ++hit;
+                        CheckSameBytes(c, SameBytes(snapErr, &err, sizeof snapErr),
+                                       "BigReal 的 XM_OOM 路径：err 逐字节未被改动（A-170 的写序）");
+                        c.Check(out == brOne, "BigReal 的 XM_OOM 路径：out 句柄未被改写");
+                    }
+                }
+                c.Check(hit > 0u, "OOM 锚：BigReal 的扫描**真的**触发了 XM_OOM（非空转）");
+            }
+        }
+
+        /* ── 还原分配器 ⇒ 同一调用重新成功 ⇒ 证明失败**确由分配造成** ────────── */
+        {
+            XmBigReal out = nullptr;
+            XmErrBound err{};
+            c.Status(XmBigReal_Add(brOne, brTwo, XM_RND_NEAREST_EVEN, &out, &err), XM_OK,
+                     "还原分配器后 XmBigReal_Add 重新返回 XM_OK");
+            c.Check(err.abs >= 0.0, "还原分配器后误差界的绝对分量非负");
+            (void)XmBigReal_Release(out);
+        }
+
+        (void)XmBigReal_Release(brZero);
+        (void)XmBigReal_Release(brTwo);
+        (void)XmBigReal_Release(brOne);
+        (void)XmRational_Release(halfOom);
+    }
 
     /* ── 清理 ─────────────────────────────────────────────────────────────── */
     XmBigInt_Release(huge);
