@@ -34,6 +34,12 @@
  *  线程:   单线程（单元层；且必须串行于其它套件，见说明段 R3）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  **补"解析梯度入口的 XM_OOM"断言**（22 篇 §3.1；26 篇
+ *                        A-171 的 **P3** 整改给 `XmOptim_Gradient` 引入了层内工作区
+ *                        ⇒ 解析来源**新增**一条可达失败码 `XM_OOM` ⇒ 公共头的
+ *                        `@retval XM_OOM` 必须有在册断言支撑）⇒ 断言：失败分配器
+ *                        下解析来源返回 `XM_OOM`、`g` / `err` 出参**逐字节**未被
+ *                        改动、且**梯度回调根本没被调用**。
  *      2026-10-23  rev1  初版（分配失败 ⇒ XM_OOM 的在册回归断言）
  *============================================================================*/
 #include <cstdint>
@@ -382,6 +388,29 @@ extern "C" int XmTest_OptimAllocFailure_Run(void)
                 "分配失败：数值微分梯度入口不写 g 出参");
         c.Check(SameBytes(&gErr, &gErrSnap, sizeof gErr),
                 "分配失败：数值微分梯度入口不写 err 出参");
+
+        // ②-2b XmOptim_Gradient（**解析**来源 ⇒ 层内工作区也要取内存）
+        //   ★ 解析来源此前**不分配**任何层内缓冲 ⇒ 不可能返回 XM_OOM；
+        //     26 篇 A-171 的 P3 整改（"把调用方缓冲交给下层写" ⇒ 改走层内工作区）
+        //     给它**新增**了一条可达失败码 ⇒ 公共头的 `@retval XM_OOM` 必须有
+        //     在册断言支撑（否则那只是没有测试承诺的公共面扩大）。
+        {
+            const int64_t evalsBefore = ctx.evals;
+            double gAna[2] = {0.0, 0.0};
+            XmErrBound gAnaErr;
+            FillPattern(gAna, sizeof gAna);
+            FillPattern(&gAnaErr, sizeof gAnaErr);
+            const XmErrBound gAnaErrSnap = gAnaErr;
+            const double gAnaSnap[2] = {gAna[0], gAna[1]};
+            c.Status(XmOptim_Gradient(&prob.objective, x, prob.n, gAna, &gAnaErr), XM_OOM,
+                     "分配失败：解析梯度入口返回 XM_OOM（不终止进程）");
+            c.Check(SameBytes(gAna, gAnaSnap, sizeof gAna),
+                    "分配失败：解析梯度入口不写 g 出参");
+            c.Check(SameBytes(&gAnaErr, &gAnaErrSnap, sizeof gAnaErr),
+                    "分配失败：解析梯度入口不写 err 出参");
+            c.Check(ctx.evals == evalsBefore,
+                    "分配失败：解析梯度入口在工作区分配失败时不调用梯度回调");
+        }
 
         // ②-3 XmOptim_VerifyResult
         XmOptimVerifyRequest vreq;

@@ -29,6 +29,12 @@
  *  线程:   单线程（单元层）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  **补"梯度失败路径不写调用方出参"的断言**（22 篇 §3.1
+ *                        通则；26 篇 A-171 的 **P2** / **P3**）：三条失败路径
+ *                        （① 解析回调返回**用户自己的失败码**；② 梯度含 NaN ⇒
+ *                        XM_NUMERIC；③ 复步长路径第 2 次求值失败 ⇒ 留下**半成品**）
+ *                        ⇒ 断言失败后梯度出参**逐字节**保持调用方原值、误差界出参
+ *                        亦未被写。
  *      2026-10-22  rev2  填入真实断言（契约 / 硬约束 / 结构纪律），删除骨架占位
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *============================================================================*/
@@ -201,6 +207,12 @@ struct QuadCtx {
     double b = -3.0;
     int64_t evals = 0;
     bool failWithDomain = false;
+    int gradMode = 0;  ///< 0 = 正常；1 = 写完返回 XM_DOMAIN；2 = 写完写入 NaN
+};
+
+/// 复数求值回调的上下文（记录被调了几次 ⇒ 用来在第 2 次调用时失败）
+struct EvalCCtx {
+    int64_t calls = 0;
 };
 
 XmStatus QuadEval(const double* x, int64_t n, double* f, void* userData)
@@ -240,7 +252,50 @@ XmStatus QuadGrad(const double* x, int64_t n, double* g, void* userData)
         g[i] = c->q * x[i] + c->b;
     }
     ++c->evals;
+    if (c->gradMode == 1) {
+        /* 回调**自己**返回失败码 ⇒ 本层原样传播（01 篇 §6 禁吞错）；
+         *   注意：回调在返回前**已经写满了 g** ⇒ 若本层把 g 直接交给回调写，
+         *   失败路径上调用方读到的是**半成品**（22 篇 §3.1 通则）。 */
+        return XM_DOMAIN;
+    }
+    if (c->gradMode == 2) {
+        /* 回调返回成功，但梯度含 NaN ⇒ 本层判 XM_NUMERIC（03 篇 §5.1）：
+         *   NaN 是**数值失效**的标记，**不是**诊断 ⇒ 通则**不豁免**（22 篇 §3.1 禁则）。 */
+        g[0] = std::nan("");
+    }
     return XM_OK;
+}
+
+/// 复数求值回调：第 2 次调用失败 ⇒ 复步长已写下第 0 个梯度分量（**半成品**形态）
+XmStatus QuadEvalCFailSecond(const double* xr, const double* xi, int64_t n, double* fr, double* fi,
+                              void* userData)
+{
+    EvalCCtx* c = static_cast<EvalCCtx*>(userData);
+    ++c->calls;
+    if (c->calls == 2) {
+        return XM_DOMAIN;
+    }
+    double re = 0.0;
+    double im = 0.0;
+    for (int64_t i = 0; i < n; ++i) {
+        re += 0.5 * 2.0 * (xr[i] * xr[i] - xi[i] * xi[i]) - 3.0 * xr[i];
+        im += 2.0 * xr[i] * xi[i];
+    }
+    *fr = re;
+    *fi = im;
+    return XM_OK;
+}
+
+/// 梯度出参逐字节未被改写（哨兵比较）
+/// @note 逐字节比较 ⇒ **无容差**：双精度是**位精确**比较（非"近似相等"）
+bool GradUntouched(const double* g, int64_t n)
+{
+    for (int64_t i = 0; i < n; ++i) {
+        if (std::memcmp(&g[i], &kSentinel, sizeof(double)) != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// 目标 f(x) = Σ |x_i|（不可解析）：复延拓取模 ⇒ 虚部恒 0 ⇒ 复步长给出 0
@@ -270,7 +325,7 @@ XmStatus AbsEvalC(const double* xr, const double* xi, int64_t n, double* fr, dou
 }
 
 /// 填一个合法的、无约束的二次问题
-void FillQuadProblem(XmOptimProblem* p, QuadCtx* ctx, int64_t n)
+void FillQuadProblem(XmOptimProblem* p, void* ctx, int64_t n)
 {
     std::memset(p, 0, sizeof(*p));
     p->structSize = sizeof(XmOptimProblem);
@@ -409,6 +464,65 @@ extern "C" int XmTest_OptimContract_Run(void)
             "硬约束：解析梯度的误差界恒为 +inf（双重未知）");
     c.Check(Xm_IsInf(csErr.abs) && Xm_IsInf(csErr.rel),
             "硬约束：复步长梯度的误差界恒为 +inf（双重未知）");
+
+    // ── 失败路径不写调用方出参（22 篇 §3.1 通则；26 篇 A-171 的 P2 / P3）─────
+    // 三条失败路径各自都会在"写调用方的 g"之前或之后留下半成品：
+    //   ① 解析回调返回**用户自己的失败码** ⇒ 回调已写满 g（P3：把调用方缓冲
+    //      交给下层写）；
+    //   ② 解析回调成功但梯度含 NaN ⇒ 本层随后判 XM_NUMERIC（写 g 在前、判失败
+    //      在后 ⇒ 典型的 P4「先写一个再检查另一个」）；
+    //   ③ 复步长路径第 2 次求值失败 ⇒ 第 0 个梯度分量已写（第 1 个未写 ⇒ 半成品）。
+    // ⇒ 三者都要求：失败后调用方的 g **逐字节**保持原值。
+    {
+        QuadCtx ctxFail;
+        XmOptimProblem probFail = prob;
+        FillQuadProblem(&probFail, &ctxFail, 2);
+
+        // ① 用户回调返回自己的失败码（XM_DOMAIN 原样传播）
+        ctxFail.gradMode = 1;
+        double gFail[2] = {kSentinel, kSentinel};
+        XmErrBound failErr = {};
+        failErr.abs = kSentinel;
+        failErr.rel = kSentinel;
+        c.Status(XmOptim_Gradient(&probFail.objective, xp, 2, gFail, &failErr), XM_DOMAIN,
+                 "契约：解析回调的失败码原样传播");
+        c.Check(GradUntouched(gFail, 2),
+                "契约：回调失败时梯度出参逐字节未被改写（逐字节比较 ⇒ 无容差：双精度位精确）");
+        c.Ulp("契约：回调失败时误差界出参未被写（0 ULP ⇒ 无容差：双精度位精确）",
+              failErr.abs, kSentinel, 0.0);
+        c.Ulp("契约：回调失败时误差界的相对分量未被写（0 ULP ⇒ 无容差：双精度位精确）",
+              failErr.rel, kSentinel, 0.0);
+
+        // ② 梯度含 NaN ⇒ XM_NUMERIC（NaN 是数值失效，不是诊断 ⇒ 通则不豁免）
+        ctxFail.gradMode = 2;
+        double gNan[2] = {kSentinel, kSentinel};
+        XmErrBound nanErr = {};
+        nanErr.abs = kSentinel;
+        nanErr.rel = kSentinel;
+        c.Status(XmOptim_Gradient(&probFail.objective, xp, 2, gNan, &nanErr), XM_NUMERIC,
+                 "契约：梯度含 NaN 判数值失效");
+        c.Check(GradUntouched(gNan, 2),
+                "契约：数值失效时梯度出参逐字节未被改写（逐字节比较 ⇒ 无容差：双精度位精确）");
+        c.Ulp("契约：数值失效时误差界出参未被写（0 ULP ⇒ 无容差：双精度位精确）",
+              nanErr.abs, kSentinel, 0.0);
+
+        // ③ 复步长路径中途失败（第 0 个分量已算、第 1 个未算 ⇒ 半成品形态）
+        EvalCCtx ectx;
+        XmOptimProblem probCsFail = prob;
+        FillQuadProblem(&probCsFail, &ectx, 2);
+        probCsFail.objective.gradSource = XM_GRAD_NUMERIC;
+        probCsFail.objective.evaluateC = QuadEvalCFailSecond;
+        double gCsFail[2] = {kSentinel, kSentinel};
+        XmErrBound csFailErr = {};
+        csFailErr.abs = kSentinel;
+        csFailErr.rel = kSentinel;
+        c.Status(XmOptim_Gradient(&probCsFail.objective, xp, 2, gCsFail, &csFailErr), XM_DOMAIN,
+                 "契约：复步长中途失败时回调码原样传播");
+        c.Check(GradUntouched(gCsFail, 2),
+                "契约：复步长中途失败时梯度出参逐字节未被改写（逐字节比较 ⇒ 无容差：双精度位精确）");
+        c.Ulp("契约：复步长中途失败时误差界出参未被写（0 ULP ⇒ 无容差：双精度位精确）",
+              csFailErr.abs, kSentinel, 0.0);
+    }
 
     XmOptimGradientCheck chk = {};
     chk.structSize = sizeof(XmOptimGradientCheck);

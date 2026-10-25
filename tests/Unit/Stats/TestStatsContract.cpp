@@ -28,6 +28,11 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  **补"多项失败路径不写出参"的断言**（22 篇 §3.1 通则；
+ *                        26 篇 A-171 的 **P2**）：触发条件取 **p_i > 1**（条件概率
+ *                        越界 ⇒ 被调二项入口判 `XM_BAD_PARAM`，且失败发生在**循环
+ *                        中途** ⇒ 修前调用方的计数缓冲会留下**半成品**）⇒ 断言
+ *                        失败后计数缓冲**逐字节**保持调用方原值、误差界出参亦未被写。
  *      2026-10-22  rev1  初版（W8-L8a：L8 契约套件）
  *============================================================================*/
 #include "Framework/Case.h"
@@ -36,6 +41,7 @@
 #include "XMath/Stats/Generator.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -45,6 +51,11 @@ namespace {
 
 /// 哨兵值（用于验证"失败不写出参"）
 const double kSentinel = -1.2345678901234567e-301;
+
+/// 整数计数出参的哨兵（多项分布：长度 3；逐字节可辨）
+/// @note 与 `kSentinel` 分开：计数是 int64 ⇒ 用**整数**哨兵，避开浮点相等判定
+const int64_t kCountsSentinel[3] = {INT64_C(0x5A5A5A5A12345678), INT64_C(0x5A5A5A5A23456789),
+                                    INT64_C(0x5A5A5A5A3456789A)};
 
 /// 套件用的熵
 const uint64_t kEntropy[1] = {UINT64_C(0x2468ACE013579BDF)};
@@ -91,6 +102,18 @@ bool ReadWholeFile(const char* path, std::string* out)
 bool Untouched(double v)
 {
     return std::memcmp(&v, &kSentinel, sizeof v) == 0;
+}
+
+/// 整数计数出参逐字节未被改写（22 篇 §3.1：失败路径不写任何调用方出参）
+/// @note 逐字节比较 ⇒ **无容差**：int64 计数是**整数量**，位精确比较
+bool CountsUntouched(const int64_t* counts, int64_t n)
+{
+    for (int64_t i = 0; i < n; ++i) {
+        if (std::memcmp(&counts[i], &kCountsSentinel[i], sizeof(int64_t)) != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } /* namespace */
@@ -165,6 +188,47 @@ extern "C" int XmTest_StatsContract_Run(void)
                  "契约：多项 nvals<1");
         c.Status(XmStats_Multinomial(&g, 10, bad, 2, nullptr, &err), XM_BAD_PARAM,
                  "契约：多项空计数缓冲");
+    }
+
+    /* ── 多项：条件概率越界（p_i > 1）⇒ 失败路径**不写**计数出参 ───────────── */
+    /*  触发链（22 篇 §3.1 通则；26 篇 A-171 的 **P2**）：pvals = {0, 1+5e-9, 0}
+     *   ⇒ Σp 与 1 的偏差 5e-9 <= 1e-8（**过**和检查）⇒ 第 0 类的条件概率
+     *   p_0/剩余质量 = 0/1 = 0（合法）⇒ 第 1 类的条件概率 = (1+5e-9)/1 > 1
+     *   ⇒ 被调二项入口按 `p ∉ [0,1]` 判 `XM_BAD_PARAM`。
+     *   ⇒ 失败发生在**循环中途** ⇒ 第 0 类的计数**已经算出来** ⇒ 若实现把它写进
+     *   调用方的缓冲，调用方读到的是**半成品**（第 0 类是新值、第 1/2 类是旧值）
+     *   ⇒ 与"读到的是自己没写过的旧值"不可区分 ⇒ 通则要求失败路径**一个字节都
+     *   不写**。 */
+    {
+        const double over[3] = {0.0, 1.0 + 5e-9, 0.0};
+        int64_t counts[3] = {kCountsSentinel[0], kCountsSentinel[1], kCountsSentinel[2]};
+        XmErrBound err = {};
+        err.abs = kSentinel;
+        err.rel = kSentinel;
+        c.Status(XmStats_Multinomial(&g, 10, over, 3, counts, &err), XM_BAD_PARAM,
+                 "契约：多项条件概率越界（p_i > 1）判坏参数");
+        c.Check(CountsUntouched(counts, 3),
+                "契约：多项失败路径不写计数出参（逐字节比较 ⇒ 无容差：int64 计数，位精确）");
+        c.Ulp("契约：多项失败路径不写误差界出参", err.abs, kSentinel, 0.0);
+        c.Ulp("契约：多项失败路径不写误差界的相对分量", err.rel, kSentinel, 0.0);
+    }
+
+    /* ── 多项：类别数大到申请量不可表示 ⇒ XM_OOM（且不写计数出参）──────────── */
+    /*  nvals 由**调用方**给定 ⇒ 无可证上界 ⇒ `nvals × 8` 在 size_t 上不可表示时
+     *  与"分配失败"取**同一码**（XM_OOM：XmI_SampleBuf.hpp 的同款理由）。
+     *  ★ 该判据**必须排在遍历 pvals 之前**：否则实现会拿着一个注定失败的申请量
+     *  去遍历 nvals 个概率元素 ⇒ 调用方的概率数组被越界读（本用例的 pvals 只有
+     *  2 个元素 ⇒ 若判据次序错了，本用例会当场越界）。 */
+    {
+        const double p[2] = {0.5, 0.5};
+        int64_t counts[2] = {kCountsSentinel[0], kCountsSentinel[1]};
+        XmErrBound err = {};
+        err.abs = kSentinel;
+        err.rel = kSentinel;
+        c.Status(XmStats_Multinomial(&g, 10, p, INT64_C(1) << 62, counts, &err), XM_OOM,
+                 "契约：多项类别数不可表示 ⇒ 判内存不足");
+        c.Check(CountsUntouched(counts, 2),
+                "契约：多项申请量不可表示时不写计数出参（逐字节比较 ⇒ 无容差：int64 计数，位精确）");
     }
 
     /* ── 版本号不匹配 ⇒ 坏参数（版本化结构的契约）───────────────────────── */

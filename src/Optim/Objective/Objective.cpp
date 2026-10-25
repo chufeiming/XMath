@@ -14,6 +14,10 @@
  *
  *      **R2 失败不写出参**（22 篇 §3.1）：梯度与误差界在失败路径**一律不写**，
  *      调用方读到的是自己的原值 ⇒ "失败"与"结果是 0"不会撞车。
+ *      **正解是"内部工作区算完 → 最后一次性提交"**（26 篇 A-171 的 P2 / P3）：
+ *      梯度先算进层内 Arena 工作区，**所有**可能失败的判定都在工作区上做 ⇒
+ *      失败时工作区整体作废，调用方的出参**逐字节**保持原值。⇒ 三条失败路径
+ *      （解析回调返回错误码 / 复步长中途失败 / 梯度含 NaN 或 Inf）都不得碰 `g`。
  *
  *      **R3 误差界恒为双重未知**：本层给不出梯度的误差上界（解析梯度的正确性由
  *      调用方负责；复步长的截断项需要 ‖f'''‖ 的上界，本层无从获得）⇒ 依 03 篇
@@ -25,11 +29,21 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/precision、core/status、optim/internal（层内共享基元）
  *  导出:   XmOptim_GradSourceSupported、XmOptim_Gradient、XmOptim_CheckGradient
- *  不变量: ① XM_GRAD_AUTO 恒返回 XM_UNSUPPORTED；② 失败路径不写 g / err / check；
+ *  不变量: ① XM_GRAD_AUTO 恒返回 XM_UNSUPPORTED；② 失败路径不写 g / err / check
+ *          （22 篇 §3.1；梯度在层内工作区算完才一次性提交）；
  *          ③ 成功时 err 恒为 +inf / +inf
  *  线程:   immutable（纯函数；回调自身的线程安全由调用方负责）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  **XmOptim_Gradient 改走"内部工作区算完 → 最后一次性提交"**
+ *                        （22 篇 §3.1 通则；26 篇 A-171 的 **P2** 循环内逐分量写 +
+ *                        **P3** 把调用方缓冲交给下层写）：梯度先算进层内 Arena 工作区
+ *                        `gWork`，NaN/Inf 判定也在工作区上做，最后才复制到调用方的
+ *                        `g` ⇒ 三条失败路径（解析回调返回错误码 / 复步长中途失败 /
+ *                        梯度含 NaN）**一律不写调用方的 `g`**（此前三者都会改写它 ⇒
+ *                        调用方读到半成品，与"读到自己没写过的旧值"不可区分）。
+ *                        公共面同步补 `@retval XM_OOM` 与工作区 `@note`
+ *                        （**签名未变 ⇒ ABI 零漂移**）。
  *      2026-10-23  rev2  一致性自检的三条梯度向量改走 Core 的作用域 Arena
  *                        （分配失败 ⇒ XM_OOM，绝不终止进程）
  *      2026-10-22  rev1  初版（L5-T1：L5 优化层第一批 —— 目标与梯度契约实现）
@@ -95,23 +109,42 @@ extern "C" XmStatus XmOptim_Gradient(const XmOptimObjective* obj, const double* 
         return supported;
     }
 
+    /* ★ 内部工作区算完 → 最后一次性提交（22 篇 §3.1 通则；26 篇 A-171 的 P2 + P3）：
+     *   梯度先算进层内 Arena 工作区 gWork；**所有**可能失败的判定（回调返回码、
+     *   NaN/Inf 检查）都在工作区上完成 ⇒ 失败时工作区作废，调用方的 g 保持原值。 */
+    xm::optim::TempArena arena;
+    double* gWork = nullptr;
+    XmStatus st = arena.AllocDoubles(n, &gWork);
+    if (!XM_SUCCEEDED(st)) {
+        return st;  ///< XM_OOM：工作区分配失败（**不写 g / err**）
+    }
+
     if (obj->gradSource == XM_GRAD_ANALYTIC) {
-        const XmStatus st = obj->gradient(x, n, g, obj->userData);
+        /* 回调写的是**工作区** gWork，不是调用方的 g（P3 的正解）：回调失败时它
+         * 可能已经写了一半 ⇒ 若直接写调用方的 g，调用方读到的是半成品，与"读到
+         * 自己没写过的旧值"不可区分（22 篇 §3.1）。 */
+        st = obj->gradient(x, n, gWork, obj->userData);
         if (st != XM_OK) {
-            /* 回调错误**原样传播**（01 篇 §6 禁吞错） */
+            /* 回调错误**原样传播**（01 篇 §6 禁吞错）；**不写 g / err** */
             return st;
         }
     } else {
         int64_t evals = 0;
-        const XmStatus st = xm::optim::ComplexStepGradient(obj, x, n, g, &evals);
+        /* 复步长逐分量写 gWork（中途失败 ⇒ 工作区半成品 ⇒ 调用方不受影响，P2） */
+        st = xm::optim::ComplexStepGradient(obj, x, n, gWork, &evals);
         if (st != XM_OK) {
             return st;
         }
     }
 
-    if (!xm::optim::AllFinite(g, n)) {
-        /* 运算中产生 NaN / Inf ⇒ 数值失效（03 篇 §5.1） */
+    if (!xm::optim::AllFinite(gWork, n)) {
+        /* 运算中产生 NaN / Inf ⇒ 数值失效（03 篇 §5.1）；**不写 g / err** */
         return XM_NUMERIC;
+    }
+
+    /* ── 最后一次性提交：所有失败点都在上面 ⇒ 此后不会再失败 ─────────────── */
+    for (int64_t i = 0; i < n; ++i) {
+        g[i] = gWork[i];
     }
 
     /* 误差界：双重未知（03 篇 §3.3 的"误差界未知"出口） */

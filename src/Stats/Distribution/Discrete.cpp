@@ -27,17 +27,34 @@
  *      **PTRS 的接受判据需要 ln(k!)**：本层自带 Stirling 展开（含 Bernoulli
  *      修正项）计算它，避免调用 L7 的 lgamma（实测约 7.5 µs/次，放进拒绝
  *      循环不可接受）。
+ *
+ *      **多项分布走"内部工作区算完 → 最后一次性提交"**（22 篇 §3.1 通则；26 篇
+ *      A-171 的 **P2**「循环内逐元素写、中途失败 ⇒ 半成品」）：逐类条件二项在
+ *      第 i 类失败时，前 i 类的计数**已经**算出来了 ⇒ 若直接写调用方的
+ *      `counts`，调用方读到的是**半成品**（前几类是新值、后几类是旧值）⇒ 与
+ *      "读到的是自己没写过的旧值"不可区分 ⇒ ⇒ 计数先落进**层内 Arena 工作区**，
+ *      全部成功后**一次性**复制给调用方 ⇒ **失败路径不写 `counts` / `err`**。
+ *      工作区长度 = `nvals`（**调用方给定** ⇒ 无可证上界）⇒ 走 Core 的作用域
+ *      Arena；申请量不可表示与分配失败取**同一码** `XM_OOM`（25 篇 §3 / 28 篇
+ *      D-45 ③：分配失败必须是正常返回码，不是进程终止）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、stats/generator、stats/distribution、
  *          stats/internal/xmi_fastmath、stats/internal/xmi_random、
  *          stats/internal/xmi_ziggurat
  *  导出:   XmStats_Bernoulli、XmStats_Binomial、XmStats_Poisson、
  *          XmStats_Multinomial
- *  不变量: ① 失败路径不写任何出参；
+ *  不变量: ① 失败路径不写任何出参（多项分布：计数在层内工作区算完才提交）；
  *          ② 同一发生器状态 + 同一参数 ⇒ 同一样本（逐位可复现）
  *  线程:   confined（状态由调用方持有）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  **XmStats_Multinomial 改走"内部工作区算完 → 最后一次性
+ *                        提交"**（22 篇 §3.1 通则；26 篇 A-171 的 **P2**）：各类计数
+ *                        先落进**层内 Arena 工作区**，全部成功后**一次性**复制给调用
+ *                        方的 `counts` ⇒ 失败路径**不写 `counts` / `err`**（此前逐类
+ *                        条件二项中途失败时，前几类的计数**已经**写进调用方的缓冲
+ *                        ⇒ 留下**半成品**）。公共面同步补 `@retval XM_OOM` 与
+ *                        `p_i > 1` 等漏列触发条件（**签名未变 ⇒ ABI 零漂移**）。
  *      2026-10-22  rev1  初版（W8-L8a：L8 离散分布族）
  *      2026-10-22  rev2  **修二项大参数路径的标准差**：原实现把
  *                        `sigma` 写成 `sqrt((n·p)·(n·(1−p)))`（= n·√(p(1−p))）
@@ -53,11 +70,14 @@
  *============================================================================*/
 #include "XMath/Stats/Distribution.h"
 
+#include "XMath/Core/Mem.h"
+
 #include "Stats/Internal/XmI_FastMath.hpp"
 #include "Stats/Internal/XmI_Random.hpp"
 #include "Stats/Internal/XmI_Ziggurat.hpp"
 
 #include <cmath>
+#include <cstdint>
 
 namespace xm {
 namespace stats {
@@ -219,6 +239,51 @@ int64_t BinomialNormal(XmStatsBitGenerator* bg, int64_t n, double p)
     return k;
 }
 
+/* ── 多项分布的**核心采样**：结果只写进调用方给的**内部工作区** work ───────────
+ * 分离的理由（22 篇 §3.1 通则；26 篇 A-171 的 **P2**「循环内逐元素写、中途失败
+ * ⇒ 半成品」）：逐类条件二项在第 i 类失败时，前 i 类的计数**已经**写进工作区 ⇒
+ * 工作区是半成品，但**工作区不是调用方的出参** ⇒ 公共入口可以整体丢弃它 ⇒
+ * 调用方的 `counts` 逐字节保持原值。**本函数绝不写调用方的任何出参。**
+ * @param[out] work    内部工作区（长度 nvals；成功时填满）
+ * @param[out] errAbs  归一化频率的数值误差上界（成功时写入）
+ * @return XmStatus 成功返回 XM_OK；失败时**不写 work 与 errAbs**。
+ */
+XmStatus MultinomialCore(XmStatsGenerator* g, int64_t n, const double* pvals, int64_t nvals,
+                          int64_t* work, double* errAbs)
+{
+    /* 逐类条件二项：第 i 类的条件概率 = p_i / 剩余概率质量 */
+    int64_t remaining = n;
+    double remainingMass = 1.0;
+    for (int64_t i = 0; i < nvals - 1; ++i) {
+        int64_t k = 0;
+        if (remainingMass > 0.0) {
+            const double cond = pvals[i] / remainingMass;
+            const XmStatus st = XmStats_Binomial(g, remaining, cond, &k);
+            if (st != XM_OK) {
+                return st;  ///< 失败不写工作区的其余槽（工作区整体作废）
+            }
+        }
+        work[i] = k;
+        remaining -= k;
+        remainingMass -= pvals[i];
+    }
+    work[nvals - 1] = remaining;
+
+    /* err 只含**数值误差**（归一化频率的舍入上界），不含抽样误差 */
+    double worst = 0.0;
+    if (n > 0) {
+        for (int64_t i = 0; i < nvals; ++i) {
+            const double freq = static_cast<double>(work[i]) / static_cast<double>(n);
+            const double half = Xm_UlpHalf(freq);
+            if (half > worst) {
+                worst = half;
+            }
+        }
+    }
+    *errAbs = worst;
+    return XM_OK;
+}
+
 } /* namespace */
 } /* namespace stats */
 } /* namespace xm */
@@ -333,6 +398,14 @@ XmStatus XmStats_Multinomial(XmStatsGenerator* g, int64_t n, const double* pvals
     if (nvals < 1) {
         return XM_BAD_PARAM;  ///< nvals < 1
     }
+    /* ★ 申请量的**溢出检查必须排在 pvals 遍历之前**：nvals 由调用方给定，若它大到
+     *   `nvals × 8` 在 size_t 上不可表示（> 2^61），那么"申请工作区"注定失败 ⇒ 与
+     *   "分配失败"取**同一码**（XM_OOM，XmI_SampleBuf.hpp 的同款理由）；而下面遍历
+     *   pvals 的循环会走 nvals 个元素 ⇒ 先判可表示性 ⇒ 不会拿着一个**注定失败**的
+     *   申请量去遍历调用方的概率数组。 */
+    if (nvals > static_cast<int64_t>(SIZE_MAX / sizeof(int64_t))) {
+        return XM_OOM;  ///< 申请量不可表示 ⇒ 与"分配失败"同码（**不写 counts / err**）
+    }
 
     double sum = 0.0;
     for (int64_t i = 0; i < nvals; ++i) {
@@ -348,38 +421,35 @@ XmStatus XmStats_Multinomial(XmStatsGenerator* g, int64_t n, const double* pvals
         return XM_BAD_PARAM;  ///< pvals 之和必须为 1（容差 1e-8）
     }
 
-    /* 逐类条件二项：第 i 类的条件概率 = p_i / 剩余概率质量 */
-    int64_t remaining = n;
-    double remainingMass = 1.0;
-    for (int64_t i = 0; i < nvals - 1; ++i) {
-        int64_t k = 0;
-        if (remainingMass > 0.0) {
-            const double cond = pvals[i] / remainingMass;
-            const XmStatus st = XmStats_Binomial(g, remaining, cond, &k);
-            if (st != XM_OK) {
-                return st;  ///< 失败不写出参
-            }
-        }
-        counts[i] = k;
-        remaining -= k;
-        remainingMass -= pvals[i];
+    /* ── 内部工作区：nvals 个 int64 的计数（层内临时数据走 Core 的作用域 Arena）──
+     * nvals 由**调用方**给定 ⇒ 无可证上界 ⇒ 申请量在 size_t 上不可表示时与
+     * "分配失败"取**同一码**（XM_OOM）⇒ 二者的可观测后果相同（拿不到工作区）。
+     * 分配失败 ⇒ XM_OOM（正常返回码，不是进程终止：25 篇 §3 / 28 篇 D-45 ③）。 */
+    XmArena* arena = nullptr;
+    (void)XmArena_Create(0, &arena);
+    if (arena == nullptr) {
+        return XM_OOM;  ///< Arena 未建成 ⇒ 分配失败（**不写 counts / err**）
     }
-    counts[nvals - 1] = remaining;
+    void* raw = nullptr;
+    XmStatus st = XmArena_Alloc(arena, static_cast<size_t>(nvals) * sizeof(int64_t), &raw);
+    if (!XM_SUCCEEDED(st)) {
+        XmArena_Destroy(arena);
+        return st;  ///< XM_OOM：工作区分配失败（**不写 counts / err**）
+    }
+    int64_t* work = static_cast<int64_t*>(raw);
 
-    /* err 只含**数值误差**（归一化频率的舍入上界），不含抽样误差 */
-    double worst = 0.0;
-    if (n > 0) {
+    double errAbs = 0.0;
+    st = xm::stats::MultinomialCore(g, n, pvals, nvals, work, &errAbs);
+    if (XM_SUCCEEDED(st)) {
+        /* ── 最后一次性提交：全部失败点都在上面 ⇒ 此后不会再失败 ───────────── */
         for (int64_t i = 0; i < nvals; ++i) {
-            const double freq = static_cast<double>(counts[i]) / static_cast<double>(n);
-            const double half = Xm_UlpHalf(freq);
-            if (half > worst) {
-                worst = half;
-            }
+            counts[i] = work[i];
         }
+        err->abs = errAbs;
+        err->rel = 0.0;
     }
-    err->abs = worst;
-    err->rel = 0.0;
-    return XM_OK;
+    XmArena_Destroy(arena);
+    return st;
 }
 
 } /* extern "C" */

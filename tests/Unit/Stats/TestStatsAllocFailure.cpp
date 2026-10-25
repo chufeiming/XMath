@@ -40,6 +40,12 @@
  *  线程:   单线程（单元层）；**不得并行**（`XmMem_SetAllocator` 是进程级写）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  **补"多项分布工作区分配失败"的断言**（22 篇 §3.1；26 篇
+ *                        A-171 的 **P2** 整改给 `XmStats_Multinomial` 引入了层内临时
+ *                        工作区 ⇒ **新增一条可达失败码** `XM_OOM` ⇒ 公共头的
+ *                        `@retval XM_OOM` 必须有在册断言支撑）⇒ 断言：失败分配器
+ *                        下该入口返回 `XM_OOM`、确实申请过分配、且计数与误差界出参
+ *                        **逐字节**未被改动。
  *      2026-10-23  rev1  初版（W23-L8：L8 动态内存与分配失败的处置，28 篇 D-45）
  *============================================================================*/
 #include "Framework/Case.h"
@@ -48,6 +54,8 @@
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
 #include "XMath/Stats/Descriptive.h"
+#include "XMath/Stats/Distribution.h"
+#include "XMath/Stats/Generator.h"
 #include "XMath/Stats/Test.h"
 
 #include <cmath>
@@ -130,6 +138,29 @@ bool SameBytes(const void* a, const void* b, size_t bytes)
     return std::memcmp(a, b, bytes) == 0;
 }
 
+/// 建一个已播种的分布层发生器（**默认分配器**下建好；本入口本身不分配）
+/// @note 多项分布的失败路径要用它 ⇒ 必须在**失败分配器生效之前**建好
+bool MakeGenerator(XmStatsGenerator* g)
+{
+    const uint64_t entropy[1] = {UINT64_C(0x2468ACE013579BDF)};
+    g->structSize = static_cast<uint32_t>(sizeof(XmStatsGenerator));
+    for (int i = 0; i < 3; ++i) {
+        g->reserved[i] = 0U;
+    }
+    g->bitgen.structSize = static_cast<uint32_t>(sizeof(XmStatsBitGenerator));
+    g->bitgen.kind = 0U;
+    for (int i = 0; i < 7; ++i) {
+        g->bitgen.reserved[i] = 0U;
+    }
+    for (int i = 0; i < 8; ++i) {
+        g->bitgen.state[i] = 0ULL;
+    }
+    for (int i = 0; i < 4; ++i) {
+        g->bitgen.aux[i] = 0ULL;
+    }
+    return XmStats_GeneratorCreate(g, XM_BITGEN_PCG64DXSM, entropy, 1U) == XM_OK;
+}
+
 /* ── 输入准备 ───────────────────────────────────────────────────────────── */
 
 /// 样本数据（20 个互异值 ⇒ 零方差不成立；KS 的 n = 20 ⇒ 不触发 `INCONCLUSIVE`）
@@ -187,7 +218,6 @@ void PrepareChiSpec(XmStatsChiSquareSpec* spec, int64_t binCount, const int64_t*
 }
 
 /* ── 基线读数（默认分配器下算出；供"还原后逐位比对"用） ─────────────────── */
-
 /// 各入口的基线读数
 struct Baseline {
     double qValue;        ///< 分位数
@@ -278,6 +308,11 @@ extern "C" int XmTest_StatsAllocFailure_Run(void)
     PrepareKsSpec(&ks, kSample, 20, XM_REFDIST_NORMAL, 0.05);
     XmStatsChiSquareSpec chi{};
     PrepareChiSpec(&chi, 3, kObserved, kExpected, 0, 0.05);
+
+    /* 发生器（**默认分配器**下建好；多项分布的失败路径要用它 ⇒ 必须在
+     *   失败分配器生效**之前**建好 —— 本入口本身不分配） */
+    XmStatsGenerator gen{};
+    c.Check(MakeGenerator(&gen), "基线：建立发生器（默认分配器下）");
 
     /* ── 1. 基线（**默认分配器**） ───────────────────────────────────────── */
     Baseline base;
@@ -412,6 +447,32 @@ extern "C" int XmTest_StatsAllocFailure_Run(void)
             XmErrBound err = XmErrBound_Abs(0.0);
             c.Status(XmStats_Quantile(&badView, 0.5, &out, &err), XM_OOM,
                      "分配失败 + NaN 样本 ⇒ 先报 XM_OOM（分配在内容守卫之前）");
+        }
+
+        /* 2.6 多项分布：内部工作区分配失败 ⇒ XM_OOM 且**不写任何出参**
+         *   （22 篇 §3.1；26 篇 A-171 的 **P2** 整改引入了这层临时缓冲 ⇒
+         *   它带来一条**新的**可达失败码 ⇒ 必须有在册断言钉住它，
+         *   否则公共头的 `@retval XM_OOM` 是**没有测试支撑**的承诺） */
+        {
+            const size_t attemptsBefore = policy.attempts;
+            const double pvals[3] = {0.2, 0.3, 0.5};
+            int64_t counts[3];
+            FillSentinel(counts, sizeof counts);
+            unsigned char countsSnap[sizeof counts];
+            std::memcpy(countsSnap, counts, sizeof countsSnap);
+            XmErrBound err;
+            FillSentinel(&err, sizeof err);
+            unsigned char errSnap[sizeof err];
+            std::memcpy(errSnap, &err, sizeof errSnap);
+
+            const XmStatus st = XmStats_Multinomial(&gen, 10, pvals, 3, counts, &err);
+
+            c.Status(st, XM_OOM, "分配失败 ⇒ XmStats_Multinomial 返回 XM_OOM");
+            c.Check(policy.attempts > attemptsBefore, "分配失败 ⇒ 多项分布确实申请过分配");
+            c.Check(SameBytes(countsSnap, counts, sizeof countsSnap),
+                    "XM_OOM 时多项分布的计数出参逐字节未被改动");
+            c.Check(SameBytes(errSnap, &err, sizeof errSnap),
+                    "XM_OOM 时多项分布的误差界逐字节未被改动");
         }
     }
 
