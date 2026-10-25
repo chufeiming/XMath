@@ -42,6 +42,27 @@ XMath — 工业级数学库内核引擎
    XmErrBound 误差界出参；形态不符者**全量列出来**（一行一个，**不截断**；
    不许静默漏测）。
 
+   **f32 档档位（rev4 补）**：本门禁**同时**测量 **f64 档**与 **f32 档**公共入口。
+   ① **f32 档的值位串用 8 位十六进制**（f32 位模式 32 位 = 8 个 hex 字符）；f32 档的
+      **值出参**是 float，而**误差界出参**（XmErrBound）与**f64 参考值**仍是 double
+      ⇒ 那两项仍用 16 位十六进制（dump 自描述：字段名即宽度）。
+   ② **f32 与 f64 两档同源**：f32 档入口与 f64 档入口**成对存在**（如
+      `XmSpecial_Sin` / `XmSpecial_SinF`）⇒ 门禁**不**把 f32 当成"另一个独立函数
+      各自比基线"，而是**在同一个输入上**同时调用 f64 档兄弟入口，把它的 double
+      结果**正确舍入到 f32**（单次舍入、平局取偶；Python 侧用精确有理数**独立**
+      实现，不复用被测代码）作为 f32 档结果的**参考值**⇒ 逐点判据 =
+      「f32 位模式 == 参考位模式，或相差 ≤ 1 ulp32」。
+   ③ **为什么容得下 1 ulp32**：公开头声明「双重舍入（f64→f32）会在 f32 全域上
+      产生约 2^-29 概率的错舍入」⇒ 「位模式恒等」在**全域上不成立**⇒ 逐位恒等
+      会**假红**⇒ 逐点硬判据取 **≤ 1 ulp32**；另加**偏离预算**（Δ>0 的点数上限）
+      抓「系统性 1 ulp 偏差」（那类缺陷逐点都只是 1 ulp，逐点判据看不见）。
+   ④ **静默丢弃必须消除**：rev3 之前 `discover()` 用「形参里有没有 double」判
+      「是不是数值入口」⇒ **带 float 形参的 f32 档入口被判 False 并被 `continue`
+      静默丢弃**（2026-10-25 实测：公共头里 20 个 f32 档入口，**测量面 0 个、
+      形态不支持清单 0 个** ⇒ 两处都没有 ⇒ 静默漏测）⇒ 与盒式头「形态不符者
+      **全量列出来**（不许静默漏测）」直接冲突 ⇒ rev4 改为：**f32 档入口要么进
+      测量面，要么进「形态不支持」清单**（全量列出），**两者都不许静默跳过**。
+
    **探针编译关警告（-w）**：探针是一次性临时产物，警告归门禁 G1 管；本门禁只
    关心位模式，警告噪音会淹没报告。
 
@@ -70,7 +91,13 @@ XMath — 工业级数学库内核引擎
         （不把"两份构型不一致"的状态固化成基线）；且**全部校验通过后才落盘**
         （判红档里**不改**版本化资产）；
         4) 探针输入集固定（常量 + 定种子伪随机），**不使用任何系统随机源**；
-        5) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
+        5) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）；
+        6) **f64 档与 f32 档是两条独立的测量流**（两个探针、两个基线集）：f64 档
+        的基线文件与 dump 格式**逐字节不变**（rev4 不许动 f64 路径）；
+        7) **f32 档入口不许静默丢弃**：已实现的 f32 档入口要么进 f32 测量面、
+        要么进「形态不支持」清单（**全量列出**）；
+        8) **f32 基线只写于「合规比对通过 ∧ f32 同源比对通过」**：f32 档有系统性
+        偏差时**拒绝**把结果固化成基线（否则会把缺陷拍成"标准答案"）。
 线程:   单线程（离线工具）
 变更:
    2026-10-20  rev1  初版（G8）：探针生成/构建/比对/基线/允许清单/自测全链路。
@@ -79,6 +106,16 @@ XMath — 工业级数学库内核引擎
    2026-10-24  rev3  复核整改：写盘移到**全部校验通过之后**（判红档不改资产）、
                   自测补齐「只读 + 无差异」格（杀死 n_kept==0 变异）、删除死代码
                   decide_baseline、形态不支持清单**全量列出**、盒式头与实现对齐。
+   2026-10-25  rev4  补 f32 测量面（D-104 ②）：① 消除静默丢弃——f32 档入口不再
+                  被 `continue` 跳过，改为「进测量面」或「进形态不支持清单（全量
+                  列出）」；② f32 档值位串改 **8 位十六进制**，f64 档保持 **16 位**
+                  （**f64 路径逐字节不变**，旧基线不受影响）；③ 新增「f32 与 f64
+                  两档同源」判据——同一输入上同时调 f64 兄弟入口，把其 double 结果
+                  **正确舍入到 f32** 作参考，逐点判据「相等或 ≤ 1 ulp32」，另加
+                  偏离预算抓系统性 1 ulp 偏差；④ f32 走**独立探针 + 独立基线集**
+                  （docs/BITWISE/f32-*.txt），f32 探针构建失败**不牵连** f64 测量；
+                  ⑤ f32 允许差异清单独立成文件；⑥ 自测补 f32 三类对照 + 变异自证
+                  + f32 正确舍入已知答案。
 ==============================================================================*/
 """
 
@@ -86,6 +123,7 @@ import argparse
 import contextlib
 import difflib
 import fnmatch
+import fractions
 import io
 import os
 import platform
@@ -116,7 +154,34 @@ EXIT_USAGE = 3
 
 # 允许差异清单与基线目录（相对仓库根，正斜杠）。
 ALLOW_REL = "tools/gates/bitwise-allow.txt"
+F32_ALLOW_REL = "tools/gates/bitwise-f32-allow.txt"
 BASELINE_REL = "docs/BITWISE"
+
+# ── f32 档（rev4）───────────────────────────────────────────────────────────
+#
+# **为什么要 f32 独立一档**：f64 档走 DdToDouble、f32 档走 DdToFloat ⇒ 两条路径
+#   的末位行为**不同**⇒ 同一个缺陷只在一档出现（实测：f32 档的 DdToFloat 错了
+#   49.4% 的 f32 点，而 f64 档**位级基线全绿**）⇒ ⇒ f32 档必须**独立测量**。
+#
+# **f32 允许差异清单单独成文件**：f64 档的豁免**不自动覆盖** f32 档 ⇒ f32 档的
+#   豁免必须**单独登记**（否则 f64 档的一条宽 glob 会静默地把 f32 档也豁免掉）。
+F32_BASELINE_NAMES = {"A": "f32-opt1-strict", "B": "f32-opt3-strict",
+                      "C": "f32-opt3-fma"}
+
+# **f32 开关（自测用）**：置 False 等价于「把 f32 支持从门禁里拿掉」这个变异 ⇒
+#   自测用它证明「门禁真的在测 f32」（变异后读数**必须变化**）。
+#   ⚠ 生产路径恒为 True；它存在的唯一理由是让变异自证能跑在**真实实现**上。
+ENABLE_F32 = True
+
+# **f32 同源比对的偏离预算**（Δ>0 ulp32 的点数上限）。
+#
+# 依据：公开头 `include/XMath/Special/Elementary.h` 声明「双重舍入（f64→f32）
+#   会在 f32 全域上产生约 2^-29 概率的错舍入」⇒ 单点偏离的**期望**概率 2^-29 ⇒
+#   n=90 时的期望命中数 ≈ 1.6e-7 ⇒ 取 2^-20 作阈值（= 2^9 倍余量）⇒ 预算
+#   = max(1, floor(n × 2^-20)) = 1（n=90 时）。
+# 「至少 1」的含义：容得下**一处**双重舍入命中，但**不容忍**系统性 1 ulp 偏差
+#   （那类缺陷命中 ~50% 的点 ⇒ 远超预算 ⇒ 必被抓）。
+F32_DEVIATION_BUDGET_EXP = -20
 
 # 构型表：A/B 是合规比对的两端，C 是 FMA 对照（不参与合规判定）。
 CONFIG_KEYS = ("A", "B", "C")
@@ -163,6 +228,7 @@ CPP_EXTS = (".cpp", ".cc", ".cxx")
 HDR_EXTS = (".h", ".hpp", ".hh")
 
 DOUBLE_TYPES = ("double", "XmReal")
+FLOAT_TYPES = ("float",)
 INT_TYPES = ("int", "int32_t", "uint32_t", "int64_t", "uint64_t",
              "long", "unsigned", "size_t", "bool")
 
@@ -235,7 +301,8 @@ def mask_code(text: str) -> str:
 class Param(NamedTuple):
     """一个形参的分类结果。"""
 
-    kind: str        # double_in / double_out / err / int_in / unsupported
+    kind: str        # double_in / double_out / float_in / float_out / err /
+                     # int_in / unsupported
     name: str
     base: str
 
@@ -260,9 +327,36 @@ class Candidate(NamedTuple):
     def n_double_out(self) -> int:
         return len([p for p in self.params if p.kind == "double_out"])
 
+    @property
+    def n_float_in(self) -> int:
+        return len([p for p in self.params if p.kind == "float_in"])
+
+    @property
+    def n_float_out(self) -> int:
+        return len([p for p in self.params if p.kind == "float_out"])
+
+    @property
+    def n_int_in(self) -> int:
+        return len([p for p in self.params if p.kind == "int_in"])
+
+    @property
+    def is_f32(self) -> bool:
+        """该入口是不是 **f32 档**（有 float 形参）。"""
+        return self.n_float_in > 0 or self.n_float_out > 0
+
+    @property
+    def precision(self) -> str:
+        """档位标签：f32 / f64。混合档（既有 double 又有 float）在 discover 里
+        会被判为形态不支持 ⇒ 不会进测量面 ⇒ 不会走到这里。"""
+        return "f32" if self.is_f32 else "f64"
+
 
 def classify_param(text: str) -> Param:
-    """把一个形参文本归类。"""
+    """把一个形参文本归类。
+
+    **f32 档形参（rev4）**：`float` 形参归 float_in / float_out ⇒ f32 档入口
+    不再被「有没有 double」这一条判据排除（那正是静默丢弃的根因）。
+    """
     raw = text.strip()
     if not raw:
         return Param("unsupported", "", "")
@@ -276,11 +370,15 @@ def classify_param(text: str) -> Param:
     if ptr:
         if base in DOUBLE_TYPES:
             return Param("double_out", name, base)
+        if base in FLOAT_TYPES:
+            return Param("float_out", name, base)
         if base == "XmErrBound":
             return Param("err", name, base)
         return Param("unsupported", name, base)
     if base in DOUBLE_TYPES:
         return Param("double_in", name, base)
+    if base in FLOAT_TYPES:
+        return Param("float_in", name, base)
     if base in INT_TYPES:
         return Param("int_in", name, base)
     return Param("unsupported", name, base)
@@ -335,6 +433,17 @@ def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None
 
     **集合类判据按新集合判断**：公共头集合本身是测量面的一半，已消失的公共头
     不进集合（它已经不在那棵树里了）。
+
+    ★ **不许静默丢弃（rev4 修）**：旧写法用「形参里有没有 double」判「是不是
+    数值入口」⇒ **带 float 形参的 f32 档入口被判 False** ⇒ `if not numeric:
+    continue` 把它们**静默丢掉**（2026-10-25 实测：公共头里 20 个 f32 档入口，
+    测量面 0 个、形态不支持清单 0 个 ⇒ 两处都没有 ⇒ 静默漏测）⇒ 与盒式头
+    「形态不符者**全量列出来**（不许静默漏测）」直接冲突。
+    ⇒ 现在 `numeric` **同时**认 double 与 float 形参 ⇒ f32 档入口只可能落在
+    **两处之一**：进测量面（形态合规）或进「形态不支持」清单（形态不合规），
+    **两者都不许静默跳过**。
+    ⇒ `ENABLE_F32=False`（自测用的「拿掉 f32 支持」变异）⇒ f32 档入口全部落到
+    「形态不支持」清单 ⇒ **可见但不被测量** ⇒ 读数必然变化 ⇒ 变异被杀死。
     """
     if cache is None:
         cache = new_cache()
@@ -361,13 +470,24 @@ def discover(root: str, cache: Optional[xmfs.XmSourceCache] = None
             ret = rm.group(1) if rm else ""
             params = tuple(classify_param(p) for p in m.group(2).split(","))
             cand = Candidate(name=name, header=rel_inc, ret=ret, params=params)
-            numeric = any(p.kind in ("double_in", "double_out") for p in params)
-            # 可探测形态：03 篇 §8.1 的规范形态——XmStatus 返回、恰好一个 double
-            # 值出参、至少一个 double 入参、可选一个 XmErrBound 误差界出参。
-            shape_ok = (ret == "XmStatus" and cand.n_double_out == 1
-                        and cand.n_double_in >= 1
-                        and len([p for p in params if p.kind == "err"]) <= 1
-                        and all(p.kind != "unsupported" for p in params))
+            # ★ 「是不是数值入口」：double **或** float 形参都算（rev4 修静默丢弃）
+            numeric = any(p.kind in ("double_in", "double_out",
+                                      "float_in", "float_out") for p in params)
+            # 可探测形态：03 篇 §8.1 的规范形态——XmStatus 返回、恰好一个**同档**
+            # 值出参、至少一个**同档**入参、可选一个 XmErrBound 误差界出参。
+            # ★ **不得混档**：一个入口若同时有 double 与 float 形参 ⇒ 两档都不合
+            #   规 ⇒ 归「形态不支持」（**列出来**），不许塞进任一档凑数。
+            n_err = len([p for p in params if p.kind == "err"])
+            no_unsupported = all(p.kind != "unsupported" for p in params)
+            shape_f64 = (ret == "XmStatus" and cand.n_double_out == 1
+                         and cand.n_double_in >= 1
+                         and cand.n_float_in == 0 and cand.n_float_out == 0
+                         and n_err <= 1 and no_unsupported)
+            shape_f32 = (ENABLE_F32 and ret == "XmStatus" and cand.n_float_out == 1
+                         and cand.n_float_in >= 1
+                         and cand.n_double_in == 0 and cand.n_double_out == 0
+                         and n_err <= 1 and no_unsupported)
+            shape_ok = shape_f64 or shape_f32
             if not numeric:
                 continue
             if not shape_ok:
@@ -393,6 +513,158 @@ def splitmix64(state: int) -> Tuple[int, int]:
 def f64_bits(x: float) -> int:
     """double 的 64 位位模式（小端序打包，跨平台一致）。"""
     return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+
+# ── f32 位模式与「正确舍入到 f32」（rev4）──────────────────────────────────
+#
+# ★ **为什么要自己实现**：本门禁要判「f32 档结果 == f64 档结果**正确舍入到
+#   f32**」⇒ 参考值必须**独立于被测代码**⇒ 不能用「先转 float 再看位模式」这种
+#   双重舍入路径（那正是公开头声明的全域 ~2^-29 错舍入的来源）⇒ 这里用
+#   **精确有理数 + 整数运算**做**单次**舍入（平局取偶）。
+# ★ **为什么不用 struct.pack('f')**：那是 C 的 (float)double 转换，行为依赖
+#   平台/libm ⇒ 不是「可复核的参考」⇒ 自证无法钉住 ⇒ 改用纯整数有理数算术。
+
+F32_SIGN = 0x80000000
+F32_INF = 0x7F800000
+F32_QUIET_NAN = 0x7FC00000
+F32_MAX = 0x7F7FFFFF
+F32_MIN_NORMAL = 0x00800000
+
+
+def f64_bits_to_fraction(bits: int) -> Optional[fractions.Fraction]:
+    """f64 位模式 -> 精确有理数；Inf / NaN 返回 None。"""
+    sign = -1 if (bits >> 63) else 1
+    exp = (bits >> 52) & 0x7FF
+    man = bits & ((1 << 52) - 1)
+    if exp == 0x7FF:
+        return None                            # Inf / NaN 不是有限有理数
+    if exp == 0:
+        if man == 0:
+            return fractions.Fraction(0)
+        val = fractions.Fraction(man, 1 << 1074)
+    else:
+        val = fractions.Fraction(man + (1 << 52)) * fractions.Fraction(2) ** (exp - 1075)
+    return -val if sign < 0 else val
+
+
+def _odd_int_exp(fr: fractions.Fraction) -> Tuple[int, int]:
+    """Fraction -> (M, E)，值 = M * 2^E，M 为**奇**整数（fr != 0）。"""
+    num, den = fr.numerator, fr.denominator
+    e = 0
+    while den % 2 == 0:
+        den //= 2
+        e += 1
+    assert den == 1, "分母必须是 2 的幂（IEEE 二进分数）"
+    m = num
+    ex = -e
+    while m % 2 == 0:
+        m //= 2
+        ex += 1
+    return m, ex
+
+
+def f64_bits_to_f32_bits(bits: int) -> int:
+    """f64 位模式 -> **正确舍入到 f32** 的位模式（单次舍入，平局取偶）。
+
+    契约（写死并由自测的已知答案钉住）：
+      * ±Inf -> 同号 ±Inf（0x7F800000 / 0xFF800000）；
+      * NaN   -> 同号**安静 NaN**（0x7FC00000 / 0xFFC00000），**丢弃 payload**
+        （payload 不可移植 ⇒ 跨平台不可复现 ⇒ 不进位级基线）；
+      * 有限值上溢 -> 同号 ±Inf（round-to-nearest 溢出到无穷）；
+      * 有限值下溢 -> ±0 或次正规数（平局取偶）；
+      * ±0 -> 同号 ±0（**不**把 -0 归一成 +0）。
+    """
+    sign = (bits >> 63) << 31
+    exp = (bits >> 52) & 0x7FF
+    man = bits & ((1 << 52) - 1)
+    if exp == 0x7FF:
+        if man == 0:
+            return sign | F32_INF
+        return sign | F32_QUIET_NAN
+    val = f64_bits_to_fraction(bits)
+    if val is None or val == 0:
+        return sign
+    neg = val < 0
+    av = -val if neg else val
+    m, ex = _odd_int_exp(av)
+    # 无偏指数 E：值 = M * 2^ex，M 有 L 位 ⇒ 值 ∈ [2^(ex+L-1), 2^(ex+L))
+    L = m.bit_length()
+    e_unbiased = ex + L - 1
+    if e_unbiased > 127:
+        return sign | F32_INF                 # 上溢 -> 无穷
+    if e_unbiased >= -126:
+        # 正规数：取 24 位有效数（平局取偶）
+        shift = L - 24
+        if shift > 0:
+            q = m >> shift
+            rem = m - (q << shift)
+            half = 1 << (shift - 1)
+            if rem > half or (rem == half and (q & 1)):
+                q += 1
+            if q == (1 << 24):
+                q >>= 1
+                e_unbiased += 1
+                if e_unbiased > 127:
+                    return sign | F32_INF
+        else:
+            q = m << (-shift)
+        return sign | ((e_unbiased + 127) << 23) | (q - (1 << 23))
+    # 次正规数：格点 2^-149
+    sh = ex + 149
+    if sh >= 0:
+        q = m << sh
+    else:
+        s = -sh
+        q = m >> s
+        rem = m - (q << s)
+        half = 1 << (s - 1)
+        if rem > half or (rem == half and (q & 1)):
+            q += 1
+    if q >= (1 << 23):
+        return sign | F32_MIN_NORMAL          # 进位到最小正规数
+    return sign | q
+
+
+def f32_bits(x: float) -> int:
+    """double 值 -> 正确舍入到 f32 的位模式（供**输入**生成用）。"""
+    return f64_bits_to_f32_bits(f64_bits(x))
+
+
+def is_f32_nan(bits: int) -> bool:
+    """该 f32 位模式是不是 NaN。"""
+    return (bits & 0x7F800000) == 0x7F800000 and (bits & 0x007FFFFF) != 0
+
+
+def f32_ordinal(bits: int) -> int:
+    """f32 位模式 -> 单调整数序（负数取负的幅值）。
+
+    为什么这样映射：浮点位模式的**幅值序**在同号内与整数码同序 ⇒ 差值即
+    ulp 距离；跨号时符号相反 ⇒ 距离必然巨大 ⇒ 正确地判为「差很远」。
+    ±0 都映射到 0 ⇒ ±0 之间的距离是 0（正确：它们数值相等）。
+    """
+    mag = bits & 0x7FFFFFFF
+    return -mag if (bits >> 31) else mag
+
+
+def f32_ulp_distance(a: int, b: int) -> Optional[int]:
+    """两个 f32 位模式的 ulp 距离；任一为 NaN 则不可比 => None。"""
+    if is_f32_nan(a) or is_f32_nan(b):
+        return None
+    return abs(f32_ordinal(a) - f32_ordinal(b))
+
+
+def decide_f32_deviation_budget(n_pairs: int) -> int:
+    """f32 同源比对的**偏离预算**（Δ>0 ulp32 的点数上限）。
+
+    依据：公开头 `include/XMath/Special/Elementary.h` 声明「双重舍入（f64→f32）
+    会在 f32 全域上产生约 2^-29 概率的错舍入」⇒ 单点偏离的期望概率 2^-29 ⇒
+    阈值取 2^-20（= 2^9 倍余量）⇒ 预算 = max(1, floor(n × 2^-20))。
+    「至少 1」：容得下**一处**双重舍入命中（n=90 时期望 1.6e-7），但**不容忍**
+    系统性 1 ulp 偏差（那类缺陷命中 ~50% 的点 ⇒ 远超预算 ⇒ 必被抓）。
+    """
+    if n_pairs <= 0:
+        return 0
+    return max(1, int(n_pairs * (2.0 ** F32_DEVIATION_BUDGET_EXP)))
 
 
 def random_values(seed: int, count: int) -> List[float]:
@@ -443,14 +715,81 @@ def arg_tuples(cand: Candidate) -> List[List[int]]:
     return out
 
 
+# ── f32 档的输入集与调用元组（rev4）────────────────────────────────────────
+
+def float_inputs(cand: Candidate, t_index: int, seed_name: str) -> List[int]:
+    """第 t_index 个调用元组里，各 **float** 入参的 32 位位模式。
+
+    `seed_name`：PRNG 的种子名。**成对入口用 f64 兄弟的名字**⇒ f32 档与 f64 档
+    采样**同一批点**（f32 档先把点舍入到 f32）⇒ 「两档同源」在原始 dump 里
+    也看得见（不是两套互不相干的随机点）。
+    """
+    n = cand.n_float_in
+    if t_index == 0:
+        return [f32_bits(CONST_INPUTS[j % len(CONST_INPUTS)]) for j in range(n)]
+    if t_index <= N_RANDOM_TUPLES:
+        seed = PRNG_SEED ^ zlib.crc32(seed_name.encode("utf-8"))
+        rnd = random_values(seed, N_RANDOM_TUPLES * n)
+        base = (t_index - 1) * n
+        return [f32_bits(rnd[base + j]) for j in range(n)]
+    # 末位元组：NaN 入参（03 篇 §5.1 要求判坏参数，路径必须是确定的）
+    return [f32_bits(NAN_INPUT if j == 0 else 1.0) for j in range(n)]
+
+
+def arg_tuples32(cand: Candidate, seed_name: str) -> List[List[int]]:
+    """f32 档入口的全部调用元组（float 入参给 32 位位模式，int 入参给整数值）。"""
+    out: List[List[int]] = []
+    n_tuples = 1 + N_RANDOM_TUPLES + 1
+    for t in range(n_tuples):
+        flt = float_inputs(cand, t, seed_name)
+        args: List[int] = []
+        f_idx = 0
+        i_idx = 0
+        for p in cand.params:
+            if p.kind == "float_in":
+                args.append(flt[f_idx])
+                f_idx += 1
+            elif p.kind == "int_in":
+                args.append((i_idx + t) % 4)
+                i_idx += 1
+        out.append(args)
+    return out
+
+
+def sibling_of(cand: Candidate, cands64: Dict[str, Candidate]) -> Optional[Candidate]:
+    """f32 档入口的 **f64 档兄弟入口**（命名约定：去掉结尾的 'F'）。
+
+    判据：兄弟存在 ∧ double 入参个数 == float 入参个数 ∧ int 入参个数相同 ∧
+    兄弟是「单 double 值出参」⇒ 才能在**同一个输入**上对照。
+    找不到兄弟 ⇒ 该 f32 入口**仍然进测量面**（测跨构型位级可复现），只是
+    **没有同源参考**⇒ 门禁会**把它列出来**（不许静默）。
+    """
+    if not cand.name.endswith("F"):
+        return None
+    sib = cands64.get(cand.name[:-1])
+    if sib is None:
+        return None
+    if sib.n_double_in != cand.n_float_in:
+        return None
+    if sib.n_int_in != cand.n_int_in:
+        return None
+    if sib.n_double_out != 1:
+        return None
+    return sib
+
+
 # ── 探针源码生成 ───────────────────────────────────────────────────────────
 
 def gen_probe(cands: Sequence[Candidate]) -> str:
-    """生成探针源码（现场生成到临时目录，**绝不写仓库内**）。
+    """生成 **f64 档**探针源码（现场生成到临时目录，**绝不写仓库内**）。
+
+    ★ **只取 f64 档候选**（rev4）：f32 档走**独立的探针**（gen_probe32）⇒ ⇒
+    本函数产出的源码与 dump **逐字节不变**（f64 路径零回归的硬保证）。
 
     位模式一律 memcpy 到 uint64_t 再按 %016llx 打印（**不用 %a**：%a 的实现差异
     比我们要测的东西还大）。
     """
+    cands = [c for c in cands if not c.is_f32]
     heads: List[str] = []
     for c in cands:
         if c.header not in heads:
@@ -549,6 +888,171 @@ def gen_probe(cands: Sequence[Candidate]) -> str:
             else:
                 out.append("        xm_emit(\"%s\", %s, %d, static_cast<int>(st), &v);"
                            % (c.name, a_ref, len(args)))
+            out.append("    }")
+    out.append("    return 0;")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def gen_probe32(cands32: Sequence[Candidate],
+                cands64: Dict[str, Candidate]) -> str:
+    """生成 **f32 档**探针源码（独立 TU、独立可执行文件）。
+
+    ★ **为什么独立于 f64 探针**（两条理由，都是硬的）：
+      ① **f64 dump 零扰动**：f64 探针的源码与 dump 逐字节不变 ⇒ 旧基线不受影响；
+      ② **故障隔离**：f32 入口若在某个输入上崩溃 / 构建失败，**不得**拖垮 f64
+      测量（否则新增一个档位就会把旧档位的覆盖也弄没）。
+
+    ★ **dump 行格式**（字段名即宽度，自描述）：
+        <函数名>|<入参位模式 8 位十六进制,逗号分隔>|st=<状态码>
+        |v=<f32 值 8 位十六进制>|a=<误差界 abs 16 位>|r=<误差界 rel 16 位>
+        |ref=<f64 兄弟入口在同一输入上的 double 结果 16 位 | NA>
+      `v` / `a` / `r` 只在 st==XM_OK 时出现（与 f64 探针同口径）。
+      `ref` 是**同源参考**：f64 档兄弟入口在**同一个 f32 输入**上的 double 结果
+      ⇒ 门禁在 Python 侧把它**正确舍入到 f32**（单次舍入）后与 `v` 比对。
+    """
+    heads: List[str] = []
+    for c in cands32:
+        if c.header not in heads:
+            heads.append(c.header)
+    sibs: Dict[str, Optional[Candidate]] = {}
+    for c in cands32:
+        sib = sibling_of(c, cands64)
+        sibs[c.name] = sib
+        if sib is not None and sib.header not in heads:
+            heads.append(sib.header)
+    has_err = any(c.has_err for c in cands32)
+    out: List[str] = []
+    out.append("// 自动生成（tools/gates/bitwise.py，门禁 G8 f32 档）：请勿手改。")
+    out.append("// 输入集固定：常量 + 定种子伪随机；f32 位模式以 8 位十六进制常量内嵌。")
+    out.append("#include <cstdint>")
+    out.append("#include <cstdio>")
+    out.append("#include <cstring>")
+    out.append("")
+    out.append("#ifndef XM_OK")
+    out.append("#define XM_OK 0")
+    out.append("#endif")
+    out.append("")
+    for h in heads:
+        out.append('#include "%s"' % h)
+    out.append("")
+    out.append("namespace {")
+    out.append("inline uint64_t xm_bits64(double v)")
+    out.append("{")
+    out.append("    uint64_t u = 0;")
+    out.append("    std::memcpy(&u, &v, sizeof u);")
+    out.append("    return u;")
+    out.append("}")
+    out.append("inline uint32_t xm_bits32(float v)")
+    out.append("{")
+    out.append("    uint32_t u = 0;")
+    out.append("    std::memcpy(&u, &v, sizeof u);")
+    out.append("    return u;")
+    out.append("}")
+    out.append("inline float xm_from32(uint32_t u)")
+    out.append("{")
+    out.append("    float v = 0.0f;")
+    out.append("    std::memcpy(&v, &u, sizeof v);")
+    out.append("    return v;")
+    out.append("}")
+    out.append("inline void xm_emit32(const char* fn, const uint32_t* a, int n, int st,")
+    out.append("                     const float* v, const double* ea, const double* er,")
+    out.append("                     const double* v64, int st64)")
+    out.append("{")
+    out.append("    std::printf(\"%s|\", fn);")
+    out.append("    for (int i = 0; i < n; ++i) {")
+    out.append("        if (i > 0) { std::printf(\",\"); }")
+    out.append("        std::printf(\"%08x\", a[i]);")
+    out.append("    }")
+    out.append("    std::printf(\"|st=%d\", st);")
+    out.append("    if (st == XM_OK) {")
+    out.append("        std::printf(\"|v=%08x\", xm_bits32(*v));")
+    out.append("        if (ea != 0) {")
+    out.append("            std::printf(\"|a=%016llx|r=%016llx\",")
+    out.append("                        static_cast<unsigned long long>(xm_bits64(*ea)),")
+    out.append("                        static_cast<unsigned long long>(xm_bits64(*er)));")
+    out.append("        }")
+    out.append("    }")
+    out.append("    if (v64 != 0 && st64 == XM_OK) {")
+    out.append("        std::printf(\"|ref=%016llx\", static_cast<unsigned long long>(xm_bits64(*v64)));")
+    out.append("    } else {")
+    out.append("        std::printf(\"|ref=NA\");")
+    out.append("    }")
+    out.append("    std::printf(\"\\n\");")
+    out.append("}")
+    out.append("}  // namespace")
+    out.append("")
+    out.append("int main()")
+    out.append("{")
+    for c in cands32:
+        sib = sibs[c.name]
+        seed_name = sib.name if sib is not None else c.name
+        for t_index, args in enumerate(arg_tuples32(c, seed_name)):
+            out.append("    // %s #%d" % (c.name, t_index))
+            out.append("    {")
+            if args:
+                vals = ", ".join("0x%08xU" % v for v in args)
+                out.append("        const uint32_t a[%d] = { %s };" % (len(args), vals))
+                a_ref = "a"
+            else:
+                a_ref = "0"
+            out.append("        float v = -1.0f;")
+            if c.has_err:
+                out.append("        XmErrBound e; e.abs = -1.0; e.rel = -1.0;")
+                err_args = "&e.abs, &e.rel"
+            elif has_err:
+                # 该函数没有误差界出参，但本 TU 用了带误差界的 emit => 给一个哨兵。
+                out.append("        XmErrBound e0; e0.abs = -1.0; e0.rel = -1.0;")
+                err_args = "0, 0"
+            else:
+                err_args = "0, 0"
+            # 本函数自己的调用：float 入参 / float 值出参。
+            call_args: List[str] = []
+            float_pos: List[int] = []
+            int_pos: List[int] = []
+            arg_vals: List[int] = []
+            for p in c.params:
+                if p.kind == "float_in":
+                    float_pos.append(len(arg_vals))
+                    call_args.append("xm_from32(a[%d])" % len(arg_vals))
+                    arg_vals.append(0)
+                elif p.kind == "int_in":
+                    int_pos.append(len(arg_vals))
+                    call_args.append("%d" % args[len(arg_vals)])
+                    arg_vals.append(0)
+                elif p.kind == "float_out":
+                    call_args.append("&v")
+                elif p.kind == "err":
+                    call_args.append("&e" if c.has_err else "&e0")
+            out.append("        XmStatus st = %s(%s);" % (c.name, ", ".join(call_args)))
+            # 同源参考：f64 档兄弟入口，在**同一个 f32 输入**上再算一遍。
+            if sib is not None:
+                out.append("        double v64 = -1.0;")
+                if sib.has_err:
+                    out.append("        XmErrBound e64; e64.abs = -1.0; e64.rel = -1.0;")
+                    sib_err = "&e64"
+                else:
+                    sib_err = "0"
+                sib_args: List[str] = []
+                f_i = 0
+                i_i = 0
+                for p in sib.params:
+                    if p.kind == "double_in":
+                        sib_args.append("(double)xm_from32(a[%d])" % float_pos[f_i])
+                        f_i += 1
+                    elif p.kind == "int_in":
+                        sib_args.append("%d" % args[int_pos[i_i]])
+                        i_i += 1
+                    elif p.kind == "double_out":
+                        sib_args.append("&v64")
+                    elif p.kind == "err":
+                        sib_args.append(sib_err)
+                out.append("        XmStatus st64 = %s(%s);" % (sib.name, ", ".join(sib_args)))
+                ref_expr = "&v64, static_cast<int>(st64)"
+            else:
+                ref_expr = "0, 0"
+            out.append("        xm_emit32(\"%s\", %s, %d, static_cast<int>(st), &v, %s, %s);"
+                       % (c.name, a_ref, len(args), err_args, ref_expr))
             out.append("    }")
     out.append("    return 0;")
     out.append("}")
@@ -674,6 +1178,10 @@ class BuildResult(NamedTuple):
     asm_text: str
     commands: List[str]
     log: str
+    # ── rev4：f32 档（**独立探针**；失败**不牵连** f64 测量）──────────────
+    ok32: bool = False
+    lines32: Sequence[str] = ()
+    log32: str = ""
 
 
 def find_asm(directory: str) -> str:
@@ -691,8 +1199,16 @@ def find_asm(directory: str) -> str:
 
 
 def build_config(root: str, tmp: str, key: str, comp: Compiler,
-                 srcs: Sequence[str], probe_text: str) -> BuildResult:
-    """构建一个构型：canary（自证）+ 库源文件 + 探针，跑出 dump。"""
+                 srcs: Sequence[str], probe_text: str,
+                 probe_text32: str = "") -> BuildResult:
+    """构建一个构型：canary（自证）+ 库源文件 + 探针，跑出 dump。
+
+    ★ **rev4：两个探针**：`probe_text`（f64 档）与 `probe_text32`（f32 档）
+      **各自独立编译、链接、运行**（共用同一批库目标文件）⇒
+      ① f64 dump 的内容与行序**零扰动**；
+      ② **f32 探针构建失败或运行崩溃不牵连 f64 测量**（否则新增一个档位就会
+      把旧档位的覆盖也一起弄没——那正是本单要消除的那类盲区）。
+    """
     cfg_dir = os.path.join(tmp, "cfg_%s" % key)
     os.makedirs(cfg_dir, exist_ok=True)
     inc = os.path.join(root, "include")
@@ -775,7 +1291,44 @@ def build_config(root: str, tmp: str, key: str, comp: Compiler,
     if rc != 0:
         return BuildResult(False, [], obj_sizes, asm_text, commands, out)
     lines = [ln for ln in out.split("\n") if ln.strip()]
-    return BuildResult(True, lines, obj_sizes, asm_text, commands, out)
+
+    # ── ⑥ f32 档探针（rev4）：**独立**编译 / 链接 / 运行；失败只记 f32 的账 ──
+    if not probe_text32:
+        return BuildResult(True, lines, obj_sizes, asm_text, commands, out,
+                           True, (), "")
+    probe32_cpp = os.path.join(cfg_dir, "probe32.cpp")
+    with open(probe32_cpp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(probe_text32)
+    probe32_obj = os.path.join(cfg_dir, "probe32.obj" if comp.family == "msvc"
+                               else "probe32.o")
+    if comp.family == "msvc":
+        argv = [comp.exe, "/nologo", "/c", probe32_cpp, "/Fo" + probe32_obj,
+                "/I" + inc, "/I" + src_inc] + common + cfgf
+    else:
+        argv = [comp.exe, "-c", probe32_cpp, "-o", probe32_obj,
+                "-I", inc, "-I", src_inc] + common + cfgf
+    commands.append(" ".join(argv))
+    rc, out = run_cmd(argv, cwd=cfg_dir)
+    if rc != 0:
+        return BuildResult(True, lines, obj_sizes, asm_text, commands, "",
+                           False, (), out)
+    exe32_path = os.path.join(cfg_dir, "probe32.exe" if os.name == "nt" else "probe32")
+    if comp.family == "msvc":
+        argv = [comp.exe, "/nologo"] + objs + [probe32_obj, "/Fe:" + exe32_path]
+    else:
+        argv = [comp.exe] + objs + [probe32_obj, "-o", exe32_path, "-lm"]
+    commands.append(" ".join(argv))
+    rc, out = run_cmd(argv, cwd=cfg_dir)
+    if rc != 0:
+        return BuildResult(True, lines, obj_sizes, asm_text, commands, "",
+                           False, (), out)
+    rc, out = run_cmd([exe32_path], cwd=cfg_dir)
+    if rc != 0:
+        return BuildResult(True, lines, obj_sizes, asm_text, commands, "",
+                           False, (), out)
+    lines32 = [ln for ln in out.split("\n") if ln.strip()]
+    return BuildResult(True, lines, obj_sizes, asm_text, commands, out,
+                       True, lines32, "")
 
 
 # ── 允许差异清单 ───────────────────────────────────────────────────────────
@@ -912,10 +1465,22 @@ def compare_dumps(lines_a: Sequence[str], lines_b: Sequence[str], pair: str,
 
 
 def flip_one_bit(line: str) -> str:
-    """把一行 dump 的十六进制位模式翻一位（自测用的反例构造）。"""
-    m = re.search(r"\|v=([0-9a-f]{16})", line)
-    if m is None:
-        m = re.search(r"([0-9a-f]{16})", line)
+    """把一行 dump 的十六进制位模式翻一位（自测用的反例构造）。
+
+    ★ **宽度自适应**（rev4）：f64 档的 `v=` 是 16 位十六进制、f32 档是 8 位 ⇒
+      判据必须**按实际宽度**取字段，否则 f32 行会被误翻到误差界字段上去。
+    """
+    m = re.search(r"\|v=([0-9a-f]+)", line)
+    if m is not None and len(m.group(1)) in (8, 16):
+        digits = list(m.group(1))
+        pos = 0
+        for i, ch in enumerate(digits):
+            if ch != "0":
+                pos = i
+                break
+        digits[pos] = "0" if digits[pos] != "0" else "1"
+        return line[:m.start(1)] + "".join(digits) + line[m.end(1):]
+    m = re.search(r"([0-9a-f]{16})", line)
     if m is None:
         return line + "|flipped=1"
     digits = list(m.group(1))
@@ -926,6 +1491,117 @@ def flip_one_bit(line: str) -> str:
             break
     digits[pos] = "0" if digits[pos] != "0" else "1"
     return line[:m.start(1)] + "".join(digits) + line[m.end(1):]
+
+
+# ── f32 档：「同源」比对（rev4）────────────────────────────────────────────
+#
+# ★ **判据的口径与依据**：
+#   ① **逐点硬判据（T1）**：f32 位模式与「f64 档结果**正确舍入到 f32**」的位模式
+#      **相同**，或相差 **≤ 1 ulp32**。
+#      为什么容得下 1 ulp32：公开头 `include/XMath/Special/Elementary.h` 声明
+#      「双重舍入（f64→f32）会在 f32 全域上产生约 2^-29 概率的错舍入」⇒
+#      「位模式恒等」在**全域上不成立**⇒ 逐位恒等会**假红**⇒ 取 ≤ 1 ulp32。
+#      （W-N5b 实测：17623 个样本上「双重舍入 vs 单次舍入」的差异点数 = 0，期望
+#      命中 ≈ 3.3e-5 ⇒ 样本量不足以证实全域等价 ⇒ 不能用恒等。）
+#   ② **偏离预算（T2）**：Δ>0 的点数 ≤ 预算（max(1, floor(n×2^-20))）。
+#      为什么需要它：T1 **看不见**「系统性 1 ulp 偏差」（DdToFloat 那类缺陷逐点
+#      都只有 1 ulp）⇒ 只看 T1 的话，一个 49.4% 的 f32 档舍入缺陷会**全绿**
+#      ⇒ ⇒ 必须另有一条能抓「系统性」的判据。预算取 2^-20（= 2^9 倍于文档声明
+#      的 2^-29）⇒ 双重舍入几乎不可能超预算，而系统性偏差必然超。
+#
+# ★ **参考值是独立实现的**：参考位模式 = f64 参考值（探针在**同一输入**上取到的
+#   double 结果）经 `f64_bits_to_f32_bits` **单次正确舍入**（精确有理数 + 整数
+#   运算）⇒ **不复用被测代码**⇒ 不是自证循环。
+
+RE_F32_LINE = re.compile(
+    r"^(?P<fn>[^|]+)\|(?P<args>[^|]*)\|st=(?P<st>-?\d+)"
+    r"(?:\|v=(?P<v>[0-9a-f]{8}))?"
+    r"(?:\|a=(?P<a>[0-9a-f]{16})\|r=(?P<r>[0-9a-f]{16}))?"
+    r"(?:\|ref=(?P<ref>[0-9a-f]{16}|NA))?$")
+
+
+class F32SrcResult(NamedTuple):
+    """f32「同源」比对结果。"""
+
+    n_lines: int
+    n_pairs: int                     # 可比点（f32 值与参考值都在）
+    n_exact: int                     # 逐位全等
+    n_ulp1: int                      # 差 1 ulp32
+    violations: List[Tuple[str, int, int, int]]   # (函数名, f32位, 参考位, 距离)
+    n_no_ref: int                    # 没有同源参考（无兄弟 / 兄弟调用失败）
+    n_no_value: int                  # f32 调用本身返回非 OK
+    n_nan: int                       # 参考值是 NaN ⇒ 不可比
+    budget: int                      # 偏离预算（Δ>0 的点数上限）
+    per_func: Dict[str, int]         # 逐函数偏离点数
+
+    @property
+    def n_deviating(self) -> int:
+        return self.n_ulp1 + len(self.violations)
+
+    @property
+    def t1_ok(self) -> bool:
+        """逐点硬判据：不得有 Δ>1 ulp32 的点。"""
+        return not self.violations
+
+    @property
+    def t2_ok(self) -> bool:
+        """偏离预算：Δ>0 的点数不得超预算。"""
+        return self.n_deviating <= self.budget
+
+
+def check_f32_source(lines: Sequence[str]) -> F32SrcResult:
+    """f32 dump 行 -> 「f32 与 f64 同源」比对结果。"""
+    n_lines = 0
+    n_pairs = 0
+    n_exact = 0
+    n_ulp1 = 0
+    violations: List[Tuple[str, int, int, int]] = []
+    n_no_ref = 0
+    n_no_value = 0
+    n_nan = 0
+    per_func: Dict[str, int] = {}
+    for raw in lines:
+        ln = raw.strip()
+        if not ln:
+            continue
+        n_lines += 1
+        m = RE_F32_LINE.match(ln)
+        if m is None:
+            n_no_ref += 1
+            continue
+        fn = m.group("fn")
+        vhex = m.group("v")
+        refhex = m.group("ref")
+        if vhex is None:
+            n_no_value += 1
+            continue
+        if refhex is None or refhex == "NA":
+            n_no_ref += 1
+            continue
+        v_bits = int(vhex, 16)
+        if is_f32_nan(v_bits):
+            n_nan += 1
+            continue
+        ref_bits = f64_bits_to_f32_bits(int(refhex, 16))
+        if is_f32_nan(ref_bits):
+            n_nan += 1
+            continue
+        dist = f32_ulp_distance(v_bits, ref_bits)
+        if dist is None:
+            n_nan += 1
+            continue
+        n_pairs += 1
+        if dist == 0:
+            n_exact += 1
+        elif dist == 1:
+            n_ulp1 += 1
+            per_func[fn] = per_func.get(fn, 0) + 1
+        else:
+            violations.append((fn, v_bits, ref_bits, dist))
+            per_func[fn] = per_func.get(fn, 0) + 1
+    budget = decide_f32_deviation_budget(n_pairs)
+    return F32SrcResult(n_lines, n_pairs, n_exact, n_ulp1, violations,
+                         n_no_ref, n_no_value, n_nan, budget, per_func)
 
 
 # ── 判定辅助（**不许留死代码**：下面每个函数都被主流程或自测真实调用）──────
@@ -960,6 +1636,12 @@ def decide_selfproof(flags_a: Sequence[str], flags_b: Sequence[str],
 def baseline_path(root: str, key: str) -> str:
     return os.path.join(root, BASELINE_REL.replace("/", os.sep),
                         "%s.txt" % BASELINE_NAMES[key])
+
+
+def f32_baseline_path(root: str, key: str) -> str:
+    """f32 档基线路径（rev4）：**独立文件** ⇒ 不污染 f64 档三份基线的语义。"""
+    return os.path.join(root, BASELINE_REL.replace("/", os.sep),
+                        "%s.txt" % F32_BASELINE_NAMES[key])
 
 
 def write_baseline(path: str, lines: Sequence[str]) -> None:
@@ -1011,6 +1693,95 @@ def decide_baseline_action(write: bool, compliance_ok: bool, baseline_exists: bo
     return "diff"
 
 
+class BaselineOutcome(NamedTuple):
+    """一批基线的处置结果。"""
+
+    pending: List[Tuple[str, str, Sequence[str], str]]   # 待落盘（name, path, lines, 动作）
+    missing: List[str]
+    refused: List[str]
+    diff: List[str]
+
+
+def process_baselines(root: str, cache: xmfs.XmSourceCache,
+                      names: Dict[str, str], paths: Dict[str, str],
+                      lines_by_key: Dict[str, Sequence[str]],
+                      rules: Sequence[AllowRule], pair_prefix: str,
+                      write: bool, compliance_ok: bool,
+                      used_rules: Set[int], label: str,
+                      write_gate_ok: bool = True,
+                      write_gate_reason: str = "") -> BaselineOutcome:
+    """处理一批基线（f64 档与 f32 档共用本实现 ⇒ 两档的处置口径一致）。
+
+    `write_gate_ok`：**额外的写入门禁**（rev4 用）。f32 档额外要求「f32 同源
+    比对通过」才允许写 ⇒ **f32 档有系统性偏差时拒绝把结果拍成基线**
+    （否则会把缺陷固化成"标准答案"）。
+    """
+    pending: List[Tuple[str, str, Sequence[str], str]] = []
+    missing: List[str] = []
+    refused: List[str] = []
+    diff: List[str] = []
+    for key in CONFIG_KEYS:
+        name = names[key]
+        path = paths[key]
+        base_exists = os.path.isfile(path)
+        base_text = None
+        if base_exists:
+            # **抗 TOCTOU**：基线在 isfile 检查之后被并行删掉时，与"基线缺失"
+            # 同义 ⇒ 按缺失处理（判据不因别人删了文件而假绿）。
+            base_text = cache.get(os.path.basename(path), path)
+            if base_text is None:
+                base_exists = False
+        if not base_exists:
+            act = decide_baseline_action(write, compliance_ok, False, 0)
+            if act == "create" and not write_gate_ok:
+                act = "refuse"
+                refused.append(name)
+                print("  基线 %s: **缺失**；%s，拒绝 --write"
+                      "（不把有缺陷的状态固化成基线）" % (name, write_gate_reason))
+                continue
+            if act == "create":
+                pending.append((name, path, lines_by_key[key], "create"))
+                print("  基线 %s: **缺失** \u21d2 合规比对通过 \u21d2 将按 --write 新建"
+                      "（全部校验通过后才落盘）" % name)
+            elif act == "refuse":
+                refused.append(name)
+                print("  基线 %s: **缺失**；合规比对已失败，拒绝 --write"
+                      "（不把不一致状态固化成基线）" % name)
+            else:
+                missing.append(name)
+                print("  基线 %s: **缺失**（未给 --write）%s" % (name, path))
+            continue
+        base_lines = [ln for ln in base_text.split("\n") if ln.strip()]
+        d = compare_dumps(base_lines, lines_by_key[key],
+                          "%s%s" % (pair_prefix, key), rules)
+        used_rules.update(d.used)
+        act = decide_baseline_action(write, compliance_ok, True, len(d.kept))
+        if act == "same":
+            print("  基线 %s: 与基线一致" % name)
+        elif act == "overwrite" and not write_gate_ok:
+            refused.append(name)
+            print("  基线 %s: 与基线不一致（差异 %d 项）\u21d2 %s，拒绝 --write"
+                  % (name, len(d.kept), write_gate_reason))
+            for item in d.kept[:10]:
+                print("    基线差异: %s" % item.text())
+        elif act == "overwrite":
+            pending.append((name, path, lines_by_key[key], "overwrite"))
+            print("  基线 %s: 与基线不一致（差异 %d 项）\u21d2 合规比对通过 \u21d2"
+                  "将按 --write 重写基线（全部校验通过后才落盘）"
+                  % (name, len(d.kept)))
+            for item in d.kept[:10]:
+                print("    基线差异（重写前）: %s" % item.text())
+        else:
+            diff.append(name)
+            print("  基线 %s: 与基线**不一致**（差异 %d 项）" % (name, len(d.kept)))
+            for item in d.kept[:10]:
+                print("    基线差异: %s" % item.text())
+        for item, reason in d.exempt[:10]:
+            print("    基线差异（已按允许清单豁免）: %s  理由: %s"
+                  % (item.text(), reason))
+    return BaselineOutcome(pending, missing, refused, diff)
+
+
 # ── 主流程 ─────────────────────────────────────────────────────────────────
 
 def run_gate(root: str, write: bool, keep_temp: bool,
@@ -1021,13 +1792,17 @@ def run_gate(root: str, write: bool, keep_temp: bool,
     print("bitwise G8 位级可复现门禁")
     print("  根目录: %s" % root)
     cands, unsupported, n_headers = discover(root, cache)
+    cands64 = [c for c in cands if not c.is_f32]
+    cands32 = [c for c in cands if c.is_f32]
+    cands64_by_name = {c.name: c for c in cands64}
     # 已消失文件的汇总提示（**在结论之前打**：读者先知道"哪些文件没查"，
     # 再看结论，才不会把"没查"误读成"通过"）。
     hint = cache.hint()
     if hint:
         print("  %s" % hint)
-    print("  扫描面: 公共头 %d 个；已实现数值函数 %d 个（形态不支持 %d 个）"
-          % (n_headers, len(cands), len(unsupported)))
+    print("  扫描面: 公共头 %d 个；已实现数值函数 %d 个（f64 档 %d + f32 档 %d）；"
+          "形态不支持 %d 个"
+          % (n_headers, len(cands), len(cands64), len(cands32), len(unsupported)))
     if unsupported:
         # ⚠ **全量列出，一行一个**（2026-10-24 修）：旧写法用 `unsupported[:20]`
         #   **截断** ⇒ 实测「形态不支持 59 个」只列出 20 个 ⇒ **39 个静默未列**
@@ -1036,6 +1811,19 @@ def run_gate(root: str, write: bool, keep_temp: bool,
         print("  形态不支持（**全量列出**以免静默漏测，共 %d 个）:" % len(unsupported))
         for name in unsupported:
             print("    - %s" % name)
+    if cands32:
+        # ★ **f32 档测量面必须列出来**（rev4）：f32 档入口**不再被静默丢弃** ⇒
+        #   每个 f32 入口要么在这里（可探测），要么在上面的「形态不支持」清单里。
+        print("  f32 档测量面（%d 个；值位串 **8 位**十六进制）:" % len(cands32))
+        for c in cands32:
+            sib = sibling_of(c, cands64_by_name)
+            if sib is not None:
+                print("    - %s  （同源参考: %s）" % (c.name, sib.name))
+            else:
+                print("    - %s  （★ 无 f64 同源兄弟 \u21d2 只测跨构型位级可复现）"
+                      % c.name)
+    else:
+        print("  f32 档测量面: 0 个")
     skip = decide_scan_surface(len(cands))
     if skip is not None:
         if unsupported:
@@ -1058,11 +1846,20 @@ def run_gate(root: str, write: bool, keep_temp: bool,
     rules, allow_errors = load_allow(allow_path, cache)
     for err in allow_errors:
         print("  ERROR %s" % err)
+    # ★ f32 档的允许差异清单**独立成文件**（rev4）：f64 档的一条宽 glob 不得
+    #   静默地把 f32 档也豁免掉 ⇒ 两档的豁免必须**分别登记**。
+    f32_allow_path = os.path.join(root, F32_ALLOW_REL.replace("/", os.sep))
+    f32_rules, f32_allow_errors = load_allow(f32_allow_path, cache)
+    for err in f32_allow_errors:
+        print("  ERROR %s" % err)
     print("  编译器: %s（族 %s）" % (comp.exe, comp.family))
     print("  允许差异清单: %s（%d 条；本工具**只读**，不自动改写）"
           % (ALLOW_REL, len(rules)))
+    print("  f32 允许差异清单: %s（%d 条；本工具**只读**，不自动改写）"
+          % (F32_ALLOW_REL, len(f32_rules)))
 
     probe_text = gen_probe(cands)
+    probe_text32 = gen_probe32(cands32, cands64_by_name) if cands32 else ""
     # ⚠ **集合类输入按新集合判断**（2026-10-21 补）：源文件清单是在**扫描时**取的，
     #   而构型 A 与构型 B **分两趟编译** ⇒ 中途并行组员删掉某个源文件（实测：
     #   L10 按 D-25 删掉 `src/Geometry/Internal/Angle.cpp`）⇒ 第二趟编译那个文件
@@ -1072,18 +1869,20 @@ def run_gate(root: str, write: bool, keep_temp: bool,
     # ⇒ 每次构建前**重新按新集合过滤**，并把跳过的数量**报出来**
     #   （"没查"必须与"通过"可区分，01 篇 §9 第 5 条）。
     all_srcs = iter_files(root, "src", CPP_EXTS)
-    print("  探针: %d 个已实现数值函数，%d 个调用元组/函数；源码落系统临时目录"
-          % (len(cands), 1 + N_RANDOM_TUPLES + 1))
+    print("  探针: f64 档 %d 个入口 + f32 档 %d 个入口，%d 个调用元组/函数；"
+          "源码落系统临时目录"
+          % (len(cands64), len(cands32), 1 + N_RANDOM_TUPLES + 1))
     tmp = tempfile.mkdtemp(prefix="xmath_bitwise_")
     try:
         builds: Dict[str, BuildResult] = {}
+        f32_build_failed = False
         for key in CONFIG_KEYS:
             alive = [s for s in all_srcs if os.path.isfile(s)]
             gone = len(all_srcs) - len(alive)
             if gone:
                 print("  构型 %s：源文件清单按新集合过滤（跳过 %d 个已消失的文件，"
                       "不判红）" % (key, gone))
-            res = build_config(root, tmp, key, comp, alive, probe_text)
+            res = build_config(root, tmp, key, comp, alive, probe_text, probe_text32)
             builds[key] = res
             flags = " ".join(config_all_flags(comp.family, key))
             print("  构型 %s: %s" % (key, CONFIG_LABELS[key]))
@@ -1105,6 +1904,16 @@ def run_gate(root: str, write: bool, keep_temp: bool,
                 print("              未跑不等于通过：本门禁当前什么都没检查")
                 return EXIT_SKIP
             print("    dump 行数: %d" % len(res.lines))
+            # ★ **f32 探针失败不牵连 f64 测量**（rev4）：f32 档是**新增**的覆盖 ⇒
+            #   它坏了不许把 f64 档的覆盖也一起弄没（那正是本单要消除的盲区）。
+            if probe_text32 and not res.ok32:
+                f32_build_failed = True
+                print("    **f32 探针构建/运行失败**（f64 档测量继续；输出前 10 行）:")
+                for ln in res.log32.split("\n")[:10]:
+                    if ln.strip():
+                        print("      %s" % ln)
+            elif probe_text32:
+                print("    f32 dump 行数: %d" % len(res.lines32))
 
         # ── 旗串落地自证（比对之前必须做，否则"两份其实是同一份构建"就是假绿）──
         flags_a = config_all_flags(comp.family, "A")
@@ -1152,10 +1961,48 @@ def run_gate(root: str, write: bool, keep_temp: bool,
             print("    对照无差异 => 本机目标上收缩无可观测效应"
                   "（**不是**「收缩不影响结果」的证据）")
 
+        # ── f32 档：合规比对 + 对照 + **同源比对**（rev4）────────────────────
+        f32_lines: Dict[str, Sequence[str]] = {k: builds[k].lines32
+                                                for k in CONFIG_KEYS}
+        diff32_ab = compare_dumps([], [], pair_ab, [])
+        diff32_ac = compare_dumps([], [], pair_ac, [])
+        src = F32SrcResult(0, 0, 0, 0, [], 0, 0, 0, 0, {})
+        if probe_text32 and not f32_build_failed:
+            diff32_ab = compare_dumps(f32_lines["A"], f32_lines["B"], pair_ab,
+                                      f32_rules)
+            diff32_ac = compare_dumps(f32_lines["A"], f32_lines["C"], pair_ac,
+                                      f32_rules)
+            src = check_f32_source(f32_lines["A"])
+            print("  f32 合规比对 A vs B（-ffp-contract=off，-O1 vs -O3）: "
+                  "共同行 %d，差异 %d"
+                  % (diff32_ab.common, len(diff32_ab.items)))
+            for item in diff32_ab.kept[:10]:
+                print("    f32 差异: %s" % item.text())
+            for item, reason in diff32_ab.exempt[:10]:
+                print("    f32 差异（已按允许清单豁免）: %s  理由: %s"
+                      % (item.text(), reason))
+            print("  f32 对照 A vs C（-ffp-contract=on，**非合规判据**）: "
+                  "共同行 %d，差异 %d"
+                  % (diff32_ac.common, len(diff32_ac.items)))
+            print("  f32 同源比对（f32 结果 vs f64 档结果**正确舍入到 f32**）:")
+            print("    dump 行数 %d；可比点 %d；逐位全等 %d；差 1 ulp32 %d；"
+                  "差 >1 ulp32 %d"
+                  % (src.n_lines, src.n_pairs, src.n_exact, src.n_ulp1,
+                     len(src.violations)))
+            print("    无同源参考 %d 行；f32 调用非 OK %d 行；参考为 NaN %d 行"
+                  % (src.n_no_ref, src.n_no_value, src.n_nan))
+            print("    偏离预算 %d 点（Δ>0 的点数上限）\u21d2 实际偏离 %d 点 \u21d2 %s"
+                  % (src.budget, src.n_deviating,
+                     "在预算内" if src.t2_ok else "**超预算**"))
+            if src.per_func:
+                print("    逐函数偏离点数: %s"
+                      % "、".join("%s=%d" % (k, v)
+                                  for k, v in sorted(src.per_func.items())))
+            for fn, v, ref, d in src.violations[:10]:
+                print("    ★ 同源违反: %s  f32=%08x  参考=%08x  距离 %d ulp32"
+                      % (fn, v, ref, d))
+
         # ── 基线比对（基线默认只读；缺失且未 --write ⇒ 退出码 3）──────────
-        baseline_missing: List[str] = []      # 缺失且**未给** --write ⇒ 退出码 3
-        baseline_refused: List[str] = []      # 缺失但**拒绝**写（合规比对失败）
-        baseline_diff: List[str] = []
         # ⚠ **写盘延后**（2026-10-24 修）：旧次序是「比对 ⇒ **立刻写盘** ⇒ 再
         #   判红」⇒ 「允许清单格式错误 + --write + 基线有差异」时，**rc=1
         #   （判红）但基线文件已被改写** ⇒ 判红档里动了版本化资产（而且那次
@@ -1165,68 +2012,69 @@ def run_gate(root: str, write: bool, keep_temp: bool,
         # 合规比对（A vs B）通过与否，是「能否重写基线」的前置条件：
         # 合规比对失败 ⇒ 位级可复现承诺已破 ⇒ 任何基线都是「把缺陷固化」⇒ 拒写。
         compliance_ok = not diff_ab.kept
-        for key in CONFIG_KEYS:
-            path = baseline_path(root, key)
-            base_exists = os.path.isfile(path)
-            base_text = None
-            if base_exists:
-                # **抗 TOCTOU**：基线在 isfile 检查之后被并行删掉时，与"基线缺失"
-                # 同义 ⇒ 按缺失处理（判据不因别人删了文件而假绿）。
-                base_text = cache.get(os.path.basename(path), path)
-                if base_text is None:
-                    base_exists = False
-            if not base_exists:
-                act = decide_baseline_action(write, compliance_ok, False, 0)
-                if act == "create":
-                    pending_baseline.append(
-                        (BASELINE_NAMES[key], path, builds[key].lines, "create"))
-                    print("  基线 %s: **缺失** \u21d2 合规比对通过 \u21d2 将按 --write 新建"
-                          "（全部校验通过后才落盘）" % BASELINE_NAMES[key])
-                elif act == "refuse":
-                    # 合规比对已经失败 ⇒ 不许把"两份构型不一致"的状态固化成基线。
-                    baseline_refused.append(BASELINE_NAMES[key])
-                    print("  基线 %s: **缺失**；合规比对已失败，拒绝 --write"
-                          "（不把不一致状态固化成基线）" % BASELINE_NAMES[key])
-                else:
-                    baseline_missing.append(BASELINE_NAMES[key])
-                    print("  基线 %s: **缺失**（未给 --write）%s"
-                          % (BASELINE_NAMES[key], path))
-                continue
-            base_lines = [ln for ln in base_text.split("\n") if ln.strip()]
-            d = compare_dumps(base_lines, builds[key].lines,
-                              "baseline-%s" % key, rules)
-            used_rules.update(d.used)
-            act = decide_baseline_action(write, compliance_ok, True, len(d.kept))
-            if act == "same":
-                print("  基线 %s: 与基线一致" % BASELINE_NAMES[key])
-            elif act == "overwrite":
-                # 有意变更：合规比对通过 ⇒ 基线落后于真相 ⇒ 重写并留审计痕迹。
-                pending_baseline.append(
-                    (BASELINE_NAMES[key], path, builds[key].lines, "overwrite"))
-                print("  基线 %s: 与基线不一致（差异 %d 项）\u21d2 合规比对通过 \u21d2"
-                      "将按 --write 重写基线（全部校验通过后才落盘）"
-                      % (BASELINE_NAMES[key], len(d.kept)))
-                for item in d.kept[:10]:
-                    print("    基线差异（重写前）: %s" % item.text())
-            else:
-                baseline_diff.append(BASELINE_NAMES[key])
-                print("  基线 %s: 与基线**不一致**（差异 %d 项）"
-                      % (BASELINE_NAMES[key], len(d.kept)))
-                for item in d.kept[:10]:
-                    print("    基线差异: %s" % item.text())
-            for item, reason in d.exempt[:10]:
-                print("    基线差异（已按允许清单豁免）: %s  理由: %s"
-                      % (item.text(), reason))
+        used_f32_rules: Set[int] = set()
+        # ── f64 档基线：处置口径与 rev3 **完全一致**（逐字节不变）────────────
+        out64 = process_baselines(
+            root, cache, BASELINE_NAMES,
+            {k: baseline_path(root, k) for k in CONFIG_KEYS},
+            {k: builds[k].lines for k in CONFIG_KEYS},
+            rules, "baseline-", write, compliance_ok, used_rules, "f64")
+        pending_baseline.extend(out64.pending)
+        baseline_missing: List[str] = list(out64.missing)
+        baseline_refused: List[str] = list(out64.refused)
+        baseline_diff: List[str] = list(out64.diff)
+        # ── f32 档基线：**独立文件**（不污染 f64 三份基线的语义）──────────
+        #   且只有「f32 同源比对通过」才允许写 ⇒ f32 档有系统性偏差时**拒绝**
+        #   把结果拍成基线（否则会把缺陷固化成"标准答案"）。
+        f32_src_ok = src.t1_ok and src.t2_ok
+        f32_compliance_ok = compliance_ok and not diff32_ab.kept
+        out32 = process_baselines(
+            root, cache, F32_BASELINE_NAMES,
+            {k: f32_baseline_path(root, k) for k in CONFIG_KEYS},
+            {k: f32_lines[k] for k in CONFIG_KEYS},
+            f32_rules, "f32-baseline-", write, f32_compliance_ok,
+            used_f32_rules, "f32",
+            write_gate_ok=f32_src_ok,
+            write_gate_reason="f32 同源比对未通过")
+        pending_baseline.extend(out32.pending)
+        f32_baseline_missing: List[str] = list(out32.missing)
+        f32_baseline_refused: List[str] = list(out32.refused)
+        f32_baseline_diff: List[str] = list(out32.diff)
 
         # ── 判定 ───────────────────────────────────────────────────────────
         for i, rule in enumerate(rules):
             if i not in used_rules:
                 print("  提示: 允许清单条目本次**未触发**（可能已过时，请人工复核）："
                       "%s %s" % (rule.pair, rule.glob))
+        for i, rule in enumerate(f32_rules):
+            if i not in used_f32_rules:
+                print("  提示: f32 允许清单条目本次**未触发**（可能已过时，请人工复核）："
+                      "%s %s" % (rule.pair, rule.glob))
         n_viol = len(diff_ab.kept)
         if n_viol:
             print("  bitwise FAILED: 合规比对出现 %d 行位模式差异" % n_viol)
             print("        （03 篇 §6：同一构建配置下的位级可复现承诺被打破）")
+            return EXIT_FAIL
+        # ── f32 档的判定（rev4）：**缺陷优先于行政问题**────────────────────
+        if f32_build_failed:
+            print("  bitwise FAILED: f32 探针构建/运行失败——f32 档位级可复现**没测到**")
+            print("        （f64 档测量已完成并已报出；f32 档不许静默跳过）")
+            return EXIT_FAIL
+        if diff32_ab.kept:
+            print("  bitwise FAILED: f32 合规比对出现 %d 行位模式差异"
+                  % len(diff32_ab.kept))
+            print("        （03 篇 §6：f32 档的位级可复现承诺被打破）")
+            return EXIT_FAIL
+        if not src.t1_ok:
+            print("  bitwise FAILED: f32 同源比对出现 %d 个点相差 > 1 ulp32"
+                  % len(src.violations))
+            print("        （f32 与 f64 两档同源：f32 位模式应等于「f64 档结果正确舍入到 f32」"
+                  "的位模式，或相差 ≤ 1 ulp32）")
+            return EXIT_FAIL
+        if not src.t2_ok:
+            print("  bitwise FAILED: f32 同源偏离 %d 点，超出偏离预算 %d 点"
+                  % (src.n_deviating, src.budget))
+            print("        （系统性 1 ulp 偏差：逐点判据「≤ 1 ulp32」看不见它 \u21d2 另设偏离预算）")
             return EXIT_FAIL
         if baseline_diff:
             print("  bitwise FAILED: 相对基线发生变化（%s）" % "、".join(baseline_diff))
@@ -1234,8 +2082,17 @@ def run_gate(root: str, write: bool, keep_temp: bool,
             print("        ★ 只有**合规比对通过**时 --write 才会重写；"
                   "合规比对失败说明库本身位级不一致，须先修库")
             return EXIT_FAIL
+        if f32_baseline_diff:
+            print("  bitwise FAILED: f32 相对基线发生变化（%s）" % "、".join(f32_baseline_diff))
+            print("        若为有意变更，请用 --write 重写基线并提交（基线是版本化资产）")
+            print("        ★ f32 基线只有在**合规比对 ∧ 同源比对**都通过时才允许写")
+            return EXIT_FAIL
         if allow_errors:
             print("  bitwise FAILED: 允许差异清单格式错误 %d 处" % len(allow_errors))
+            print("        \u21d2 基线**未改动**（写盘只在全部校验通过后才发生）")
+            return EXIT_FAIL
+        if f32_allow_errors:
+            print("  bitwise FAILED: f32 允许差异清单格式错误 %d 处" % len(f32_allow_errors))
             print("        \u21d2 基线**未改动**（写盘只在全部校验通过后才发生）")
             return EXIT_FAIL
         if baseline_refused:
@@ -1246,10 +2103,23 @@ def run_gate(root: str, write: bool, keep_temp: bool,
             print("        \u21d2 基线**未改动**（合规比对失败 \u21d2 位级可复现承诺已破，"
                   "须先修库）")
             return EXIT_FAIL
+        if f32_baseline_refused:
+            print("  bitwise FAILED: f32 基线拒绝写入（合规比对或同源比对失败，"
+                  "不把有缺陷的状态固化成基线）: %s" % "、".join(f32_baseline_refused))
+            print("        \u21d2 基线**未改动**")
+            return EXIT_FAIL
         if baseline_missing:
             print("  bitwise ERROR: 基线缺失且未允许 --write（不许静默创建基线）: %s"
                   % "、".join(baseline_missing))
             print("        确认后用 --write 生成基线并提交")
+            return EXIT_USAGE
+        if f32_baseline_missing:
+            print("  bitwise ERROR: f32 基线缺失且未允许 --write: %s"
+                  % "、".join(f32_baseline_missing))
+            print("        ★ f32 档位级基线**待重拍**：f32 舍入修复合入后由负责人统一重拍")
+            print("        \u21d2 这里的红是**预期的、有意的**：f32 档从此**可见**"
+                  "（不再被静默丢弃）")
+            print("        \u21d2 不得为了让门禁此刻变绿而放弃 f32 测量面")
             return EXIT_USAGE
         # ── 写盘（**全部校验通过之后**才做；判红档里不改版本化资产）────────
         created: List[str] = []
@@ -1261,11 +2131,14 @@ def run_gate(root: str, write: bool, keep_temp: bool,
                   % (name, "新建" if kind == "create" else "重写", path))
         if created or rewritten:
             print("        \u21d2 请把本次新建/重写后的基线文件一并提交（基线是版本化资产）")
-            print("  bitwise OK: 合规比对逐字节一致（%d 行），基线已更新"
+            print("  bitwise OK: 合规比对逐字节一致（f64 %d 行 / f32 %d 行），基线已更新"
                   "（新建 %d 个、重写 %d 个）"
-                  % (diff_ab.common, len(created), len(rewritten)))
+                  % (diff_ab.common, diff32_ab.common, len(created), len(rewritten)))
             return EXIT_PASS
-        print("  bitwise OK: 合规比对逐字节一致（%d 行），基线一致" % diff_ab.common)
+        print("  bitwise OK: 合规比对逐字节一致（f64 %d 行 / f32 %d 行），基线一致"
+              "；f32 同源比对：%d 个可比点（逐位全等 %d，Δ=1 ulp32 %d，预算 %d）"
+              % (diff_ab.common, diff32_ab.common, src.n_pairs, src.n_exact,
+                 src.n_ulp1, src.budget))
         return EXIT_PASS
     finally:
         if keep_temp:
@@ -1337,6 +2210,79 @@ def _make_mini_repo(root: str) -> str:
     mini = os.path.join(root, "mini")
     _write(os.path.join(mini, "include", "XMath", "Demo", "Demo.h"), MINI_HEADER)
     _write(os.path.join(mini, "src", "Demo", "Demo.cpp"), MINI_SOURCE)
+    return mini
+
+
+# ── f32 档的微型夹具（rev4）────────────────────────────────────────────────
+#
+# **为什么要单独的夹具**：既有 MINI_HEADER/MINI_SOURCE **一个 f32 形参都没有**
+# ⇒ 把它改出 f32 入口 ⇒ S5/S9/S10 的读数全变 ⇒ 那三个用例钉的就不是原来
+# 的东西了 ⇒ ⇒ f32 夹具**另立一份**（互不影响）。
+#
+# ★ 夹具里 f32 与 f64 是**同一算式**（f32 版先算 double 再转 float）⇒
+#   「f32 结果 == f64 结果正确舍入到 f32」在夹具里**必然成立**⇒ 同源比对在
+#   夹具上应当**逐位全等** ⇒ 这就是端到端用例的期望读数。
+
+MINI_F32_HEADER = r"""
+#ifndef XMATH_DEMO_DEMOF32_H
+#define XMATH_DEMO_DEMOF32_H
+
+#include <stdint.h>
+
+typedef int32_t XmStatus;
+typedef struct XmErrBound { double abs; double rel; } XmErrBound;
+#define XM_OK 0
+#define XM_BAD_PARAM 1
+
+XmStatus XmDemo_Square(double x, double* value, XmErrBound* err);
+XmStatus XmDemo_SquareF(float x, float* value, XmErrBound* err);
+
+#endif
+"""
+
+# 「声明了但 src/ 没有定义」的 f32 入口（**幽灵**）：门禁**必须跳过**它，
+# 不得编造读数（保守对照用例）。
+MINI_F32_GHOST_DECL = "XmStatus XmDemo_GhostF(float x, float* value, XmErrBound* err);\n"
+
+MINI_F32_SOURCE = r"""
+#include "XMath/Demo/DemoF32.h"
+
+XmStatus XmDemo_Square(double x, double* value, XmErrBound* err)
+{
+    if (x != x) {
+        return XM_BAD_PARAM;
+    }
+    *value = x * x + 1.0;
+    err->abs = 0.0;
+    err->rel = 0.0;
+    return XM_OK;
+}
+
+XmStatus XmDemo_SquareF(float x, float* value, XmErrBound* err)
+{
+    if (x != x) {
+        return XM_BAD_PARAM;
+    }
+    double d = (double)x * (double)x + 1.0;
+    *value = (float)d;
+    err->abs = 0.0;
+    err->rel = 0.0;
+    return XM_OK;
+}
+"""
+
+
+def _make_mini_f32_repo(root: str, name: str = "mini_f32",
+                        ghost: bool = False) -> str:
+    """造一个带 f32 档入口的微型库，返回其根目录。
+
+    `ghost=True` ⇒ 公共头**声明**了 XmDemo_GhostF 但 src/ **没有定义**它
+    ⇒ 门禁**必须跳过**它（不许编造读数）。
+    """
+    mini = os.path.join(root, name)
+    header = MINI_F32_HEADER + (MINI_F32_GHOST_DECL if ghost else "")
+    _write(os.path.join(mini, "include", "XMath", "Demo", "DemoF32.h"), header)
+    _write(os.path.join(mini, "src", "Demo", "DemoF32.cpp"), MINI_F32_SOURCE)
     return mini
 
 
@@ -1541,6 +2487,206 @@ def selftest() -> int:
     expect(_ov_ok != _ov_bad,
            "S11 阳性对照：合规比对这一前置条件必须真的改变判定结果")
 
+    # ══ f32 档（rev4）═════════════════════════════════════════════════════
+    with tempfile.TemporaryDirectory(prefix="xmath_bitwise_f32_") as tmp:
+        # ── S12 阳性对照：确实存在 f32 入口的夹具 ⇒ 门禁**必须**发现它 ─────
+        # ★ 这条杀死的就是「静默丢弃」那个变异：若 discover 又把 f32 入口
+        #   `continue` 掉，f32 读数会是 0 ⇒ 本断言失败。
+        mini = _make_mini_f32_repo(tmp)
+        cands, unsup, _n = discover(mini)
+        f32c = [c for c in cands if c.is_f32]
+        f64c = [c for c in cands if not c.is_f32]
+        expect(len(f32c) == 1,
+               "S12 阳性对照：f32 入口必须进测量面（实得 %d）" % len(f32c))
+        expect(bool(f32c) and f32c[0].name == "XmDemo_SquareF",
+               "S12 阳性对照：f32 入口名正确")
+        expect(len(f64c) == 1,
+               "S12：f64 入口仍进 f64 测量面（实得 %d）" % len(f64c))
+        expect(unsup == [], "S12：f32 夹具不应有形态不支持的函数")
+        # 同源兄弟必须被认出来（f64 档 XmDemo_Square）
+        sib = sibling_of(f32c[0], {c.name: c for c in f64c}) if f32c else None
+        expect(sib is not None and sib.name == "XmDemo_Square",
+               "S12：f32 入口的 f64 同源兄弟必须被认出来")
+
+        # ── S13 阴性对照：没有 f32 入口的夹具 ⇒ f32 读数必须为 0 ─────────
+        mini64 = _make_mini_repo(os.path.join(tmp, "only64"))
+        cands64, unsup64, _n = discover(mini64)
+        f32b = [c for c in cands64 if c.is_f32]
+        expect(len(f32b) == 0,
+               "S13 阴性对照：无 f32 入口的夹具 ⇒ f32 读数必须为 0（实得 %d）"
+               % len(f32b))
+
+        # ── S14 保守对照：夹具不可定位（声明了但无实现）⇒ 跳过而非编造 ────
+        minigh = _make_mini_f32_repo(tmp, name="mini_ghost", ghost=True)
+        candsg, unsupg, _n = discover(minigh)
+        f32g = [c for c in candsg if c.is_f32]
+        expect(len(f32g) == 1,
+               "S14 保守对照：只有**已实现**的 f32 入口进测量面（实得 %d）"
+               % len(f32g))
+        expect("XmDemo_GhostF" not in [c.name for c in f32g],
+               "S14 保守对照：未实现的 f32 入口必须被跳过（不许编造读数）")
+
+        # ── S15 变异自证：拿掉 f32 支持 ⇒ 读数**必须变化** ────────────────
+        # ★ 这是「门禁真的在测 f32」的**直接证据**：把 f32 支持关掉后，
+        #   测量面读数必须从 1 变成 0，且该入口必须**仍然可见**（进
+        #   「形态不支持」清单）⇒ 「静默丢弃」不可能复活。
+        globals()["ENABLE_F32"] = False
+        try:
+            cm, um, _n = discover(mini)
+            f32m = [c for c in cm if c.is_f32]
+        finally:
+            globals()["ENABLE_F32"] = True
+        expect(len(f32m) == 0,
+               "S15 变异自证：关掉 f32 支持 ⇒ f32 测量面读数必须变为 0（实得 %d）"
+               % len(f32m))
+        expect("XmDemo_SquareF" in um,
+               "S15 变异自证：关掉 f32 支持 ⇒ 该入口必须落到「形态不支持」清单"
+               "（可见，不得静默丢弃）")
+        # 阳性对照：打开时读数**非零** ⇒ 上面那条不是恒真
+        expect(len(f32c) != len(f32m),
+               "S15 阳性对照：开关 f32 支持必须真的改变 f32 测量面读数")
+
+    # ── S16 已知答案：f64 → f32 的**正确舍入**（单次舍入，平局取偶）────
+    # ⚠ **期望值是手写的位模式**，不是「用被测代码算出来的」（那是自证循环）。
+    known_f32 = [
+        ("1.0", 0x3FF0000000000000, 0x3F800000),
+        ("-1.0", 0xBFF0000000000000, 0xBF800000),
+        ("+0.0", 0x0000000000000000, 0x00000000),
+        ("-0.0", 0x8000000000000000, 0x80000000),
+        ("0.5", 0x3FE0000000000000, 0x3F000000),
+        ("0.1", 0x3FB999999999999A, 0x3DCCCCCD),
+        ("中点 1+2^-24（平局取偶 -> 1.0）", 0x3FF0000010000000, 0x3F800000),
+        ("中点 1+3*2^-24（平局取偶 -> 1+2^-22）", 0x3FF0000030000000, 0x3F800002),
+        ("最小正规数 2^-126", 0x3810000000000000, 0x00800000),
+        ("2^127（f32 上精确可表示）", 0x47E0000000000000, 0x7F000000),
+        ("最小次正规数 2^-149", 0x36A0000000000000, 0x00000001),
+        ("半个最小次正规 2^-150（平局取偶 -> +0）", 0x3690000000000000, 0x00000000),
+        ("1.5 个最小次正规 3*2^-150（平局取偶 -> 2）", 0x36A8000000000000, 0x00000002),
+        ("+Inf", 0x7FF0000000000000, 0x7F800000),
+        ("-Inf", 0xFFF0000000000000, 0xFF800000),
+        ("NaN（安静 NaN 约定）", 0x7FF8000000000000, 0x7FC00000),
+        ("最大 f64（溢出 -> +Inf）", 0x7FEFFFFFFFFFFFFF, 0x7F800000),
+        ("2^128（溢出 -> +Inf）", 0x47F0000000000000, 0x7F800000),
+        ("f32 溢出中点 2^128-2^103（平局取偶 -> +Inf）", 0x47EFFFFFF0000000, 0x7F800000),
+        ("最大 f64 < 2^128（2^128-2^75，在中点之上 -> +Inf）",
+         0x47EFFFFFFFFFFFFF, 0x7F800000),
+        ("溢出中点下一格 2^128-2^103-2^75（-> 最大 f32）",
+         0x47EFFFFFEFFFFFFF, 0x7F7FFFFF),
+    ]
+    n_known_bad = 0
+    for desc, b64, want in known_f32:
+        got = f64_bits_to_f32_bits(b64)
+        if got != want:
+            n_known_bad += 1
+            print("selftest FAILED S16 已知答案：%s  期望 %08x 实得 %08x"
+                  % (desc, want, got))
+    expect(n_known_bad == 0,
+           "S16：f64→f32 正确舍入的 %d 条已知答案必须全对（错 %d 条）"
+           % (len(known_f32), n_known_bad))
+
+    # ── S17 交叉验证：与 **C 库**的 (float) 转换逐位互校（第二条独立实现）──
+    # ★ 这不是「已知答案」，是**另一条独立实现**的互校：两者都是正确舍入 ⇒
+    #   必须逐位相同 ⇒ 手写期望值与本实现都不会一起跑偏。
+    n_cross = 0
+    n_cross_bad = 0
+    state = 0x5851F42D4C957F2D
+    for _ in range(3000):
+        state, z = splitmix64(state)
+        e = (z >> 52) & 0x7FF
+        if e == 0x7FF:
+            e = 0x7FE                          # 排除 NaN/Inf（payload 约定不同）
+        b64 = ((z >> 63) << 63) | (e << 52) | (z & ((1 << 52) - 1))
+        x = struct.unpack("<d", struct.pack("<Q", b64))[0]
+        mine = f64_bits_to_f32_bits(b64)
+        try:
+            cconv = struct.unpack("<I", struct.pack("<f", x))[0]
+        except OverflowError:
+            # C 库对「转换后溢出成 inf」的输入抛 OverflowError ⇒ 按 IEEE 的
+            # round-to-nearest 约定取同号 Inf（与本实现一致）。
+            cconv = 0xFF800000 if x < 0 else 0x7F800000
+        n_cross += 1
+        if mine != cconv:
+            n_cross_bad += 1
+            if n_cross_bad <= 3:
+                print("selftest FAILED S17 互校：b64=%016x 本实现=%08x C库=%08x"
+                      % (b64, mine, cconv))
+    expect(n_cross_bad == 0,
+           "S17：与 C 库 (float) 转换互校 %d 点必须全等（不等 %d 点）"
+           % (n_cross, n_cross_bad))
+
+    # ── S18 已知答案：ulp 距离 + 同源判据（T1/T2）的真值表 ───────────────
+    expect(f32_ulp_distance(0x3F800000, 0x3F800000) == 0, "S18：相同位模式距离 0")
+    expect(f32_ulp_distance(0x3F800000, 0x3F800001) == 1, "S18：相邻 f32 距离 1")
+    expect(f32_ulp_distance(0x3F800000, 0x3F800002) == 2, "S18：隔一个 f32 距离 2")
+    expect(f32_ulp_distance(0x00000000, 0x80000000) == 0,
+           "S18：+0 与 -0 的距离必须是 0（数值相等）")
+    expect(f32_ulp_distance(0x7F7FFFFF, 0x7F800000) == 1,
+           "S18：最大 f32 与 +Inf 距离 1")
+    expect(f32_ulp_distance(0x00000000, 0x00000001) == 1,
+           "S18：+0 与最小次正规数距离 1")
+    expect(f32_ulp_distance(0x3F800000, 0xBF800000) == 0x7F000000,
+           "S18：跨符号距离必须巨大")
+    expect(f32_ulp_distance(0x7FC00000, 0x3F800000) is None,
+           "S18：NaN 不可比 => None")
+    expect(decide_f32_deviation_budget(0) == 0, "S18：n=0 ⇒ 预算 0")
+    expect(decide_f32_deviation_budget(90) == 1, "S18：n=90 ⇒ 预算 1")
+    expect(decide_f32_deviation_budget(10 ** 9) == 953,
+           "S18：n=10^9 ⇒ 预算 953（= floor(n×2^-20)）")
+
+    def _mk32(fn: str, vhex: str, refhex: str) -> str:
+        return ("%s|3f800000|st=0|v=%s|a=0000000000000000|r=0000000000000000"
+                "|ref=%s" % (fn, vhex, refhex))
+
+    ref1 = "3ff0000000000000"                  # 1.0 的 f64 位模式
+    r_exact = check_f32_source([_mk32("F", "3f800000", ref1)])
+    expect(r_exact.n_pairs == 1 and r_exact.n_exact == 1 and r_exact.t1_ok
+           and r_exact.t2_ok, "S18：逐位全等 ⇒ T1/T2 都通过")
+    r_ulp1 = check_f32_source([_mk32("F", "3f800001", ref1)])
+    expect(r_ulp1.n_ulp1 == 1 and r_ulp1.t1_ok,
+           "S18：Δ=1 ulp32 不违反 T1（容得下双重舍入）")
+    expect(r_ulp1.t2_ok,
+           "S18：n=1 时 1 个偏离点仍在预算 1 内 ⇒ T2 通过")
+    r_two = check_f32_source([_mk32("F", "3f800001", ref1),
+                              _mk32("G", "3f800001", ref1)])
+    expect(not r_two.t2_ok,
+           "S18：2 个偏离点超出预算 1 ⇒ T2 判红（抓系统性偏差）")
+    r_far = check_f32_source([_mk32("F", "3f800005", ref1)])
+    expect(not r_far.t1_ok and len(r_far.violations) == 1,
+           "S18：Δ=5 ulp32 ⇒ T1 判红")
+    r_noref = check_f32_source([_mk32("F", "3f800000", "NA")])
+    expect(r_noref.n_no_ref == 1 and r_noref.n_pairs == 0,
+           "S18：没有同源参考 ⇒ 记为不可比，不编造读数")
+
+    # ── S19 f32 端到端（需要编译器）：夹具的 f32 与 f64 **必然同源** ──────
+    if comp is None:
+        print("selftest SKIPPED S19 f32 端到端：找不到 C++ 编译器（未跑，不是通过）")
+    else:
+        with tempfile.TemporaryDirectory(prefix="xmath_bitwise_f32e2e_") as tmp:
+            mini = _make_mini_f32_repo(tmp, name="mini_f32_e2e")
+            cands, unsup, _n = discover(mini)
+            f64m = {c.name: c for c in cands if not c.is_f32}
+            f32m = [c for c in cands if c.is_f32]
+            probe32_text = gen_probe32(f32m, f64m)
+            srcs = iter_files(mini, "src", CPP_EXTS)
+            b32 = build_config(mini, tmp, "A", comp, srcs, gen_probe(cands),
+                               probe32_text)
+            expect(b32.ok and b32.ok32, "S19：f32 探针应构建并跑通")
+            if b32.ok and b32.ok32 and b32.lines32:
+                vlines = [ln for ln in b32.lines32 if "|v=" in ln]
+                expect(bool(vlines) and
+                       all(re.search(r"\|v=[0-9a-f]{8}\|", ln) for ln in vlines),
+                       "S19：f32 dump 的**值位串必须是 8 位**十六进制")
+                expect(any(re.search(r"\|v=[0-9a-f]{8}\|a=[0-9a-f]{16}"
+                                     r"\|r=[0-9a-f]{16}\|ref=[0-9a-f]{16}", ln)
+                           for ln in b32.lines32),
+                       "S19：f32 dump 行格式（v 8 位 / a,r,ref 16 位）")
+                expect(any("|ref=NA" in ln for ln in b32.lines32),
+                       "S19：无可用参考的行必须显式写 ref=NA（不得静默）")
+                r19 = check_f32_source(b32.lines32)
+                expect(r19.n_pairs >= 1, "S19：f32 同源比对应有可比点")
+                expect(r19.t1_ok, "S19：夹具的 f32 与 f64 同源应成立（逐点）")
+                expect(r19.t2_ok, "S19：夹具的 f32 与 f64 同源应成立（预算）")
+
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
         return 1
@@ -1574,7 +2720,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                          "**只在合规比对通过（A 与 B 逐字节一致）时**写：合规比对失败 \u21d2 "
                          "拒绝写（不把不一致状态固化成基线）。已存在的基线在合规通过"
                          "且与本次构建有差异时会被**覆盖重写**（有意变更 \u21d2 重拍基线，"
-                         "是唯一合法路径）" % BASELINE_REL)
+                         "是唯一合法路径）。**f32 档基线另有一道写入门禁**：只有"
+                         "「f32 同源比对通过」才允许写 ⇒ f32 档有系统性偏差时拒绝"
+                         "把结果拍成基线。" % BASELINE_REL)
     ap.add_argument("--selftest", action="store_true",
                     help="只跑判据自测（正反例），不构建探针")
     ap.add_argument("--keep-temp", action="store_true",

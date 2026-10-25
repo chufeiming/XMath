@@ -301,17 +301,22 @@ def _reg(header: str, names: Sequence[str], ref: str, kind: str) -> None:
         MANUAL_DOC[(header, n)] = (ref, kind)
 
 
-# L0-Core（04 篇 / 15 篇）：04 篇 0 处 `[EVOLVING]`；15 篇只把 `[EVOLVING]`
-# 当**标签**列出（15 篇 L289-291），**未**写取级理由 => 稿无。
+# L0-Core（04 篇 / 15 篇）：**2026-10-25 负责人已补登记** ⇒ 由「稿无」改为「稿有逐条」。
+#   04 篇 §4.4.1（L383，**定义方**登记）逐条写了「当前为何不能冻结」+「冻结条件」；
+#   15 篇 §4.8.1（L415，**消费方**登记）同步登记同一条（措辞一致，不另造两套说法）。
+#   ★ 引用取**定义方**（04 篇）—— 门禁的 ref 需含 `#行号` 才判「稿有」。
 _reg("include/XMath/Core/Layout.h",
-     ["XmCore_CopyColumnMajorToRowMajorBytes"], "-", "无")
+     ["XmCore_CopyColumnMajorToRowMajorBytes"],
+     "txt/XMath/04_L0精确与任意精度算术设计.md#383", "逐条")
 
-# L3-Linalg（07 篇）：§7.1 的入口表只列「稳定级 = `[EVOLVING]`」一栏，
-# **不写取级理由**；07 篇 0 处「取级理由 / 稳定级取 / 首版 / 不宣称冻结」=> 稿无。
+# L3-Linalg（07 篇）：**2026-10-25 负责人已补登记** ⇒ 由「稿无」改为「稿有逐条」。
+#   07 篇 §4.5.3（L356）新增「特征值族 5 条公共入口的稳定级取级理由」表，逐条列出
+#   「当前为何不能冻结」+「冻结条件」；措辞与公共头 `include/XMath/Linalg/Eigen.h`
+#   rev10 的注释一致（不另造一套说法）。
 _reg("include/XMath/Linalg/Eigen.h",
      ["XmLinalgEigenResult", "XmLinalgNonsymResult",
       "XmLinalg_EigenQuery", "XmLinalg_SymEigen", "XmLinalg_NonsymEigen"],
-     "-", "无")
+     "txt/XMath/07_L3稠密线性代数设计.md#356", "逐条")
 
 # L7-Special（11 篇）：§4.11.7 与 §4.11.8 **逐条**写了「稳定级取 `[EVOLVING]`
 # 的理由」=> 稿有逐条理由（但**未**写明「冻结条件」）。
@@ -342,15 +347,18 @@ _reg("include/XMath/Symbolic/IR.h",
      ["XmSym_ExportXsx", "XmSym_ImportXsx"],
      "txt/XMath/06_L2符号代数对接设计.md#143(通则)", "通则")
 
-# 横切-V（16 篇）：0 处「取级理由」；26 篇 A-151 明确「16 篇未登记这 5 条的
-# 理由」=> 稿无（但**头注释已有**，W-N2d 本波补齐）。
+# 横切-V（16 篇）：**2026-10-25 W-N5e 已补登记** ⇒ 由「稿未登记;理由在头」改为「稿有逐条」。
+#   16 篇 §7.10（L612）新增「公共面 `[EVOLVING]` 入口的取级理由（逐条登记）」，
+#   **逐条**写明「当前为何不能冻结」+「冻结条件」；**理由原文取自公共头的 `@note`**
+#   （不另造一套说法）。
+#   ★ 引用取**逐条登记段的起始行**（门禁的 ref 需含 `#行号` 才判「稿有」）。
 _reg("include/XMath/Verify/Backend.h",
      ["XmVerify_CertifyPrecise"],
-     "txt/XMath/16_横切可验证计算层设计.md(稿未登记;理由在头)", "头有")
+     "txt/XMath/16_横切可验证计算层设计.md#617", "逐条")
 _reg("include/XMath/Verify/Certify.h",
      ["XmVerify_CertificateCreate", "XmVerify_CertificateRelease",
       "XmVerify_CertificateInfo", "XmVerify_CertificateBound"],
-     "txt/XMath/16_横切可验证计算层设计.md(稿未登记;理由在头)", "头有")
+     "txt/XMath/16_横切可验证计算层设计.md#620", "逐条")
 
 
 def validate_tsv(path: str) -> Tuple[int, Dict[int, int]]:
