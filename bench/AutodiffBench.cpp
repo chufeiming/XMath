@@ -195,8 +195,8 @@ XmStatus CallOnce(Mode mode, const BuiltGraph& bg, const double* inputs, XmAdEva
 
 /// 测一次求值入口的每次调用耗时
 /// @param outNodeCount 出参：本次求值参与的节点数（**tape 长度**）
-/// @return ns/call；调用失败返回 -1（⇒ 调用方不产出读数）
-double MeasureMode(Mode mode, const BuiltGraph& bg, int64_t& outNodeCount)
+/// @return false ⇒ 调用失败（⇒ 调用方不产出读数）
+bool MeasureMode(Mode mode, const BuiltGraph& bg, int64_t& outNodeCount, BenchReading& rd)
 {
     const double input = kInputValue;
     double out = 0.0;
@@ -225,11 +225,10 @@ double MeasureMode(Mode mode, const BuiltGraph& bg, int64_t& outNodeCount)
             sink.add(out);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    rd = bestPerOpNs(fn);
     outNodeCount = nodeCount;
-    return (bad == 0) ? ns : -1.0;
+    return bad == 0;
 }
-
 /// 测一次求值实际申请的字节数（**独立的一轮** ⇒ 不污染 ns/call）
 /// @param outBytes 出参：本次求值累计申请字节数
 /// @return true ⇒ 测到了；false ⇒ 入口失败
@@ -281,12 +280,12 @@ void runAutodiffBench(Report& rep)
         // 前向
         {
             int64_t nodeCount = 0;
-            const double ns = MeasureMode(Mode::Forward, bg, nodeCount);
+            BenchReading rd;
             const std::string suffix = ScaleSuffix(n);
-            if (ns < 0.0) {
+            if (!MeasureMode(Mode::Forward, bg, nodeCount, rd)) {
                 rep.addNote("B-19 forward_" + suffix + "：调用失败 ⇒ 未出读数");
             } else {
-                rep.addTime("B-19", ("forward_" + suffix).c_str(), ns);
+                rep.addTime("B-19", ("forward_" + suffix).c_str(), rd);
                 rep.addMetric("B-19", ("tape_" + suffix).c_str(),
                               static_cast<double>(nodeCount), "nodes");
                 size_t bytes = 0;
@@ -302,12 +301,12 @@ void runAutodiffBench(Report& rep)
         // 反向
         {
             int64_t nodeCount = 0;
-            const double ns = MeasureMode(Mode::Reverse, bg, nodeCount);
+            BenchReading rd;
             const std::string suffix = ScaleSuffix(n);
-            if (ns < 0.0) {
+            if (!MeasureMode(Mode::Reverse, bg, nodeCount, rd)) {
                 rep.addNote("B-19 reverse_" + suffix + "：调用失败 ⇒ 未出读数");
             } else {
-                rep.addTime("B-19", ("reverse_" + suffix).c_str(), ns);
+                rep.addTime("B-19", ("reverse_" + suffix).c_str(), rd);
                 size_t bytes = 0;
                 if (MeasureBytes(Mode::Reverse, bg, bytes)) {
                     rep.addMetric("B-19", ("rbytes_" + suffix).c_str(),

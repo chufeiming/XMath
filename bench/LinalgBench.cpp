@@ -171,13 +171,14 @@ void benchLu(Report& rep, int64_t n)
             sink.add(res.lu.data[0]);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
+    const double ns = rd.nsPerOp;
     if (bad != 0) {
         rep.addNote(linalgFailNote("B-13", ("lu_" + std::to_string(n)).c_str(), firstBad));
         return;
     }
     const std::string suite = "lu_" + std::to_string(n);
-    rep.addTime("B-13", suite.c_str(), ns);
+    rep.addTime("B-13", suite.c_str(), rd);
     const double flops = (2.0 / 3.0) * static_cast<double>(n) * static_cast<double>(n) *
                          static_cast<double>(n);
     rep.addMetric("B-13", (suite + "_gflops").c_str(), gflopsOf(flops, ns), "gflops");
@@ -220,13 +221,14 @@ void benchQr(Report& rep, int64_t n)
             sink.add(res.r.data[0]);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
+    const double ns = rd.nsPerOp;
     if (bad != 0) {
         rep.addNote(linalgFailNote("B-13", ("qr_" + std::to_string(n)).c_str(), firstBad));
         return;
     }
     const std::string suite = "qr_" + std::to_string(n);
-    rep.addTime("B-13", suite.c_str(), ns);
+    rep.addTime("B-13", suite.c_str(), rd);
     const double flops = (4.0 / 3.0) * static_cast<double>(n) * static_cast<double>(n) *
                          static_cast<double>(n);
     rep.addMetric("B-13", (suite + "_gflops").c_str(), gflopsOf(flops, ns), "gflops");
@@ -267,13 +269,14 @@ void benchCholesky(Report& rep, int64_t n)
             sink.add(res.l.data[0]);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
+    const double ns = rd.nsPerOp;
     if (bad != 0) {
         rep.addNote(linalgFailNote("B-13", ("chol_" + std::to_string(n)).c_str(), firstBad));
         return;
     }
     const std::string suite = "chol_" + std::to_string(n);
-    rep.addTime("B-13", suite.c_str(), ns);
+    rep.addTime("B-13", suite.c_str(), rd);
     const double flops = (1.0 / 3.0) * static_cast<double>(n) * static_cast<double>(n) *
                          static_cast<double>(n);
     rep.addMetric("B-13", (suite + "_gflops").c_str(), gflopsOf(flops, ns), "gflops");
@@ -316,12 +319,12 @@ void benchSvd(Report& rep, int64_t n)
             sink.add(res.singularValues[0]);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
     if (bad != 0) {
         rep.addNote(linalgFailNote("B-14", ("svd_" + std::to_string(n)).c_str(), firstBad));
         return;
     }
-    rep.addTime("B-14", ("svd_" + std::to_string(n)).c_str(), ns);
+    rep.addTime("B-14", ("svd_" + std::to_string(n)).c_str(), rd);
 }
 
 }  // namespace

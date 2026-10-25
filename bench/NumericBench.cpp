@@ -126,10 +126,11 @@ XmStatus cubicReal(const double* x, int64_t n, double* fx, void* userData)
 
 // ── B-08 求积三腿 ───────────────────────────────────────────────────────────
 
-/// 一条求积腿的测量：返回 (耗时 ns, 求值点数)
+/// 一条求积腿的测量：返回 (耗时 ns, 求值点数) + 完整读数（留痕用）
 struct QuadReading {
     double ns;
     int64_t evals;
+    BenchReading reading;
 };
 
 QuadReading measureQuad(uint8_t rule, int64_t order, double* bShift)
@@ -160,10 +161,11 @@ QuadReading measureQuad(uint8_t rule, int64_t order, double* bShift)
             sink.add(res.value);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
     QuadReading out;
-    out.ns = ns;
+    out.ns = rd.nsPerOp;
     out.evals = res.evals;
+    out.reading = rd;
     if (bad != 0) {
         out.ns = 0.0;
         out.evals = -1;
@@ -178,7 +180,7 @@ void benchB08(Report& rep)
         double shift = 1.0e-9;
         const QuadReading r = measureQuad(static_cast<uint8_t>(XM_QUAD_GL_FIXED), 32, &shift);
         if (r.evals >= 0) {
-            rep.addTime("B-08", "gl_fixed32", r.ns);
+            rep.addTime("B-08", "gl_fixed32", r.reading);
             rep.addMetric("B-08", "gl_fixed32_evals", static_cast<double>(r.evals), "count");
         } else {
             rep.addNote("B-08 gl_fixed32：调用失败 ⇒ 未出读数");
@@ -190,7 +192,7 @@ void benchB08(Report& rep)
         double shift = 1.0e-9;
         const QuadReading r = measureQuad(static_cast<uint8_t>(XM_QUAD_ADAPTIVE), 0, &shift);
         if (r.evals >= 0) {
-            rep.addTime("B-08", "adaptive", r.ns);
+            rep.addTime("B-08", "adaptive", r.reading);
             rep.addMetric("B-08", "adaptive_evals", static_cast<double>(r.evals), "count");
         } else {
             rep.addNote("B-08 adaptive：调用失败 ⇒ 未出读数");
@@ -202,7 +204,7 @@ void benchB08(Report& rep)
         double shift = 1.0e-9;
         const QuadReading r = measureQuad(static_cast<uint8_t>(XM_QUAD_CLENSHAW), 0, &shift);
         if (r.evals >= 0) {
-            rep.addTime("B-08", "clenshaw_curtis", r.ns);
+            rep.addTime("B-08", "clenshaw_curtis", r.reading);
             rep.addMetric("B-08", "clenshaw_curtis_evals", static_cast<double>(r.evals), "count");
         } else {
             rep.addNote("B-08 clenshaw_curtis：调用失败 ⇒ 未出读数");
@@ -215,7 +217,7 @@ void benchB08(Report& rep)
         double shift = 1.0e-9;
         const QuadReading r = measureQuad(static_cast<uint8_t>(XM_QUAD_TANH_SINH), 0, &shift);
         if (r.evals >= 0) {
-            rep.addTime("B-08", "tanh_sinh", r.ns);
+            rep.addTime("B-08", "tanh_sinh", r.reading);
             rep.addMetric("B-08", "tanh_sinh_evals", static_cast<double>(r.evals), "count");
         } else {
             rep.addNote("B-08 tanh_sinh：调用失败 ⇒ 未出读数");
@@ -242,6 +244,8 @@ struct InterpReading {
     double constructNs;
     double evalNs;
     bool ok;
+    BenchReading constructReading;
+    BenchReading evalReading;
 };
 
 InterpReading measureInterp(uint8_t kind, const std::vector<double>& xs, const std::vector<double>& ys)
@@ -250,6 +254,8 @@ InterpReading measureInterp(uint8_t kind, const std::vector<double>& xs, const s
     out.constructNs = 0.0;
     out.evalNs = 0.0;
     out.ok = false;
+    out.constructReading = BenchReading();
+    out.evalReading = BenchReading();
 
     /* ① 构造（含释放）：调用方的完整生命周期成本 */
     Sink sink;
@@ -274,7 +280,7 @@ InterpReading measureInterp(uint8_t kind, const std::vector<double>& xs, const s
             sink.add(1.0);
         }
     };
-    const double ctorNs = bestPerOpNs(ctor);
+    const BenchReading ctorRd = bestPerOpNs(ctor);
     if (bad != 0) {
         return out;
     }
@@ -305,14 +311,16 @@ InterpReading measureInterp(uint8_t kind, const std::vector<double>& xs, const s
             sink.add(r.value);
         }
     };
-    const double evalNs = bestPerOpNs(eval);
+    const BenchReading evalRd = bestPerOpNs(eval);
     XmInterp_Destroy(obj);
     if (evalBad != 0) {
         return out;
     }
 
-    out.constructNs = ctorNs;
-    out.evalNs = evalNs;
+    out.constructNs = ctorRd.nsPerOp;
+    out.evalNs = evalRd.nsPerOp;
+    out.constructReading = ctorRd;
+    out.evalReading = evalRd;
     out.ok = true;
     return out;
 }
@@ -342,8 +350,8 @@ void benchB09(Report& rep)
             rep.addNote(std::string("B-09 ") + k.name + "：构造或求值失败 ⇒ 未出读数");
             continue;
         }
-        rep.addTime("B-09", (std::string(k.name) + "_construct").c_str(), r.constructNs);
-        rep.addTime("B-09", (std::string(k.name) + "_eval").c_str(), r.evalNs);
+        rep.addTime("B-09", (std::string(k.name) + "_construct").c_str(), r.constructReading);
+        rep.addTime("B-09", (std::string(k.name) + "_eval").c_str(), r.evalReading);
     }
 
     /* FMM（de Boor）：本版未实现 ⇒ 只登记，不出读数 */
@@ -395,9 +403,9 @@ void benchB10(Report& rep)
             sink.add(res.root);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
     if (bad == 0) {
-        rep.addTime("B-10", "brent_root", ns);
+        rep.addTime("B-10", "brent_root", rd);
         rep.addMetric("B-10", "brent_iterations", static_cast<double>(res.iterations), "count");
         rep.addMetric("B-10", "brent_bracket_width", res.bracketWidth, "count");
     } else {
@@ -442,7 +450,6 @@ void benchB11(Report& rep)
         res.n = n;
 
         int64_t legBad = 0;
-        double legNs = 0.0;
         auto fn = [&](int64_t iters) {
             for (int64_t i = 0; i < iters; ++i) {
                 /* 初值微变（步数不变 ⇒ 工作量不变）：既防优化器外提整次求解，
@@ -456,11 +463,10 @@ void benchB11(Report& rep)
                 XmNumeric_OdeResultFree(&res);
             }
         };
-        legNs = bestPerOpNs(fn);
+        const BenchReading legRd = bestPerOpNs(fn);
         if ((legBad == 0) && (res.steps > 0)) {
-            const double perStep = legNs / static_cast<double>(res.steps);
-            rep.addTime("B-11", timeKey, perStep);
-            rep.addMetric("B-11", (std::string(base) + "_total_ns").c_str(), legNs, "ns");
+            rep.addTimeScaled("B-11", timeKey, legRd, 1.0 / static_cast<double>(res.steps));
+            rep.addMetric("B-11", (std::string(base) + "_total_ns").c_str(), legRd, "ns");
             rep.addMetric("B-11", (std::string(base) + "_steps").c_str(),
                           static_cast<double>(res.steps), "count");
             rep.addMetric("B-11", (std::string(base) + "_rhs_per_step").c_str(),
@@ -532,9 +538,9 @@ void benchB12(Report& rep)
                 sink.add(deriv[0]);
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addTime("B-12", "complex_step", ns);
+            rep.addTime("B-12", "complex_step", rd);
         } else {
             rep.addNote("B-12 complex_step：调用失败 ⇒ 未出读数");
         }
@@ -573,9 +579,9 @@ void benchB12(Report& rep)
                 sink.add(deriv[0]);
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addTime("B-12", "richardson", ns);
+            rep.addTime("B-12", "richardson", rd);
         } else {
             rep.addNote("B-12 richardson：调用失败 ⇒ 未出读数");
         }
@@ -614,9 +620,9 @@ void benchB12(Report& rep)
                 sink.add(deriv[0]);
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addTime("B-12", "chebyshev_fit", ns);
+            rep.addTime("B-12", "chebyshev_fit", rd);
         } else {
             rep.addNote("B-12 chebyshev_fit：调用失败 ⇒ 未出读数");
         }

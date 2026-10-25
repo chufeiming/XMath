@@ -49,7 +49,7 @@ namespace xmbench {
 namespace {
 
 /// 球加法：返回 ns/op（失败返回 -1）；收缩率写入 shrinkOut
-double measureBallAdd(const XmBall& a, const XmBall& b, double* shrinkOut)
+bool measureBallAdd(const XmBall& a, const XmBall& b, double* shrinkOut, BenchReading& rd)
 {
     XmCertResult res{};
     res.structSize = static_cast<uint32_t>(sizeof(XmCertResult));
@@ -65,17 +65,17 @@ double measureBallAdd(const XmBall& a, const XmBall& b, double* shrinkOut)
             sink.add(out.center);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    rd = bestPerOpNs(fn);
     if (bad != 0) {
-        return -1.0;
+        return false;
     }
     const double naive = a.radius + b.radius;
     *shrinkOut = (naive > 0.0) ? (1.0 - (out.radius / naive)) : 0.0;
-    return ns;
+    return true;
 }
 
 /// 球乘法：返回 ns/op（失败返回 -1）；收缩率写入 shrinkOut
-double measureBallMul(const XmBall& a, const XmBall& b, double* shrinkOut)
+bool measureBallMul(const XmBall& a, const XmBall& b, double* shrinkOut, BenchReading& rd)
 {
     XmCertResult res{};
     res.structSize = static_cast<uint32_t>(sizeof(XmCertResult));
@@ -91,17 +91,17 @@ double measureBallMul(const XmBall& a, const XmBall& b, double* shrinkOut)
             sink.add(out.center);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    rd = bestPerOpNs(fn);
     if (bad != 0) {
-        return -1.0;
+        return false;
     }
     const double naive = a.radius + b.radius;
     *shrinkOut = (naive > 0.0) ? (1.0 - (out.radius / naive)) : 0.0;
-    return ns;
+    return true;
 }
 
 /// 区间加法：返回 ns/op（失败返回 -1）；收缩率写入 shrinkOut
-double measureIntervalAdd(const XmInterval& a, const XmInterval& b, double* shrinkOut)
+bool measureIntervalAdd(const XmInterval& a, const XmInterval& b, double* shrinkOut, BenchReading& rd)
 {
     XmCertResult res{};
     res.structSize = static_cast<uint32_t>(sizeof(XmCertResult));
@@ -117,17 +117,17 @@ double measureIntervalAdd(const XmInterval& a, const XmInterval& b, double* shri
             sink.add(out.lo);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    rd = bestPerOpNs(fn);
     if (bad != 0) {
-        return -1.0;
+        return false;
     }
     const double naive = (a.hi - a.lo) + (b.hi - b.lo);
     *shrinkOut = (naive > 0.0) ? (1.0 - ((out.hi - out.lo) / naive)) : 0.0;
-    return ns;
+    return true;
 }
 
 /// 区间乘法：返回 ns/op（失败返回 -1）；收缩率写入 shrinkOut
-double measureIntervalMul(const XmInterval& a, const XmInterval& b, double* shrinkOut)
+bool measureIntervalMul(const XmInterval& a, const XmInterval& b, double* shrinkOut, BenchReading& rd)
 {
     XmCertResult res{};
     res.structSize = static_cast<uint32_t>(sizeof(XmCertResult));
@@ -143,13 +143,13 @@ double measureIntervalMul(const XmInterval& a, const XmInterval& b, double* shri
             sink.add(out.lo);
         }
     };
-    const double ns = bestPerOpNs(fn);
+    rd = bestPerOpNs(fn);
     if (bad != 0) {
-        return -1.0;
+        return false;
     }
     const double naive = (a.hi - a.lo) + (b.hi - b.lo);
     *shrinkOut = (naive > 0.0) ? (1.0 - ((out.hi - out.lo) / naive)) : 0.0;
-    return ns;
+    return true;
 }
 
 }  // namespace
@@ -164,33 +164,30 @@ void runVerifyBench(Report& rep)
 
     double shrink = 0.0;
 
-    double ns = measureBallAdd(ba, bb, &shrink);
-    if (ns > 0.0) {
-        rep.addTime("B-21", "ball_add", ns);
+    BenchReading rd;
+    if (measureBallAdd(ba, bb, &shrink, rd)) {
+        rep.addTime("B-21", "ball_add", rd);
         rep.addMetric("B-21", "ball_add_shrink", shrink, "ratio");
     } else {
         rep.addNote("B-21 ball_add：调用失败 ⇒ 未出读数");
     }
 
-    ns = measureBallMul(ba, bb, &shrink);
-    if (ns > 0.0) {
-        rep.addTime("B-21", "ball_mul", ns);
+    if (measureBallMul(ba, bb, &shrink, rd)) {
+        rep.addTime("B-21", "ball_mul", rd);
         rep.addMetric("B-21", "ball_mul_shrink", shrink, "ratio");
     } else {
         rep.addNote("B-21 ball_mul：调用失败 ⇒ 未出读数");
     }
 
-    ns = measureIntervalAdd(ia, ib, &shrink);
-    if (ns > 0.0) {
-        rep.addTime("B-21", "interval_add", ns);
+    if (measureIntervalAdd(ia, ib, &shrink, rd)) {
+        rep.addTime("B-21", "interval_add", rd);
         rep.addMetric("B-21", "interval_add_shrink", shrink, "ratio");
     } else {
         rep.addNote("B-21 interval_add：调用失败 ⇒ 未出读数");
     }
 
-    ns = measureIntervalMul(ia, ib, &shrink);
-    if (ns > 0.0) {
-        rep.addTime("B-21", "interval_mul", ns);
+    if (measureIntervalMul(ia, ib, &shrink, rd)) {
+        rep.addTime("B-21", "interval_mul", rd);
         rep.addMetric("B-21", "interval_mul_shrink", shrink, "ratio");
         rep.addNote("B-21 interval_mul_shrink：**可能为负（= 膨胀），这是如实读数** —— "
                     "区间乘法的结果宽度是**四个端点乘积的跨度**，与「两个宽度之和」没有恒等"
