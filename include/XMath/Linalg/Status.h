@@ -44,7 +44,7 @@ extern "C" {
 #endif
 
 /**
- * @brief L3 段专属错误码：矩阵奇异（精确零主元 / rcond 估计判为 0）。[STABLE]
+ * @brief L3 段专属错误码：出现**精确零主元**（**不必然意味着矩阵奇异**）或 rcond 估计判为 0。[STABLE]
  * @note 段号 XM_SEG_LINALG（由 L0-Core 分配），段内序号 1（由本层追加，只追加不复用）。
  * @note 语义见 07 篇 §5：LU 检出精确零主元、或 1-范数条件数估计给出 rcond = 0。
  * @note **失败不写出参**（core/status 盒式头 R2）：本码路径上分解结果与误差界

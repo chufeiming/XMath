@@ -8,15 +8,20 @@
  *------------------------------------------------------------------------------
  *  说明:
  *      **R1 带存储采用"带号"布局**：存储为 n 行（索引 = 矩阵的**列** j）× W 列
- *      （索引 = 带号 r = kl+ku+i−j），W = 2·kl+ku+2。矩阵元素 A(i,j) 存于
- *      `band[j][kl+ku+i−j]`。为什么不是"每行一个带号"：**行交换会把乘子一起搬
- *      走**，而乘子的带号随行号变化 ⇒ 只有"带号 = 行−列"的布局才能让行交换
- *      退化成"逐列换两个带号槽位"，且乘子与 U 元素随行整体移动（这才使
+ *      （索引 = 带号 r = (2·kl+ku)+i−j），W = 4·kl+ku+1。矩阵元素 A(i,j) 存于
+ *      `band[j][(2·kl+ku)+i−j]` ⇒ 可表示的下标差范围 `-(2·kl+ku) <= i-j <= 2·kl`
+ *      （即**下带 2·kl、上带 2·kl+ku**）。为什么不是"每行一个带号"：**行交换会把
+ *      乘子一起搬走**，而乘子的带号随行号变化 ⇒ 只有"带号 = 行−列"的布局才能让
+ *      行交换退化成"逐列换两个带号槽位"，且乘子与 U 元素随行整体移动（这才使
  *      `P·A = L·U` 成立）。
+ *      ★ **订正（2026-10-25，W-N7a）**：本段原文写的是 `r = kl+ku+i−j`、
+ *      `W = 2·kl+ku+2` ⇒ **与实现不符**（实现的带号基准恒为 `2·kl+ku`、行宽恒为
+ *      `4·kl+ku+1`）⇒ 本波按实现订正（**只改注释**，逻辑一字未动；公共头同步见
+ *      `include/XMath/Linalg/TriSolve.h` rev4）。
  *
  *      **R2 主元只在带内搜索**：带内无非零主元 ⇒ `XM_SINGULAR`，**不**越出带外
  *      找主元（07 篇 §4.11：越带即破坏 O(n·b) 的复杂度承诺）。代价与规模：
- *      选主元 O(n·kl)、消元 O(n·kl·(kl+ku))、存储 O(n·(2kl+ku+2))。
+ *      选主元 O(n·kl)、消元 O(n·kl·(kl+ku))、存储 O(n·(4kl+ku+1))。
  *
  *      **R3 三角求解必须先验结构**：输入不是三角阵 ⇒ `XM_BAD_PARAM`，不静默按
  *      三角处理（07 篇 §6 锚点 11）。判据用有界容差（100·eps·max|A|），不用
@@ -28,14 +33,46 @@
  *      **R5 带状回代不带选项**：带状回代的代价由**带宽**决定（O(n·(kl+ku)²)），
  *      与分块大小无关 ⇒ 选项形参永远不会被消费（死配置指针形参）⇒ 公共面上
  *      删掉该形参（骨架期，公共面越小越好）。
+ *
+ *      **R6 无主元路径的带存储窗口更窄，且失败语义按成因分类**（28 篇 D-110 丙案）：
+ *      无主元消元**不换行** ⇒ 乘子只落在下带 `kl`、U 的填充只到超对角线 `kl+ku`
+ *      ⇒ 带存储行宽 `2·kl+ku+1`（带内主元路径是 `4·kl+ku+1`）⇒ **两条路径的
+ *      结果缓冲不可互换** ⇒ 各自一套结构体与一套查询入口。失败按成因分类：**主元
+ *      恰为 0** ⇒ `XM_SINGULAR`（07 篇 §5「LU 检出精确零主元」）；**输入不在声明
+ *      的带内** ⇒ `XM_DOMAIN`（适用域被违反）⇒ **不用一个码混说两件事**。
  *------------------------------------------------------------------------------
  *  依赖:   linalg/trisolve、linalg/internal/XmI_Linalg.h
  *  导出:   XmLinalg_TriSolve、XmLinalg_BandLuQuery、XmLinalg_BandLuFactor、
- *          XmLinalg_BandLuSolve
- *  不变量: 带存储行宽恒为 2·kl+ku+2；A(i,j) 恒存于 band[j][kl+ku+i−j]
+ *          XmLinalg_BandLuSolve、XmLinalg_BandLuNoPivotQuery、
+ *          XmLinalg_BandLuFactorNoPivot、XmLinalg_BandLuNoPivotSolve
+ *  不变量: 带内主元路径：行宽恒为 4·kl+ku+1、A(i,j) 恒存于
+ *          band[j][(2·kl+ku)+i−j]；无主元路径：行宽恒为 2·kl+ku+1、A(i,j) 恒存于
+ *          band[j][(kl+ku)+i−j]
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev6  **新增「无主元」带状分解路径**（28 篇 D-110 丙案；07 篇 §8
+ *                      ADR-13 草案）：新增 `XmLinalg_BandLuNoPivotQuery` /
+ *                      `XmLinalg_BandLuFactorNoPivot` / `XmLinalg_BandLuNoPivotSolve`
+ *                      与层内私有带存储助手（`NoPivotUpperReach` / `NoPivotLowerReach`
+ *                      / `NoPivotWidth` / `NoPivotGet` / `NoPivotSet` /
+ *                      `ClampBandHalfWidth`）。★ **为什么另立路径而不是改现有入口**：
+ *                      带内主元路径是 `[STABLE]` 且诚实失败路径**不能删**（D-103）；
+ *                      而无主元路径的**带存储窗口**（`2·kl+ku+1` vs `4·kl+ku+1`）、
+ *                      **失败语义**（零主元 ⇒ `XM_SINGULAR`；带外元素 ⇒
+ *                      `XM_DOMAIN`）与**误差界形式**（逐元素 `γ_n·‖|L||U|‖_F`，
+ *                      不用带内主元那套 `γ_n·‖L‖_F·‖U‖_F`）**全不相同** ⇒ 合进
+ *                      同一个入口等于让一个符号背两套契约。
+ *                      ★ **带内主元路径的实现逻辑一字未动** ⇒ 既有行为零漂移。
+ *      2026-10-25  rev5  **带宽度契约化**（07 篇 §8 / ADR-13 草案；28 篇 D-106）：
+ *                      盒式头 R1 / R2 与「不变量」段里**与实现不符**的带存储布局
+ *                      描述**按实现订正**（带号基准 `kl+ku` ⇒ `2·kl+ku`；行宽
+ *                      `2·kl+ku+2` ⇒ `4·kl+ku+1`；存储量 `O(n·(2kl+ku+2))` ⇒
+ *                      `O(n·(4kl+ku+1))`）—— 这三处是**自初版起就与实现不一致**的
+ *                      陈旧描述（实现侧 `BandUpperReach` / `BandLowerReach` /
+ *                      `BandWidth` 一直是 `2·kl+ku` / `2·kl` / `4·kl+ku+1`）
+ *                      ⇒ ★ **只改注释**：带存储的寻址公式、行宽、判定逻辑
+ *                      **一字未动** ⇒ **行为零漂移**。
  *      2026-10-25  rev3  带状 LU 的三处修复（28 篇 D-100 rev1）+ 越窗显式失败（D-103）：
  *                      ① 前代窗口 `k+kl` ⇒ `k+2·kl`（换行后乘子实际可达 2·kl ⇒ 原实现
  *                         漏项 ⇒ **解错**，实测 ‖A·x−b‖ 相对 7.3%–37%）；
@@ -163,6 +200,67 @@ bool BandSwapWouldDrop(const double* band, int64_t n, int64_t kl, int64_t ku, in
         }
     }
     return false;
+}
+
+/* ── 无主元带存储（R6）───────────────────────────────────────────────────────
+ * 布局与带内主元路径**不同**：带号基准 = (kl+ku)、行宽 = 2·kl+ku+1。
+ *   · L 的乘子：i−j ∈ [1, kl]（下带 kl）
+ *   · U：j−i ∈ [0, kl+ku]（超对角线 kl+ku —— 无主元消元第 k 步要更新到第
+ *     k+kl+ku 列 ⇒ 填充元素最远落在超对角线 kl+ku）
+ * ⇒ 两条路径的结果缓冲**不可互换** ⇒ 各自一套结构体与查询入口。
+ * -------------------------------------------------------------------------- */
+
+/// 无主元带存储的上带可达距离（U 的填充元素最远可达的超对角线）
+int64_t NoPivotUpperReach(int64_t kl, int64_t ku)
+{
+    return kl + ku;
+}
+
+/// 无主元带存储的下带可达距离（L 的乘子最远可达）
+int64_t NoPivotLowerReach(int64_t kl, int64_t ku)
+{
+    (void)ku;
+    return kl;
+}
+
+/// 无主元带存储的行宽（带号槽位数）= kl + (kl+ku) + 1 = 2·kl+ku+1
+int64_t NoPivotWidth(int64_t kl, int64_t ku)
+{
+    return NoPivotUpperReach(kl, ku) + NoPivotLowerReach(kl, ku) + 1;
+}
+
+/// 无主元带存储取值：A(i,j)；越界（不在带内）返回 0
+double NoPivotGet(const double* band, int64_t n, int64_t kl, int64_t ku, int64_t i, int64_t j)
+{
+    if ((i < 0) || (i >= n) || (j < 0) || (j >= n)) {
+        return 0.0;
+    }
+    const int64_t r = NoPivotUpperReach(kl, ku) + i - j;
+    if ((r < 0) || (r >= NoPivotWidth(kl, ku))) {
+        return 0.0;
+    }
+    return band[(j * NoPivotWidth(kl, ku)) + r];
+}
+
+/// 无主元带存储写值：A(i,j)；越界时丢弃（调用方保证写入落在带内）
+void NoPivotSet(double* band, int64_t n, int64_t kl, int64_t ku, int64_t i, int64_t j, double v)
+{
+    if ((i < 0) || (i >= n) || (j < 0) || (j >= n)) {
+        return;
+    }
+    const int64_t r = NoPivotUpperReach(kl, ku) + i - j;
+    if ((r < 0) || (r >= NoPivotWidth(kl, ku))) {
+        return;
+    }
+    band[(j * NoPivotWidth(kl, ku)) + r] = v;
+}
+
+/// 带半宽的**生效值**：超过 n−1 的部分没有意义（矩阵最多跨 n−1 条带号）
+/// @note **为什么要夹**：带半宽由调用方给出，若不夹，`2·kl+ku+1` 的行宽算式在
+///       极大 kl 下会溢出，且会让调用方按天文数字的容量分配缓冲。
+int64_t ClampBandHalfWidth(int64_t half, int64_t n)
+{
+    return (half > (n - 1)) ? (n - 1) : half;
 }
 
 } /* namespace */
@@ -619,6 +717,308 @@ XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
             }
             for (int64_t i = 0; i < n; ++i) {
                 const double r = b->data[(i * b->rowStride) + (j * b->colStride)] - prod[i];
+                const double ar = (r < 0.0) ? -r : r;
+                if (ar > maxRes) {
+                    maxRes = ar;
+                }
+                sumSq += r * r;
+            }
+        }
+        residual->normInf = maxRes;
+        residual->normFrob = std::sqrt(sumSq);
+    }
+
+    /* ── 提交 ── */
+    for (int64_t j = 0; j < nr; ++j) {
+        for (int64_t i = 0; i < n; ++i) {
+            x->data[(i * x->rowStride) + (j * x->colStride)] = work[(i * nr) + j];
+        }
+    }
+    xm::linalg::FillUnknownBound(err);
+    return XM_OK;
+}
+
+XmStatus XmLinalg_BandLuNoPivotQuery(const XmMatrixView* a, int64_t kl, int64_t ku,
+                                      const XmLinalgOpts* opts, XmLinalgQuery* q)
+{
+    if (q == nullptr) {
+        return XM_BAD_PARAM;
+    }
+    if ((kl < 0) || (ku < 0)) {
+        return XM_BAD_PARAM;
+    }
+    const XmStatus st = xm::linalg::PrecheckSquare(a, opts, XM_LINALG_MAX_DIM_F64);
+    if (st != XM_OK) {
+        return st;
+    }
+    const int64_t n = a->rows;
+    const int64_t klc = ClampBandHalfWidth(kl, n);
+    const int64_t kuc = ClampBandHalfWidth(ku, n);
+    const int64_t w = NoPivotWidth(klc, kuc);
+    XmLinalg_QueryInit(q);
+    /* 工作区：带存储（n×W）；无主元 ⇒ 无置换数组 ⇒ 不需要额外的 n 个 int64 */
+    q->workspaceWords = n * w;
+    q->factorRows = n;
+    q->factorCols = w;
+    q->permLength = 0;
+    q->secondRows = 0;
+    q->secondCols = 0;
+    q->scalarCount = 0;
+    return XM_OK;
+}
+
+XmStatus XmLinalg_BandLuFactorNoPivot(const XmMatrixView* a, int64_t kl, int64_t ku,
+                                       const XmLinalgOpts* opts, void* work,
+                                       XmLinalgBandLuNoPivotResult* result)
+{
+    if (result == nullptr) {
+        return XM_BAD_PARAM;
+    }
+    if ((kl < 0) || (ku < 0)) {
+        return XM_BAD_PARAM;
+    }
+    const XmStatus st = xm::linalg::PrecheckSquare(a, opts, XM_LINALG_MAX_DIM_F64);
+    if (st != XM_OK) {
+        return st;
+    }
+    const int64_t n = a->rows;
+    const int64_t klc = ClampBandHalfWidth(kl, n);
+    const int64_t kuc = ClampBandHalfWidth(ku, n);
+    const int64_t w = NoPivotWidth(klc, kuc);
+    if (result->lu.data == nullptr) {
+        return XM_BAD_PARAM;
+    }
+    if ((result->lu.rows < n) || (result->lu.cols < w)) {
+        /* 例外 E1（22 篇 §3.1）：XM_OVERFLOW 写所需尺寸（调用方据此扩容） */
+        result->lu.rows = n;
+        result->lu.cols = w;
+        return XM_OVERFLOW;
+    }
+
+    /* ── 一次扫描求 max|A|（结构容差口径，与三角结构校验同式）── */
+    double maxAbs = 0.0;
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
+            const double v = a->data[(i * a->rowStride) + (j * a->colStride)];
+            const double av = (v < 0.0) ? -v : v;
+            if (av > maxAbs) {
+                maxAbs = av;
+            }
+        }
+    }
+    const double structTol = 100.0 * XM_REAL_EPSILON * maxAbs;
+
+    Workspace ws;
+    const XmStatus wsSt = ws.Init(work, n * w);
+    if (wsSt != XM_OK) {
+        return wsSt;
+    }
+    double* band = ws.Alloc(n * w);
+    if (band == nullptr) {
+        return XM_OOM;
+    }
+    for (int64_t i = 0; i < n * w; ++i) {
+        band[i] = 0.0; /* **必须先清零**：U 的填充区在工作区里是未初始化内存 */
+    }
+
+    /* ── 装载带存储 + 适用域检查（带外有不可忽略元素 ⇒ XM_DOMAIN）── */
+    double truncSq = 0.0;
+    for (int64_t i = 0; i < n; ++i) {
+        for (int64_t j = 0; j < n; ++j) {
+            const double v = a->data[(i * a->rowStride) + (j * a->colStride)];
+            const int64_t d = i - j;
+            if ((d >= -kuc) && (d <= klc)) {
+                NoPivotSet(band, n, klc, kuc, i, j, v);
+            } else {
+                const double av = (v < 0.0) ? -v : v;
+                if (av > structTol) {
+                    /* 输入不在声明的带内 ⇒ 本入口的适用域被违反（**不静默截断**） */
+                    return XM_DOMAIN;
+                }
+                truncSq += v * v; /* 容差内的带外元素：计入误差界的截断项 */
+            }
+        }
+    }
+
+    /* ── 无主元消元（高斯消元；主元恒取对角元 ⇒ 置换恒为恒等 P = I）── */
+    for (int64_t k = 0; k < n; ++k) {
+        const double akk = NoPivotGet(band, n, klc, kuc, k, k);
+        if (IsZero(akk)) {
+            /* 主元**恰为 0** ⇒ 无主元 LU 不存在（07 篇 §5「LU 检出精确零主元」）。
+             * ⚠ 极小但非零的主元**不**按奇异处理（照常分解，误差界如实放大）
+             *   ⇒ 不把「数值困难」谎报成「奇异」（03 篇 §5）。 */
+            return XM_SINGULAR;
+        }
+        const int64_t km = (k + klc < n - 1) ? (k + klc) : (n - 1);
+        const int64_t jmax = (k + klc + kuc < n - 1) ? (k + klc + kuc) : (n - 1);
+        for (int64_t i = k + 1; i <= km; ++i) {
+            const double l = NoPivotGet(band, n, klc, kuc, i, k) / akk;
+            NoPivotSet(band, n, klc, kuc, i, k, l);
+            for (int64_t j = k + 1; j <= jmax; ++j) {
+                const double ukj = NoPivotGet(band, n, klc, kuc, k, j);
+                NoPivotSet(band, n, klc, kuc, i, j,
+                           NoPivotGet(band, n, klc, kuc, i, j) - (l * ukj));
+            }
+        }
+    }
+
+    /* ── 后向误差界（**无主元专有形式**）：γ_n·‖|L||U|‖_F + ‖A − A_band‖_F ──
+     *   · `|L||U|` 是逐元素乘积矩阵（无主元消元的标准逐元素后向误差界
+     *     `|ΔA| ≤ γ_n·|L||U|`）⇒ 无主元的乘子增长会被**如实**计入界内；
+     *   · `‖|L||U|‖_F` 只在带窗口 `-(kl+ku) <= i-j <= kl` 上非零 ⇒ 归算是
+     *     O(n·(kl+ku)²)，与消元同阶；
+     *   · 截断项覆盖「带外被忽略的元素」（容差内）⇒ 界对**调用方的 A** 仍成立。 */
+    double muSq = 0.0;
+    for (int64_t j = 0; j < n; ++j) {
+        const int64_t imin = (j - klc - kuc > 0) ? (j - klc - kuc) : 0;
+        const int64_t imax = (j + klc < n - 1) ? (j + klc) : (n - 1);
+        for (int64_t i = imin; i <= imax; ++i) {
+            int64_t klo = i - klc;
+            if (klo < 0) {
+                klo = 0;
+            }
+            const int64_t kUlo = j - klc - kuc;
+            if (klo < kUlo) {
+                klo = kUlo;
+            }
+            const int64_t khi = (i < j) ? i : j;
+            double m = 0.0;
+            for (int64_t k = klo; k <= khi; ++k) {
+                const double lik =
+                    (k == i) ? 1.0 : std::fabs(NoPivotGet(band, n, klc, kuc, i, k));
+                const double ukj = std::fabs(NoPivotGet(band, n, klc, kuc, k, j));
+                m += lik * ukj;
+            }
+            muSq += m * m;
+        }
+    }
+    const double muNorm = std::sqrt(muSq);
+    const double gammaN = xm::linalg::GammaN(n);
+    const double bound = (gammaN * muNorm) + std::sqrt(truncSq);
+    if (!xm::linalg::AllFinite(band, n * w) || !Xm_IsFinite(bound)) {
+        return XM_NUMERIC;
+    }
+
+    /* ── 提交（全部结果就绪后一次性写入调用方缓冲）── */
+    for (int64_t j = 0; j < n; ++j) {
+        for (int64_t r = 0; r < w; ++r) {
+            result->lu.data[(j * result->lu.rowStride) + (r * result->lu.colStride)] =
+                band[(j * w) + r];
+        }
+    }
+    result->kl = klc;
+    result->ku = kuc;
+    result->err.abs = bound;
+    result->err.rel = 0.0;
+    result->cert = XM_CERT_BOUNDED;
+    return XM_OK;
+}
+
+XmStatus XmLinalg_BandLuNoPivotSolve(const XmLinalgBandLuNoPivotResult* lu,
+                                      const XmMatrixView* b, XmMatrixView* x, XmErrBound* err,
+                                      XmLinalgResidual* residual)
+{
+    if ((lu == nullptr) || (b == nullptr) || (x == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if ((lu->kl < 0) || (lu->ku < 0)) {
+        return XM_BAD_PARAM;
+    }
+    const int64_t n = lu->lu.rows;
+    if ((n <= 0) || (lu->lu.data == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    const int64_t klc = ClampBandHalfWidth(lu->kl, n);
+    const int64_t kuc = ClampBandHalfWidth(lu->ku, n);
+    const int64_t w = NoPivotWidth(klc, kuc);
+    if (lu->lu.cols < w) {
+        return XM_BAD_PARAM;
+    }
+    if ((b->rows != n) || (x->rows != n) || (b->cols != x->cols)) {
+        return XM_BAD_PARAM;
+    }
+    if (x->data == nullptr) {
+        return XM_BAD_PARAM;
+    }
+    const int64_t nr = b->cols;
+
+    Workspace ws;
+    const XmStatus wsSt = ws.Init(nullptr, (n * w) + (n * nr) + (2 * n));
+    if (wsSt != XM_OK) {
+        return wsSt;
+    }
+    double* band = ws.Alloc(n * w);
+    double* work = ws.Alloc(n * nr);
+    double* prod = ws.Alloc(2 * n); /* 前半 = z = U·x；后半 = y = L·z */
+    if ((band == nullptr) || (work == nullptr) || (prod == nullptr)) {
+        return XM_OOM;
+    }
+    for (int64_t j = 0; j < n; ++j) {
+        for (int64_t r = 0; r < w; ++r) {
+            band[(j * w) + r] = lu->lu.data[(j * lu->lu.rowStride) + (r * lu->lu.colStride)];
+        }
+    }
+
+    /* 右端项（无主元 ⇒ 无置换项） */
+    for (int64_t j = 0; j < nr; ++j) {
+        for (int64_t i = 0; i < n; ++i) {
+            work[(i * nr) + j] = b->data[(i * b->rowStride) + (j * b->colStride)];
+        }
+    }
+
+    /* 前代（L：单位下三角；乘子带宽 kl） */
+    for (int64_t j = 0; j < nr; ++j) {
+        for (int64_t k = 0; k < n; ++k) {
+            const int64_t km = (k + klc < n - 1) ? (k + klc) : (n - 1);
+            for (int64_t i = k + 1; i <= km; ++i) {
+                work[(i * nr) + j] -=
+                    NoPivotGet(band, n, klc, kuc, i, k) * work[(k * nr) + j];
+            }
+        }
+    }
+    /* 回代（U：上三角；超对角线最多 kl+ku） */
+    for (int64_t j = 0; j < nr; ++j) {
+        for (int64_t ii = 0; ii < n; ++ii) {
+            const int64_t k = n - 1 - ii;
+            double sum = work[(k * nr) + j];
+            const int64_t jmax = (k + klc + kuc < n - 1) ? (k + klc + kuc) : (n - 1);
+            for (int64_t c = k + 1; c <= jmax; ++c) {
+                sum -= NoPivotGet(band, n, klc, kuc, k, c) * work[(c * nr) + j];
+            }
+            const double d = NoPivotGet(band, n, klc, kuc, k, k);
+            if (IsZero(d)) {
+                return XM_SINGULAR;
+            }
+            work[(k * nr) + j] = sum / d;
+        }
+    }
+
+    /* 残差：b − L·U·x（公开头声明口径；无主元 ⇒ P = I ⇒ 无置换项） */
+    if (residual != nullptr) {
+        double maxRes = 0.0;
+        double sumSq = 0.0;
+        for (int64_t j = 0; j < nr; ++j) {
+            /* z = U·x */
+            for (int64_t k = 0; k < n; ++k) {
+                double s = 0.0;
+                const int64_t jmax = (k + klc + kuc < n - 1) ? (k + klc + kuc) : (n - 1);
+                for (int64_t c = k; c <= jmax; ++c) {
+                    s += NoPivotGet(band, n, klc, kuc, k, c) * work[(c * nr) + j];
+                }
+                prod[k] = s;
+                prod[n + k] = s; /* y 起点 = z */
+            }
+            /* y = L·z（**矩阵乘积**，不是 L⁻¹·z）⇒ k 递增累加；
+             *   ⚠ 累加目标必须读**纯 z**（prod[k]），不能读已累加的 y ⇒ 用两段缓冲 */
+            for (int64_t k = 0; k < n; ++k) {
+                const double zk = prod[k];
+                const int64_t km = (k + klc < n - 1) ? (k + klc) : (n - 1);
+                for (int64_t i = k + 1; i <= km; ++i) {
+                    prod[n + i] += NoPivotGet(band, n, klc, kuc, i, k) * zk;
+                }
+            }
+            for (int64_t i = 0; i < n; ++i) {
+                const double r = b->data[(i * b->rowStride) + (j * b->colStride)] - prod[n + i];
                 const double ar = (r < 0.0) ? -r : r;
                 if (ar > maxRes) {
                     maxRes = ar;
