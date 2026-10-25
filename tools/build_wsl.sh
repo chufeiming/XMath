@@ -24,6 +24,14 @@
 #      **并行隔离**：BUILD_DIR 可由调用方显式覆盖（组员并行时必须隔离），此时
 #      走「直接 configure 到指定目录」而非 cmake --preset（预设的 binaryDir 是固定的，
 #      覆盖它就会让 configure 与 build 再次分家）。
+#
+#      **并发度由调用方决定**（2026-10-25 负责人实测新增）：构建并发**不再**硬取核数。
+#      为什么：脚本原先写死 `-j $(nproc)`，而本机是**多项目共用机** ⇒ 多路并行工作流
+#      各自再按核数拉满 ⇒ 实测 7 路 × 16 = **112 个编译进程**、load average 冲到
+#      **71.65**（16 核超卖 4.5 倍）⇒ 后果是构建假超时、门禁假红，而**根因不在被测代码**
+#      （同类事故已在 A-037 以「磁盘镜像填满 /tmp ⇒ 编译报 No space left」的形态出现过一次，
+#      同一病根：**共享资源上的隐式并发度**）⇒ 并发度改为 `XM_BUILD_JOBS` 环境变量，
+#      默认仍是核数（单机单任务的行为不变），但**多路并行时必须显式调小**。
 # ==============================================================================
 #  用法:   wsl -d <发行版> -- bash /mnt/e/MiniMax/XMath/tools/build_wsl.sh [all|configure|build|test]
 #          环境变量:
@@ -33,6 +41,8 @@
 #            BUILD_DIR      构建目录（默认 = 预设的 binaryDir；并行时显式指定）
 #            XM_BUILD_BENCH 是否构建 bench（默认 OFF）
 #            XM_WITH_GTEST  是否集成 GoogleTest（默认 OFF：FetchContent 需要网络）
+#            XM_BUILD_JOBS  构建并发度（默认 = nproc；**多路并行时必须显式调小**，
+#                           否则每路都按核数拉满 ⇒ 多项目共用机严重超卖）
 #            XM_EXTRA_CXX_FLAGS / XM_EXTRA_LINK_FLAGS  额外编译/链接旗串（可空）
 # ==============================================================================
 set -u
@@ -71,6 +81,12 @@ XM_BUILD_BENCH="${XM_BUILD_BENCH:-OFF}"
 XM_WITH_GTEST="${XM_WITH_GTEST:-OFF}"
 XM_EXTRA_CXX_FLAGS="${XM_EXTRA_CXX_FLAGS:-}"
 XM_EXTRA_LINK_FLAGS="${XM_EXTRA_LINK_FLAGS:-}"
+# ★ 构建并发可配（2026-10-25 负责人实测新增）。
+#   旧写法硬编码 `-j $(nproc)` ⇒ 在**多项目共用的机器**上，多路并行工作流会各自拉起
+#   `nproc` 个编译进程（实测 7 路 × 16 = 112 个编译进程 ⇒ load average 冲到 71.65，
+#   16 核严重超卖）⇒ 构建假超时、门禁假红，根因却不在被测代码。
+#   ⇒ 并发度必须**由调用方按「本机实际可用资源」决定**，而不是脚本替所有人按核数拉满。
+XM_BUILD_JOBS="${XM_BUILD_JOBS:-$(nproc)}"
 
 # BUILD_DIR 是否由调用方显式指定（并行隔离用）
 BUILD_DIR_EXPLICIT=0
@@ -228,9 +244,9 @@ report_effective_config() {
 }
 
 step_build() {
-    echo "--- build ---"
+    echo "--- build (-j ${XM_BUILD_JOBS}) ---"
     local log="${BUILD_DIR}/build.log"
-    cmake --build "${BUILD_DIR}" -j "$(nproc)" 2>&1 | tee "${log}"
+    cmake --build "${BUILD_DIR}" -j "${XM_BUILD_JOBS}" 2>&1 | tee "${log}"
     local rc="${PIPESTATUS[0]}"
     local warns
     warns="$(grep -c -i 'warning:' "${log}" 2>/dev/null || true)"
