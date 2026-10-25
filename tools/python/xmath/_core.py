@@ -338,11 +338,11 @@ class Cert(enum.IntEnum):
 
     @classmethod
     def name_of(cls, value):
-        """返回 C 侧枚举名（未登记值 ⇒ `XM_CERT_UNKNOWN(<n>)`，**不抛**）。"""
+        """返回 C 侧枚举名（未登记值 ⇒ `<未登记的 XmCert 值>`，**不抛**）。"""
         try:
             return "XM_CERT_" + cls(int(value)).name
         except (ValueError, TypeError):
-            return "XM_CERT_UNKNOWN(%s)" % (value,)
+            return "<未登记的 XmCert 值 %s>" % (value,)
 
 
 class DType(object):
@@ -745,9 +745,9 @@ def status_text(status):
     try:
         raw = XmStatus_Text(int(status))
     except (XmLibraryError, XmSymbolMissingError):
-        return STATUS_NAMES.get(int(status), "XM_STATUS_UNKNOWN(%d)" % int(status))
+        return STATUS_NAMES.get(int(status), "<未登记状态码 %d>" % int(status))
     if raw is None:
-        return STATUS_NAMES.get(int(status), "XM_STATUS_UNKNOWN(%d)" % int(status))
+        return STATUS_NAMES.get(int(status), "<未登记状态码 %d>" % int(status))
     return raw.decode("utf-8", "replace")
 
 
