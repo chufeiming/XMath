@@ -386,7 +386,7 @@ XmStatus = int32_t
 XmSymExpr = struct XmSymExprOpaque*
 XmThreadCtx = struct XmThreadCtxS*
 
-[STRUCT] 111
+[STRUCT] 112
 XmAabb { uint32_t structSize ; double lo[3] ; double hi[3] ; uint8_t empty ; uint8_t reserved[7] }
 XmAdEvalRequest { uint32_t structSize ; const double* inputs ; int32_t nInputs ; int32_t outputNode ; const double* direction ; int32_t nDirection ; int32_t order ; int32_t mode }
 XmAdEvalResult { uint32_t structSize ; double* out ; int32_t outCap ; int32_t nOut }
@@ -400,7 +400,7 @@ XmBall { double center ; double radius }
 XmBindingLease { uint32_t structSize ; void* owner ; uint64_t expireTick ; uint8_t reserved[8] }
 XmBufferInfo { uint32_t structSize ; int64_t bytes ; int64_t refCount ; uint8_t owned ; uint8_t reserved[7] }
 XmBuildInfo { int32_t structSize ; int32_t major ; int32_t minor ; int32_t patch ; int32_t abiVersion ; XmFpPolicy fpPolicy ; const char* compiler ; const char* buildType ; const char* buildDate }
-XmCertResult { uint32_t structSize ; XmCert cert ; XmSign sign ; uint8_t certified ; uint8_t hasCert ; uint8_t empty ; uint8_t reserved[3] ; uint16_t workBits ; uint32_t reserved2 ; XmErrBound err }
+XmCertResult { uint32_t structSize ; XmCert cert ; XmSign sign ; uint8_t certified ; uint8_t hasCert ; uint8_t empty ; uint8_t degraded ; uint8_t reserved[2] ; uint16_t workBits ; uint32_t reserved2 ; XmErrBound err }
 XmCertificateDesc { uint32_t structSize ; uint32_t libVersionMajor ; uint32_t libVersionMinor ; uint32_t backendId ; uint32_t backendVersion ; int64_t precisionBits ; double center ; double radius }
 XmCertificateInfo { uint32_t structSize ; uint32_t libVersionMajor ; uint32_t libVersionMinor ; uint32_t backendId ; uint32_t backendVersion ; int64_t precisionBits ; uint8_t valid ; uint8_t reserved[7] }
 XmConvexHull { uint32_t structSize ; int64_t vertexCount ; int64_t pointCount ; int32_t dimension ; uint8_t includeCollinear ; uint8_t reserved[7] ; const int64_t* indices }
@@ -421,6 +421,7 @@ XmInterpResult { uint32_t structSize ; double value ; XmErrBound err ; double er
 XmIntersectResult { uint32_t structSize ; XmIntersectKind kind ; uint8_t reserved0[3] ; double t ; double u ; XmPoint2 point ; XmErrBound err ; XmCert cert ; uint8_t reserved[8] }
 XmInterval { double lo ; double hi }
 XmIntervalRelation { uint32_t structSize ; uint8_t contains ; uint8_t empty ; XmCert cert ; uint8_t reserved[2] ; XmErrBound err }
+XmLinalgBandLuNoPivotResult { XmMatrixView lu ; int64_t kl ; int64_t ku ; XmErrBound err ; XmCert cert }
 XmLinalgBandLuResult { XmMatrixView lu ; int64_t kl ; int64_t ku ; int64_t* pivot ; int64_t pivotCount ; XmErrBound err ; XmCert cert }
 XmLinalgCholResult { XmMatrixView l ; XmMatrixView d ; int64_t blockCount ; int64_t twoByTwoBlocks ; XmErrBound err ; XmCert cert }
 XmLinalgCondResult { double rcond ; double condEstimate ; double normA1 ; double normInvA1 ; XmErrBound err ; XmCert cert }
@@ -499,7 +500,7 @@ XmTolerance { double absTol ; double relTol ; const char* source }
 XmTriMesh { uint32_t structSize ; int64_t vertexCount ; int64_t triangleCount ; int64_t cocircularCount ; double minAngleRad ; double maxRadiusRatio ; uint8_t exact ; uint8_t reserved[7] ; const int64_t* triangles }
 XmVarBinding { const char* name ; XmRational value }
 
-[LAYOUT] 111
+[LAYOUT] 112
 XmAabb alignof=8 sizeof=64 offset(structSize)=0 offset(lo)=8 offset(hi)=32 offset(empty)=56 offset(reserved)=57
 XmAdEvalRequest alignof=8 sizeof=48 offset(structSize)=0 offset(inputs)=8 offset(nInputs)=16 offset(outputNode)=20 offset(direction)=24 offset(nDirection)=32 offset(order)=36 offset(mode)=40
 XmAdEvalResult alignof=8 sizeof=24 offset(structSize)=0 offset(out)=8 offset(outCap)=16 offset(nOut)=20
@@ -513,7 +514,7 @@ XmBall alignof=8 sizeof=16 offset(center)=0 offset(radius)=8
 XmBindingLease alignof=8 sizeof=32 offset(structSize)=0 offset(owner)=8 offset(expireTick)=16 offset(reserved)=24
 XmBufferInfo alignof=8 sizeof=32 offset(structSize)=0 offset(bytes)=8 offset(refCount)=16 offset(owned)=24 offset(reserved)=25
 XmBuildInfo alignof=8 sizeof=48 offset(structSize)=0 offset(major)=4 offset(minor)=8 offset(patch)=12 offset(abiVersion)=16 offset(fpPolicy)=20 offset(compiler)=24 offset(buildType)=32 offset(buildDate)=40
-XmCertResult alignof=8 sizeof=40 offset(structSize)=0 offset(cert)=4 offset(sign)=8 offset(certified)=12 offset(hasCert)=13 offset(empty)=14 offset(reserved)=15 offset(workBits)=18 offset(reserved2)=20 offset(err)=24
+XmCertResult alignof=8 sizeof=40 offset(structSize)=0 offset(cert)=4 offset(sign)=8 offset(certified)=12 offset(hasCert)=13 offset(empty)=14 offset(degraded)=15 offset(reserved)=16 offset(workBits)=18 offset(reserved2)=20 offset(err)=24
 XmCertificateDesc alignof=8 sizeof=48 offset(structSize)=0 offset(libVersionMajor)=4 offset(libVersionMinor)=8 offset(backendId)=12 offset(backendVersion)=16 offset(precisionBits)=24 offset(center)=32 offset(radius)=40
 XmCertificateInfo alignof=8 sizeof=40 offset(structSize)=0 offset(libVersionMajor)=4 offset(libVersionMinor)=8 offset(backendId)=12 offset(backendVersion)=16 offset(precisionBits)=24 offset(valid)=32 offset(reserved)=33
 XmConvexHull alignof=8 sizeof=48 offset(structSize)=0 offset(vertexCount)=8 offset(pointCount)=16 offset(dimension)=24 offset(includeCollinear)=28 offset(reserved)=29 offset(indices)=40
@@ -534,6 +535,7 @@ XmInterpResult alignof=8 sizeof=48 offset(structSize)=0 offset(value)=8 offset(e
 XmIntersectResult alignof=8 sizeof=80 offset(structSize)=0 offset(kind)=4 offset(reserved0)=8 offset(t)=16 offset(u)=24 offset(point)=32 offset(err)=48 offset(cert)=64 offset(reserved)=68
 XmInterval alignof=8 sizeof=16 offset(lo)=0 offset(hi)=8
 XmIntervalRelation alignof=8 sizeof=32 offset(structSize)=0 offset(contains)=4 offset(empty)=5 offset(cert)=8 offset(reserved)=12 offset(err)=16
+XmLinalgBandLuNoPivotResult alignof=8 sizeof=88 offset(lu)=0 offset(kl)=48 offset(ku)=56 offset(err)=64 offset(cert)=80
 XmLinalgBandLuResult alignof=8 sizeof=104 offset(lu)=0 offset(kl)=48 offset(ku)=56 offset(pivot)=64 offset(pivotCount)=72 offset(err)=80 offset(cert)=96
 XmLinalgCholResult alignof=8 sizeof=136 offset(l)=0 offset(d)=48 offset(blockCount)=96 offset(twoByTwoBlocks)=104 offset(err)=112 offset(cert)=128
 XmLinalgCondResult alignof=8 sizeof=56 offset(rcond)=0 offset(condEstimate)=8 offset(normA1)=16 offset(normInvA1)=24 offset(err)=32 offset(cert)=48
@@ -612,7 +614,7 @@ XmTolerance alignof=8 sizeof=24 offset(absTol)=0 offset(relTol)=8 offset(source)
 XmTriMesh alignof=8 sizeof=64 offset(structSize)=0 offset(vertexCount)=8 offset(triangleCount)=16 offset(cocircularCount)=24 offset(minAngleRad)=32 offset(maxRadiusRatio)=40 offset(exact)=48 offset(reserved)=49 offset(triangles)=56
 XmVarBinding alignof=8 sizeof=16 offset(name)=0 offset(value)=8
 
-[FUNC] 534
+[FUNC] 537
 XmCapability XmClass_Capabilities(XmClass) [c]
 XmCapability Xm_Library_Capabilities() [c]
 XmCheckLevel XmDiag_AskCheckLevel() [c]
@@ -745,6 +747,9 @@ XmStatus XmInterp_Deriv(const XmInterp*, double, int32_t, XmInterpResult*) [c]
 XmStatus XmInterp_Eval(const XmInterp*, double, XmInterpResult*) [c]
 XmStatus XmLinalg_BackendQuery(XmLinalgBackend*, int64_t*) [c]
 XmStatus XmLinalg_BandLuFactor(const XmMatrixView*, int64_t, int64_t, const XmLinalgOpts*, void*, XmLinalgBandLuResult*) [c]
+XmStatus XmLinalg_BandLuFactorNoPivot(const XmMatrixView*, int64_t, int64_t, const XmLinalgOpts*, void*, XmLinalgBandLuNoPivotResult*) [c]
+XmStatus XmLinalg_BandLuNoPivotQuery(const XmMatrixView*, int64_t, int64_t, const XmLinalgOpts*, XmLinalgQuery*) [c]
+XmStatus XmLinalg_BandLuNoPivotSolve(const XmLinalgBandLuNoPivotResult*, const XmMatrixView*, XmMatrixView*, XmErrBound*, XmLinalgResidual*) [c]
 XmStatus XmLinalg_BandLuQuery(const XmMatrixView*, int64_t, int64_t, const XmLinalgOpts*, XmLinalgQuery*) [c]
 XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult*, const XmMatrixView*, XmMatrixView*, XmErrBound*, XmLinalgResidual*) [c]
 XmStatus XmLinalg_CholBunchKaufman(const XmMatrixView*, const XmLinalgOpts*, void*, XmLinalgCholResult*) [c]

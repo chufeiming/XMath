@@ -1,7 +1,7 @@
 XMath ABI DEFINED SET
 version: 0.1.0
 generator: tools/gates/abi.py
-count: 399
+count: 402
 ---
 XmAdGraph_Apply
 XmAdGraph_Constant
@@ -121,6 +121,9 @@ XmInterp_Destroy
 XmInterp_Eval
 XmLinalg_BackendQuery
 XmLinalg_BandLuFactor
+XmLinalg_BandLuFactorNoPivot
+XmLinalg_BandLuNoPivotQuery
+XmLinalg_BandLuNoPivotSolve
 XmLinalg_BandLuQuery
 XmLinalg_BandLuSolve
 XmLinalg_CholBunchKaufman
