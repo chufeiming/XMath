@@ -38,7 +38,8 @@
  *  导出:   （无公共导出；本头只提供 xm::verify 内部符号）
  *  不变量: ① Iv 恒满足 lo <= hi；② RoundDown(x) <= x <= RoundUp(x) 恒成立；
  *          ③ TwoSum / TwoProd 的误差项给出**精确**的舍入误差；
- *          ④ 本文件不包含任何数学层的公共头（超越函数自研）
+ *          ④ 本文件不包含任何数学层的公共头（超越函数自研）；
+ *          ⑤ **无越界窄化**：任何 double → 整型的转换前必先判范围（22 篇 §4）
  *  线程:   immutable（全部为纯函数，无状态；常量每次调用现算 ⇒ 无静态可变状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -64,6 +65,38 @@
  *                      （绝对量级 <= 1.3e−38 ⇒ 公共输出逐位不变）。
  *                   ★ **公共 API 签名与 ABI 零漂移**（只改层内私有头 + 公共头的
  *                     `@note` 措辞）；**未新增任何失败码**（退化仍返回 `XM_OK`）。
+ *      2026-10-25  rev4  **指数缩放因子的越界窄化消除**（W-N7b-fix 的 ④；**既有
+ *                   缺陷**，非本波引入）：
+ *                   ① 原实现 `std::ldexp(1.0, static_cast<int>(n))` 在归约指数 `n`
+ *                      **超出 int 的可表示范围**时是 **UB**（x86-64 上被截成
+ *                      `INT_MIN`）⇒ `2^n` 变成 0 ⇒ 结果被静默缩成 `[0, 0]` ⇒
+ *                      **区间不含真值**却报 `XM_OK` ⇒ **撒谎**；
+ *                   ② 现改为「**先判范围、后做转换**」（新 helper `ExpScaleOf`）：
+ *                      越界时**按方向分类**（正 = 溢出 / 负 = 下溢）⇒ **绝不转换**；
+ *                   ③ **溢出** ⇒ 返回不可表示的界 ⇒ 调用方的有限性守卫映射为
+ *                      `XM_NUMERIC`（03 篇 §5.1；失败路径**不写**出参，22 篇 §3.1）；
+ *                   ④ **下溢** ⇒ 返回 `[0, 2^-1074]`（真值必在其中；**不报错**，
+ *                      03 篇 §5.1「下溢到 0 是正常结果，不报错」）。
+ *                   ★ **公共 API 签名与 ABI 零漂移**（层内私有头 ⇒ 16 篇 §2.6
+ *                     明写该面**不承诺 ABI**）。
+ *      2026-10-25  rev3  **退化标志 `degraded` 的贯通**（28 篇 D-107）：本波给
+ *                   Verify 层补上「本次结果是否走了兜底（退化）路径」的**公共
+ *                   可观测标志**（载体 = `XmCertResult` 的 `degraded` 字节）。
+ *                   ① `WriteCertResult` **新增一个必填参数** `degraded` ⇒
+ *                      **编译器**强制每一个写 `XmCertResult` 的路径**显式**给出
+ *                      该值 ⇒ 「漏置 ⇒ 标志随机翻转」在结构上不可能发生；
+ *                   ② 新增内部 helper `MarkDegraded`（**或**语义：已置位则保持
+ *                      置位 ⇒ 允许"上层先置位、下层再叠加"）；
+ *                   ③ `SinSeriesIv` / `CosSeriesIv` / `SinBound` / `CosBound` /
+ *                      `TrigIv` / `SinIv` / `CosIv` **新增 `bool* degraded` 出参**
+ *                      ⇒ 兜底路径（平凡界 / 归属不可判定的保守并入）逐层上报；
+ *                   ④ `TrigIv` 新增「归属**是否可判定**」的判定：`band` 完全落在
+ *                      区间内 ⇒ 那是**真包络**（不置位）；`band` 与区间边相交 ⇒
+ *                      **归属不可判定** ⇒ 保守并入（**置位**）⇒ ★ **包络数值与
+ *                      D-102 逐位相同**（只加了判定，没改并入集合）；
+ *                   ⑤ ★ 本文件是**层内私有头**（16 篇 §2.6 明写该面**不承诺
+ *                      ABI**）⇒ **公共 API 签名与布局零漂移** ⇒ ABI 基线只需因
+ *                      **公共头字段名**变化而由负责人重生成。
  *============================================================================*/
 #ifndef XMATH_VERIFY_INTERNAL_XMI_VERIFYCOMMON_H
 #define XMATH_VERIFY_INTERNAL_XMI_VERIFYCOMMON_H
@@ -330,17 +363,22 @@ inline bool IntervalOk(const XmInterval* iv)
 }
 
 /// 统一写结果容器（事务性：四个字段要么全写、要么全不写，16 篇 §5.1 第 2 条）
+/// @param[in] degraded 1 = 本次结果**由兜底/退化路径产出**；0 = 真包络路径产出
+/// @note ★ **`degraded` 是**必填**参数**（28 篇 D-107）：把它做成必填 ⇒ **编译器**
+///       强制每一个写 `XmCertResult` 的路径**显式**给出该值 ⇒ ⇒ 「漏置 ⇒ 调用方
+///       读到未定义值 ⇒ 标志随机翻转」这条风险**在结构上不可能发生**
+///       （对比：若给默认值，漏置的那条路径会静默拿到 0 ⇒ 退化被伪装成"真包络"）。
 inline void WriteCertResult(XmCertResult* res, XmCert cert, XmSign sign, uint8_t certified,
-                             uint8_t empty, uint16_t workBits, double errAbs)
+                             uint8_t empty, uint16_t workBits, double errAbs, uint8_t degraded)
 {
     res->cert = cert;
     res->sign = sign;
     res->certified = certified;
     res->hasCert = 0u;
     res->empty = empty;
+    res->degraded = degraded;
     res->reserved[0] = 0u;
     res->reserved[1] = 0u;
-    res->reserved[2] = 0u;
     res->workBits = workBits;
     res->reserved2 = 0u;
     res->err.abs = errAbs;
@@ -548,12 +586,97 @@ inline Iv ExpSeriesIv(const Iv& r)
     return IvWiden(acc, tail);
 }
 
+/// 指数归约的**缩放因子** 2^n 的求值状态（层内私有）
+/// @note 状态只用于**分类**，不参与任何数值计算
+enum class ExpScaleStatus {
+    kOk,        ///< 2^n 是**有限的正**二次幂 ⇒ 可直接用于缩放
+    kOverflow,  ///< 2^n 溢出（真值超出 f64 的**上**量程）⇒ 交调用方判 XM_NUMERIC
+    kUnderflow  ///< 2^n 下溢（真值低于 f64 的**最小正数**）⇒ 给出可表示的合法包围
+};
+
+/// 2^n 的**安全**求值（★ 绝不越界窄化）
+/// @param[in]  n      归约指数（整数值，以 f64 承载；可能远超 int 的可表示范围）
+/// @param[out] factor 2^n（**仅当**状态为 `kOk` 时有效）
+/// @return 缩放因子的状态
+/// @note ★ **越界窄化是 UB**（22 篇 §4 禁隐式/越界窄化）：`static_cast<int>(n)` 在
+///       `n` 超出 int 的可表示范围时是**未定义行为**（x86-64 上被截成 `INT_MIN`）
+///       ⇒ `ldexp(1.0, INT_MIN)` = 0 ⇒ 指数运算**静默返回 `[0, 0]`**（区间**不含
+///       真值**）却报 `XM_OK` ⇒ **撒谎**（W-N7b-fix 的 ④）。
+/// @note ⇒ 本实现**先判范围、后做转换**：转换发生时 `n` 必落在
+///       `[INT32_MIN, INT32_MAX]` 内（这两个端点在 f64 中可精确表示 ⇒ 比较是精确的）
+///       ⇒ 转换**合法**；越界时**只按方向分类**（正 = 溢出 / 负 = 下溢），
+///       **绝不转换** ⇒ UB 被**消除**（不是"事后判断"）。
+inline ExpScaleStatus ExpScaleOf(double n, double* factor)
+{
+    constexpr double kIntMin = -2147483648.0;  // INT32_MIN（f64 可精确表示）
+    constexpr double kIntMax = 2147483647.0;   // INT32_MAX（f64 可精确表示）
+    if (!(n >= kIntMin) || !(n <= kIntMax)) {
+        /* 越界：**不转换**（UB）⇒ 只按方向分类 */
+        return (n > 0.0) ? ExpScaleStatus::kOverflow : ExpScaleStatus::kUnderflow;
+    }
+    /* 此处 `n` 必在 int 的可表示范围内 ⇒ 转换无 UB */
+    const double f = std::ldexp(1.0, static_cast<int>(n));
+    if (!Xm_IsFinite(f)) {
+        return ExpScaleStatus::kOverflow;   // 2^n 溢出（n > 1023）
+    }
+    if (IsZero(f)) {
+        return ExpScaleStatus::kUnderflow; // 2^n 下溢为 0（n < -1074）
+    }
+    *factor = f;
+    return ExpScaleStatus::kOk;
+}
+
+/// 指数**溢出**标记：真值超出 f64 的上量程
+/// @note 返回**不可表示**的界 ⇒ 调用方（区间 / 球指数、标量认证指数）的有限性
+///       守卫把它映射为 `XM_NUMERIC`（03 篇 §5.1：运算中产生 ±Inf ⇒ 溢出 ⇒ 数值
+///       失效）⇒ **失败路径不写** `out` / `res`（22 篇 §3.1）。
+inline Iv ExpOverflowIv()
+{
+    Iv r;
+    r.lo = std::numeric_limits<double>::infinity();
+    r.hi = std::numeric_limits<double>::infinity();
+    return r;
+}
+
+/// 指数**下溢**标记：真值落在 `(0, 2^-1074)`（f64 的最小正次正规数以下）
+/// @note 包围取 `[0, 2^-1074]`：**必含真值**（推得：归约指数 `n = round(x/ln2)`
+///       ⇒ `x/ln2 ∈ [n−0.5, n+0.5]`；`n <= −1075` ⇒
+///       `e^x = 2^(x/ln2) <= 2^(−1074.5) = 3.46e−324 < 2^−1074 = 4.94e−324`；
+///       `lo = 0` 亦必 <= 真值，因为真值恒 > 0）。
+/// @note ★ **不报错**（03 篇 §5.1「下溢到 0 是**正常结果**，不报错」）：真值在 f64
+///       中下溢 ⇒ 本层给出**可表示范围内的合法包围**而不是失败 ⇒ 误差由区间宽度
+///       承担（**不谎称精确**）。
+/// @note ★ **该包围是「真包络」而非 D-107 意义上的「兜底」**：它是真值在 f64 里
+///       **可表示范围内的合法外壳**（真值恒在 `(0, 2^-1074]` 内）⇒ `degraded`
+///       保持 0（**判定与登记见 16 篇 §7.12**）。
+inline Iv ExpUnderflowIv()
+{
+    Iv r;
+    r.lo = 0.0;
+    r.hi = std::ldexp(1.0, -1074);  // 2^-1074 = f64 的最小正次正规数
+    return r;
+}
+
 /// exp(x) 的可证包围（归约到 |r| <= 0.4 后用泰勒级数）
+/// @note ★ **缩放因子绝不越界窄化**（22 篇 §4）：归约指数 `n = round(x/ln2)` 在
+///       `|x|` 很大时**远超 int 的可表示范围** ⇒ 原实现直接 `static_cast<int>(n)`
+///       是 **UB**（被截成 `INT_MIN` ⇒ `2^n` 变成 0 ⇒ 结果被静默缩成 `[0, 0]` ⇒
+///       **区间不含真值**却报 `XM_OK`）⇒ 现改为「**先判范围、后做转换**」
+///       （见 `ExpScaleOf`）：越界时**按方向**给出诚实结果 ——
+///       **溢出** ⇒ 交调用方判 `XM_NUMERIC`；**下溢** ⇒ 给出 `[0, 2^-1074]`
+///       （真值必在其中）。
 inline Iv ExpBound(double x)
 {
     const Iv ln2 = Ln2Iv();
     const Iv t = IvDiv(IvPoint(x), ln2);
     double n = std::round(0.5 * (t.lo + t.hi));
+    /* ★ 先判范围（**此处绝不转换**）：`x` 极大时 `n` 本身已超出 int 的可表示范围
+     *   ⇒ 既省掉无意义的归约与级数，也杜绝了越界窄化。 */
+    double two_n = 0.0;
+    ExpScaleStatus scale = ExpScaleOf(n, &two_n);
+    if (scale != ExpScaleStatus::kOk) {
+        return (scale == ExpScaleStatus::kOverflow) ? ExpOverflowIv() : ExpUnderflowIv();
+    }
     Iv r = IvSub(IvPoint(x), IvScale(ln2, n));
     for (int guard = 0; guard < 4; ++guard) {
         const bool ok = (r.lo >= -0.4) && (r.hi <= 0.4);
@@ -563,8 +686,12 @@ inline Iv ExpBound(double x)
         n += (r.hi > 0.4) ? -1.0 : 1.0;
         r = IvSub(IvPoint(x), IvScale(ln2, n));
     }
+    /* ★ 归约会把 `n` 挪动最多 ±4 ⇒ 重新判一次（仍**绝不**越界转换） */
+    scale = ExpScaleOf(n, &two_n);
+    if (scale != ExpScaleStatus::kOk) {
+        return (scale == ExpScaleStatus::kOverflow) ? ExpOverflowIv() : ExpUnderflowIv();
+    }
     const Iv s = ExpSeriesIv(r);
-    const double two_n = std::ldexp(1.0, static_cast<int>(n));
     return IvScale(s, two_n);
 }
 
@@ -618,23 +745,36 @@ inline Iv TrivialTrigIv()
     return t;
 }
 
+/// 标记"本次结果由兜底/退化路径产出"（28 篇 D-107 的 `degraded` 标志）
+/// @note **或语义**：已置位则保持置位 ⇒ 允许"上层先置位、下层再叠加"而不被清掉
+/// @note 约定：**被调用方不负责把标志清零** ⇒ 由**最外层调用点**初始化为 `false`
+inline void MarkDegraded(bool* degraded)
+{
+    if (degraded != nullptr) {
+        *degraded = true;
+    }
+}
+
 /// 正弦的级数包围（|r| <= π；余项界用**比值的几何上界**，不依赖交错性）
+/// @param[out] degraded 置位表示"本次结果由兜底路径产出"（**或**语义）
 /// @note 保留 k = 0..kTerms-1 ⇒ 首项余项 `|r|^(2·kTerms+1)/(2·kTerms+1)!`，
 ///       几何因子用比值 `|r|²/((2·kTerms+2)(2·kTerms+3))`（**被舍弃项之间**的比值：
 ///       `r^(2k+3)/(2k+3)! ÷ r^(2k+1)/(2k+1)! = r²/((2k+2)(2k+3))`）
 /// @note 比值 >= 1（级数在该区间不适用）⇒ 退化为数学上确凿的平凡界 |sin| <= 1
+///       ⇒ ★ 这是**兜底路径** ⇒ `degraded` 被置 1（结果仍含真值，但不携带真包络信息）
 /// @note ⚠ **余项界的指数与比值必须与上面两条一致**（28 篇 D-102 同波修）：原实现
 ///       取 `rmax^(2·kTerms+2)`（多一格）且几何比值取 `((2k+1)(2k+2))`（**相邻保留
 ///       项之间**的比值，不是被舍弃项之间的）⇒ 两者在 `|r| < 1` 时**同时偏小**
 ///       （最坏缺 1/2 的余项界）⇒ 界**不是上界**。绝对量级 <= 1.3e−38（远低于
 ///       区间算术自身的 ~1e−16 宽度 ⇒ 公共输出逐位不变），但**契约必须对**。
-inline Iv SinSeriesIv(const Iv& r)
+inline Iv SinSeriesIv(const Iv& r, bool* degraded)
 {
     constexpr int kTerms = 16;
     const double rmax = std::fmax(std::fabs(r.lo), std::fabs(r.hi));
     const double ratio =
         (rmax * rmax) / static_cast<double>((2 * kTerms + 2) * (2 * kTerms + 3));
     if (!(ratio < 1.0)) {
+        MarkDegraded(degraded);  // 兜底：退化为平凡界 |sin| <= 1
         return TrivialTrigIv();
     }
     const Iv r2 = IvMul(r, r);
@@ -660,16 +800,20 @@ inline Iv SinSeriesIv(const Iv& r)
 }
 
 /// 余弦的级数包围（|r| <= π）
+/// @param[out] degraded 置位表示"本次结果由兜底路径产出"（**或**语义）
 /// @note 保留 k = 1..kTerms ⇒ 首项余项 `|r|^(2·kTerms+2)/(2·kTerms+2)!`，
 ///       几何因子用比值 `|r|²/((2·kTerms+3)(2·kTerms+4))`（**被舍弃项之间**的比值）
+/// @note 比值 >= 1 ⇒ 退化为数学上确凿的平凡界 |cos| <= 1 ⇒ ★ **兜底路径**
+///       ⇒ `degraded` 被置 1（结果仍含真值，但不携带真包络信息）
 /// @note ⚠ 余项界的指数与比值的口径问题同 `SinSeriesIv`（见该函数说明）
-inline Iv CosSeriesIv(const Iv& r)
+inline Iv CosSeriesIv(const Iv& r, bool* degraded)
 {
     constexpr int kTerms = 16;
     const double rmax = std::fmax(std::fabs(r.lo), std::fabs(r.hi));
     const double ratio =
         (rmax * rmax) / static_cast<double>((2 * kTerms + 3) * (2 * kTerms + 4));
     if (!(ratio < 1.0)) {
+        MarkDegraded(degraded);  // 兜底：退化为平凡界 |cos| <= 1
         return TrivialTrigIv();
     }
     const Iv r2 = IvMul(r, r);
@@ -706,19 +850,21 @@ inline Iv ReduceMod2Pi(double x, const Iv& pi)
 }
 
 /// sin(x) 的可证包围（标量入口）
-inline Iv SinBound(double x)
+/// @param[out] degraded 置位表示"本次结果由兜底路径产出"（**或**语义）
+inline Iv SinBound(double x, bool* degraded)
 {
     const Iv pi = PiIv();
     const Iv r = ReduceMod2Pi(x, pi);
-    return SinSeriesIv(r);
+    return SinSeriesIv(r, degraded);
 }
 
 /// cos(x) 的可证包围（标量入口）
-inline Iv CosBound(double x)
+/// @param[out] degraded 置位表示"本次结果由兜底路径产出"（**或**语义）
+inline Iv CosBound(double x, bool* degraded)
 {
     const Iv pi = PiIv();
     const Iv r = ReduceMod2Pi(x, pi);
-    return CosSeriesIv(r);
+    return CosSeriesIv(r, degraded);
 }
 
 /// 三角函数在**区间**上的包络：按**单调段**分裂后逐段求端点再取包络
@@ -734,10 +880,20 @@ inline Iv CosBound(double x)
 ///       而是由端点值与内部分裂点逐项取包络 ⇒ 正常路径给出**比平凡界更紧**的界，
 ///       调用方**可分辨**"算得紧"与"退回平凡界"。
 /// @note **段数超过上限 ⇒ 退回数学上确凿的平凡界** `|sin| <= 1`（宁可宽，不可错）
+///       ⇒ ★ 该分支是**兜底路径** ⇒ `degraded` 置 1（28 篇 D-107）
 /// @note **π 的带界宽度导致"分裂点是否落在区间内"不可判定时 ⇒ 保守并入该 ±1**
 ///       （多算一次极值只让界**变宽**，不会**丢真值**）⇒ 比"退回平凡界"更紧且同样
 ///       正确；段数本身超上限时才退回平凡界（诚实降级）。
-inline Iv TrigIv(const Iv& x, const Iv& pi, bool isCos)
+/// @note ★ **「归属不可判定」的判据**（28 篇 D-107）：分裂点的带界位置 `band`
+///       **完全落在**输入区间内 ⇒ 该极值点**必在**区间内 ⇒ 并入其 ±1 属于**真包络**
+///       （`degraded` **不**置位）；`band` **完全在**区间外 ⇒ 该极值点**必不在**
+///       区间内 ⇒ 排除（`degraded` **不**置位）；**其余**（`band` 与区间边**相交**）
+///       ⇒ 该极值点**可能**在区间内、也可能不在 ⇒ **归属不可判定** ⇒ 保守并入其
+///       ±1 ⇒ ★ 该分支是**兜底路径** ⇒ `degraded` 置 1。
+/// @note ★ **数值行为与 D-102 逐位相同**：本函数只**新增**了"归属是否可判定"的
+///       判定（用于置位 `degraded`），**并入 ±1 的集合与顺序一字未改** ⇒ 包络数值
+///       逐位不变。
+inline Iv TrigIv(const Iv& x, const Iv& pi, bool isCos, bool* degraded)
 {
     /* 段数上限（沿用 W3-V01 的 4096）：超过 ⇒ 平凡界（诚实降级） */
     constexpr double kMaxSegments = 4096.0;
@@ -746,8 +902,8 @@ inline Iv TrigIv(const Iv& x, const Iv& pi, bool isCos)
     constexpr double kMaxIndex = 4503599627370496.0;  // 2^52
 
     /* ── 1. 端点值（区间算术 ⇒ 必含真值） ─────────────────────────────── */
-    const Iv fa = isCos ? CosBound(x.lo) : SinBound(x.lo);
-    const Iv fb = isCos ? CosBound(x.hi) : SinBound(x.hi);
+    const Iv fa = isCos ? CosBound(x.lo, degraded) : SinBound(x.lo, degraded);
+    const Iv fb = isCos ? CosBound(x.hi, degraded) : SinBound(x.hi, degraded);
     Iv acc;
     acc.lo = std::fmin(fa.lo, fb.lo);
     acc.hi = std::fmax(fa.hi, fb.hi);
@@ -762,10 +918,12 @@ inline Iv TrigIv(const Iv& x, const Iv& pi, bool isCos)
     const double kLo = std::floor(dLo.lo) - 1.0;
     const double kHi = std::ceil(dHi.hi) + 1.0;
     if (!((kHi - kLo) <= kMaxSegments)) {
-        return TrivialTrigIv();  // 段数过多 ⇒ 平凡界（诚实降级）
+        MarkDegraded(degraded);  // 段数过多 ⇒ 平凡界（诚实降级 ⇒ 兜底路径）
+        return TrivialTrigIv();
     }
     if (!(std::fabs(kLo) < kMaxIndex) || !(std::fabs(kHi) < kMaxIndex)) {
-        return TrivialTrigIv();  // 索引不可逐个表示 ⇒ 平凡界（诚实降级）
+        MarkDegraded(degraded);  // 索引不可逐个表示 ⇒ 平凡界（诚实降级 ⇒ 兜底路径）
+        return TrivialTrigIv();
     }
     const long long kBeg = static_cast<long long>(kLo);
     const long long kEnd = static_cast<long long>(kHi);
@@ -774,6 +932,13 @@ inline Iv TrigIv(const Iv& x, const Iv& pi, bool isCos)
         const Iv band = IvAdd(phi, IvScale(pi, static_cast<double>(k)));
         if (band.hi < x.lo || band.lo > x.hi) {
             continue;  // 该分裂点**必不在**输入区间内（可判定 ⇒ 排除）
+        }
+        /* 归属**可判定**吗？`band` 完全落在区间内 ⇒ 该极值点**必在**区间内 ⇒
+         * 并入其 ±1 属于**真包络**（不是兜底）；`band` 与区间边相交 ⇒ **归属
+         * 不可判定** ⇒ 保守并入（兜底路径 ⇒ 置位 degraded） */
+        const bool definitelyInside = (band.lo >= x.lo) && (band.hi <= x.hi);
+        if (!definitelyInside) {
+            MarkDegraded(degraded);
         }
         /* 在区间内 **或** 归属不可判定 ⇒ 保守并入其值（±1）：多算只让界变宽，
          * 不会丢真值（不可判定时该分裂点可能落在区间内 ⇒ ±1 可能被取到） */
@@ -785,15 +950,15 @@ inline Iv TrigIv(const Iv& x, const Iv& pi, bool isCos)
 }
 
 /// 正弦在区间上的包络
-inline Iv SinIv(const Iv& x, const Iv& pi)
+inline Iv SinIv(const Iv& x, const Iv& pi, bool* degraded)
 {
-    return TrigIv(x, pi, false);
+    return TrigIv(x, pi, false, degraded);
 }
 
 /// 余弦在区间上的包络
-inline Iv CosIv(const Iv& x, const Iv& pi)
+inline Iv CosIv(const Iv& x, const Iv& pi, bool* degraded)
 {
-    return TrigIv(x, pi, true);
+    return TrigIv(x, pi, true, degraded);
 }
 
 }  // namespace xm::verify

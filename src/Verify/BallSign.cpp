@@ -25,10 +25,13 @@
  *  不变量: ① cert == XM_CERT_INCONCLUSIVE ⇒ sign == XM_SIGN_ANY；
  *          ② 失败路径不写 res 的任何字段；
  *          ③ 半径为 0 ⇒ 符号由球心精确决定（cert == XM_CERT_EXACT）
+ *          ④ res->degraded 恒为 0（本入口**无兜底路径**）
  *  线程:   immutable（纯函数，无状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-25  rev2  **退化标志 `degraded` 贯通**（28 篇 D-107）：本入口**无
+ *                   兜底路径** ⇒ `res->degraded` 恒为 0（**显式**写入）。
  *============================================================================*/
 #include "XMath/Verify/Ball.h"
 
@@ -56,7 +59,7 @@ XmStatus XmVerify_BallSign(const XmBall* b, XmCertResult* res)
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(*b, &sign, &cert);
-    WriteCertResult(res, cert, sign, 0u, 0u, 53u, 0.0);
+    WriteCertResult(res, cert, sign, 0u, 0u, 53u, 0.0, 0u);  // 符号判定**无兜底路径**
     return XM_OK;
 }
 

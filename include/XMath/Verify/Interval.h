@@ -40,6 +40,8 @@
  *          ④ XmVerify_RoundDown(x) <= x <= XmVerify_RoundUp(x) 恒成立；
  *          ⑤ XmVerify_IntervalContains 成功路径 `rel->cert == XM_CERT_EXACT`
  *             （精确判定，不跨零）
+ *          ⑥ res->degraded ∈ {0, 1}：1 = 本次结果由兜底/退化路径产出（见
+ *             `XmCertResult` 的字段说明与 28 篇 D-107）
  *  线程:   immutable（纯函数，无状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -64,6 +66,12 @@
  *                   不可判定时的保守处置**（并入该 ±1）⇒ **只改注释 ⇒ 公共 API 签名
  *                   与 ABI 零漂移**；**未新增任何失败码**（退化仍返回 `XM_OK`——平凡
  *                   界是**正确**的界，不是失败）。
+ *      2026-10-25  rev6  **区间正弦 / 区间余弦补 `res->degraded` 的 `@note`**
+ *                   （28 篇 D-107）：兜底 / 退化路径（平凡界 `[-1,1]`；或分裂点归属
+ *                   不可判定时的保守并入）⇒ `res->degraded == 1` ⇒ 结果仍含真值但
+ *                   不携带真包络信息。★ **纯注释变更**（`degraded` 字节取自
+ *                   `XmCertResult` 的 `reserved[3]` ⇒ `sizeof` 与各 offset 不变 ⇒
+ *                   ABI 基线只需因**字段名**变化而由负责人重生成）。
  *============================================================================*/
 #ifndef XMATH_VERIFY_INTERVAL_H
 #define XMATH_VERIFY_INTERVAL_H
@@ -243,6 +251,10 @@ XmStatus XmVerify_IntervalLog(const XmInterval* a, XmInterval* out, XmCertResult
  *       数学事实）⇒ 结果**永远正确**，但此时**不承诺更紧**（16 篇 §7.5 第 5 条）。
  * @note **π 的带界宽度**（16 篇 §4.1.1）可能使某个分裂点"是否落在区间内"**不可判定**
  *       ⇒ 此时**保守并入**该分裂点的 ±1（多算一次极值只让界变宽，不会丢真值）。
+ * @note ★ **`res->degraded`（28 篇 D-107）**：本入口的兜底 / 退化路径（平凡界
+ *       `[-1,1]`；或分裂点归属不可判定时的保守并入）⇒ `res->degraded == 1`
+ *       ⇒ 结果**仍然包含真值**（不会给错值），但**不携带真包络信息** ⇒ 调用方
+ *       据此判断「结果可信但很宽」；正常路径 ⇒ `res->degraded == 0`。
  * @note 归约用的 π 是**带界的量**（16 篇 §4.1.1），其宽度计入结果区间。
  * @see XmVerify_IntervalCos()
  */
@@ -258,6 +270,8 @@ XmStatus XmVerify_IntervalSin(const XmInterval* a, XmInterval* out, XmCertResult
  * @retval XM_BAD_PARAM  出参为空、`res->structSize` 不匹配或输入非法。
  * @note 与正弦同构：分裂成单调段（分裂点取 `kπ`，即余弦的极值点，其函数值**精确为
  *       ±1**）后逐段求端点取包络；退化语义与"归属不可判定"的处置同正弦。
+ * @note ★ **`res->degraded`（28 篇 D-107）**：退化语义同正弦 ⇒ 兜底 / 退化路径
+ *       ⇒ `res->degraded == 1`；正常路径 ⇒ `res->degraded == 0`。
  * @see XmVerify_IntervalSin()
  */
 XmStatus XmVerify_IntervalCos(const XmInterval* a, XmInterval* out, XmCertResult* res);

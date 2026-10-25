@@ -32,6 +32,13 @@
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-22  rev2  填充真实断言（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-25  rev3  新增第 10 节：**退化标志 `degraded` 的契约锚**（28 篇
+ *                   D-107）——认证族**每个**带 `XmCertResult` 出参的公共入口都构造
+ *                   一次调用，断言 `degraded` 与该入口的语义一致（退化入口必须
+ *                   为 1、非退化入口必须为 0）；退化路径被钉住（标量正弦 / 余弦在
+ *                   `|x|` 极大时退化为平凡界）；失败路径（`XmVerify_CertifyPrecise`）
+ *                   断言 **不写** 出参（含 `degraded`）。
+ *                   ⇒ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "XMath/Verify/Backend.h"
 #include "XMath/Verify/Certify.h"
@@ -432,6 +439,97 @@ extern "C" int XmTest_VerifyCertify_Run(void)
                  "触及精度预算时不得报失败（应返回 XM_OK + INCONCLUSIVE）");
         CheckInconclusiveInvariant(c, res, "触及精度预算时必须判为 INCONCLUSIVE");
         c.Check(res.err.abs > 0.0, "INCONCLUSIVE 时误差界必须如实填 +inf（不得填 0 冒充精确）");
+    }
+
+    /* ── 10. 退化标志 `degraded`（28 篇 D-107）：认证族全入口的显式置位锚 ────
+     *
+     *  契约（`include/XMath/Verify/Contract.h` 的 `XmCertResult.degraded`）：
+     *    · `1` = 本次结果**由兜底/退化路径产出** ⇒ 结果**仍然包含真值**（不会给
+     *      错值），但**不携带真包络信息**；
+     *    · `0` = 真包络路径产出。
+     *  ★ 本组对**每个**带 `XmCertResult` 出参的认证族公共入口构造一次调用，断言
+     *    `degraded` 与**该入口的语义一致**（退化入口必须为 1、非退化入口必须为 0）
+     *    ⇒ 「漏置 ⇒ 标志随机翻转」这条风险被断言钉死。 */
+    {
+        uint8_t degOr = 0u;
+
+        /* 10.1 非退化入口：一律 0 */
+        {
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_CertifyExp(1.0, &out, &res), XM_OK, "标量指数认证应成功");
+            degOr |= res.degraded;
+            c.Check(res.degraded == 0u, "标量指数认证：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_CertifyLog(2.0, &out, &res2), XM_OK, "标量对数认证应成功");
+            degOr |= res2.degraded;
+            c.Check(res2.degraded == 0u, "标量对数认证：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res3 = MakeRes();
+            c.Status(XmVerify_CertifySqrt(2.0, &out, &res3), XM_OK, "标量平方根认证应成功");
+            degOr |= res3.degraded;
+            c.Check(res3.degraded == 0u, "标量平方根认证：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res4 = MakeRes();
+            c.Status(XmVerify_CertifySin(1.0, &out, &res4), XM_OK, "标量正弦认证应成功");
+            degOr |= res4.degraded;
+            c.Check(res4.degraded == 0u, "标量正弦认证（量级正常）⇒ degraded 必须为 0");
+
+            XmCertResult res5 = MakeRes();
+            c.Status(XmVerify_CertifyCos(1.0, &out, &res5), XM_OK, "标量余弦认证应成功");
+            degOr |= res5.degraded;
+            c.Check(res5.degraded == 0u, "标量余弦认证（量级正常）⇒ degraded 必须为 0");
+
+            XmCertResult res6 = MakeRes();
+            c.Status(XmVerify_CertifySign(1.0, 0.5, &res6), XM_OK, "精确符号判定应成功");
+            degOr |= res6.degraded;
+            c.Check(res6.degraded == 0u, "精确符号判定：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res7 = MakeRes();
+            c.Status(XmVerify_CertifySumSign(1.0, 2.0, 2.5, &res7), XM_OK, "精确和符号判定应成功");
+            degOr |= res7.degraded;
+            c.Check(res7.degraded == 0u, "精确和符号判定：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res8 = MakeRes();
+            c.Status(XmVerify_CertifyRatioSign(1.0, 3.0, 2.0, 6.0, &res8), XM_OK,
+                     "精确比符号判定应成功");
+            degOr |= res8.degraded;
+            c.Check(res8.degraded == 0u, "精确比符号判定：无兜底路径 ⇒ degraded 必须为 0");
+        }
+
+        /* 10.2 退化入口：标量正弦 / 余弦在 `|x|` 极大时，归约的带界宽度让级数的
+         *       收敛比值 >= 1 ⇒ **退化为平凡界** ⇒ 必须置 1。 */
+        {
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_CertifySin(1.0e17, &out, &res), XM_OK, "标量正弦认证应成功");
+            degOr |= res.degraded;
+            c.Check(res.degraded == 1u,
+                    "标量正弦认证（|x| 极大 ⇒ 级数退化为平凡界）⇒ degraded 必须为 1");
+
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_CertifyCos(1.0e17, &out, &res2), XM_OK, "标量余弦认证应成功");
+            degOr |= res2.degraded;
+            c.Check(res2.degraded == 1u,
+                    "标量余弦认证（|x| 极大 ⇒ 级数退化为平凡界）⇒ degraded 必须为 1");
+        }
+
+        /* 10.3 **失败路径不写出参** ⇒ 退化标志也**不得**被写（`XmVerify_CertifyPrecise`
+         *       在缺后端 / 未接线两种构型下都返回非 XM_OK 且不写出参 ⇒ `res` 必须
+         *       逐字节未变 ⇒ 这一点与本波无关，但顺带把"失败路径不写"钉住）。 */
+        {
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            const XmCertResult before = res;
+            const XmStatus st = XmVerify_CertifyPrecise(1.0, 64, &out, &res);
+            c.Check(st != XM_OK, "认证专用接口在当前构型下不得返回 XM_OK（承诺兑现不了）");
+            c.Check(std::memcmp(&res, &before, sizeof res) == 0,
+                    "失败路径不得写出参：res 必须逐字节未变（含 degraded）");
+        }
+
+        /* 10.4 值域兜底：所有入口写出的 `degraded` 都必须落在 {0, 1} */
+        c.Check(degOr <= 1u, "所有认证族入口写出的 degraded 都必须落在 {0,1}（不得是未定义值）");
     }
 
     return c.Report("VerifyCertify");

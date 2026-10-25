@@ -47,6 +47,15 @@
  *                      余弦（libm 参照）、跨多个单调段时覆盖 [−1, 1] 的全域包络且
  *                      不超出 [−1, 1]
  *                   ⇒ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
+ *      2026-10-25  rev5  新增第 15 节：**退化标志 `degraded` 的契约锚**（28 篇
+ *                   D-107）——① `XmCertResult` 的**布局冻结**断言（`sizeof`=40、
+ *                   `degraded`@15、`reserved`@16、`workBits`@18、`reserved2`@20、
+ *                   `err`@24、`reserved` 2 字节）；② 区间族**每个**带
+ *                   `XmCertResult` 出参的公共入口都构造一次调用，断言 `degraded`
+ *                   与该入口的语义一致（退化入口必须为 1、非退化入口必须为 0）；
+ *                   ③ 退化路径两条都被钉住（分裂点超上限 ⇒ 平凡界；分裂点归属
+ *                   不可判定 ⇒ 保守并入）；④ 值域兜底（degraded ∈ {0,1}）。
+ *                   ⇒ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "XMath/Verify/Interval.h"
 
@@ -792,6 +801,179 @@ extern "C" int XmTest_VerifyInterval_Run(void)
         c.Status(XmVerify_IntervalSin(&big, &bsout, &bres), XM_OK, "区间正弦应成功");
         c.Check((bsout.hi - bsout.lo) >= 1.999,
                 "超段数上限时必须诚实降级为平凡界 [-1,1]（宁可宽，不可错）");
+    }
+
+    /* ── 15. 退化标志 `degraded`（28 篇 D-107）：布局冻结 + 全入口显式置位锚 ──
+     *
+     *  契约（`include/XMath/Verify/Contract.h` 的 `XmCertResult.degraded`）：
+     *    · `1` = 本次结果**由兜底/退化路径产出**（平凡界 `[-1,1]`；或分裂点归属
+     *      **不可判定**时的保守并入）⇒ 结果**仍然包含真值**（不会给错值），但
+     *      **不携带真包络信息** ⇒ 调用方据此判断「结果可信但很宽」；
+     *    · `0` = 真包络路径产出。
+     *  ★ **本组断言是「没有入口漏置」的机械锚**：对**每个**带 `XmCertResult` 出参的
+     *    区间族公共入口构造一次调用，断言 `degraded` 与**该入口的语义一致**
+     *    （退化入口必须为 1、非退化入口必须为 0）⇒ ⇒ 「漏置 ⇒ 调用方读到未定义值
+     *    ⇒ 标志随机翻转」这条风险被断言钉死（球族与认证族各自的锚在
+     *    `TestVerifyBall.cpp` / `TestVerifyCertify.cpp`）。
+     *  ★ **红绿自证**：把实现回退（`WriteCertResult` 一律写 0，即"旧行为"）⇒
+     *    本组"必须为 1"的断言**全部转红** ⇒ 复原后全绿 ⇒ 断言有咬合力。 */
+    {
+        /* 15.1 布局冻结：`degraded` 是从 `reserved[3]` 里**拆出来**的 ⇒ `sizeof`
+         *       与**所有**字段 offset 必须与改前**逐字相同**（改前实测：`sizeof`=40、
+         *       `err`@24、`workBits`@18、`reserved2`@20）⇒ 只有 `reserved` 的**字节数**
+         *       从 3 变 2。 */
+        c.Check(sizeof(XmCertResult) == 40u,
+                "XmCertResult 的 sizeof 必须保持 40（ABI 冻结项：degraded 取自 reserved[3]）");
+        c.Check(offsetof(XmCertResult, degraded) == 15u,
+                "XmCertResult 的 degraded 偏移必须是 15（ABI 冻结项）");
+        c.Check(offsetof(XmCertResult, reserved) == 16u,
+                "XmCertResult 的 reserved 偏移必须是 16（ABI 冻结项）");
+        c.Check(offsetof(XmCertResult, workBits) == 18u,
+                "XmCertResult 的 workBits 偏移必须是 18（ABI 冻结项）");
+        c.Check(offsetof(XmCertResult, reserved2) == 20u,
+                "XmCertResult 的 reserved2 偏移必须是 20（ABI 冻结项）");
+        c.Check(offsetof(XmCertResult, err) == 24u,
+                "XmCertResult 的 err 偏移必须是 24（ABI 冻结项）");
+        c.Check(sizeof(((XmCertResult*)nullptr)->reserved) == 2u,
+                "XmCertResult 的 reserved 必须是 2 字节（degraded 从 reserved[3] 拆出）");
+
+        /* 15.2 区间族的**非退化**入口：`degraded` 必须恒为 0 */
+        uint8_t degOr = 0u;
+        {
+            XmInterval a{1.0, 2.0};
+            XmInterval b{3.5, 4.25};
+            XmInterval out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_IntervalAdd(&a, &b, &out, &res), XM_OK, "区间加法应成功");
+            degOr |= res.degraded;
+            c.Check(res.degraded == 0u, "区间加法：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_IntervalSub(&a, &b, &out, &res2), XM_OK, "区间减法应成功");
+            degOr |= res2.degraded;
+            c.Check(res2.degraded == 0u, "区间减法：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res3 = MakeRes();
+            c.Status(XmVerify_IntervalMul(&a, &b, &out, &res3), XM_OK, "区间乘法应成功");
+            degOr |= res3.degraded;
+            c.Check(res3.degraded == 0u, "区间乘法：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res4 = MakeRes();
+            c.Status(XmVerify_IntervalDiv(&a, &b, &out, &res4), XM_OK, "区间除法应成功");
+            degOr |= res4.degraded;
+            c.Check(res4.degraded == 0u, "区间除法：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmInterval sq{4.0, 9.0};
+            XmCertResult res5 = MakeRes();
+            c.Status(XmVerify_IntervalSqrt(&sq, &out, &res5), XM_OK, "区间平方根应成功");
+            degOr |= res5.degraded;
+            c.Check(res5.degraded == 0u, "区间平方根：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmInterval e{0.5, 1.5};
+            XmCertResult res6 = MakeRes();
+            c.Status(XmVerify_IntervalExp(&e, &out, &res6), XM_OK, "区间指数应成功");
+            degOr |= res6.degraded;
+            c.Check(res6.degraded == 0u, "区间指数：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmInterval g{1.0, 4.0};
+            XmCertResult res7 = MakeRes();
+            c.Status(XmVerify_IntervalLog(&g, &out, &res7), XM_OK, "区间对数应成功");
+            degOr |= res7.degraded;
+            c.Check(res7.degraded == 0u, "区间对数：无兜底路径 ⇒ degraded 必须为 0");
+
+            /* 窄区间（真包络路径）：正弦 / 余弦都必须是 0 */
+            XmInterval narrow{0.1, 0.2};
+            XmCertResult res8 = MakeRes();
+            c.Status(XmVerify_IntervalSin(&narrow, &out, &res8), XM_OK, "区间正弦应成功");
+            degOr |= res8.degraded;
+            c.Check(res8.degraded == 0u, "区间正弦（窄区间，真包络路径）⇒ degraded 必须为 0");
+
+            XmCertResult res9 = MakeRes();
+            c.Status(XmVerify_IntervalCos(&narrow, &out, &res9), XM_OK, "区间余弦应成功");
+            degOr |= res9.degraded;
+            c.Check(res9.degraded == 0u, "区间余弦（窄区间，真包络路径）⇒ degraded 必须为 0");
+
+            XmCertResult res10 = MakeRes();
+            c.Status(XmVerify_IntervalIntersect(&a, &b, &out, &res10), XM_OK, "区间交集应成功");
+            degOr |= res10.degraded;
+            c.Check(res10.degraded == 0u, "区间交集：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res11 = MakeRes();
+            c.Status(XmVerify_IntervalHull(&a, &b, &out, &res11), XM_OK, "区间包络应成功");
+            degOr |= res11.degraded;
+            c.Check(res11.degraded == 0u, "区间包络：无兜底路径 ⇒ degraded 必须为 0");
+        }
+
+        /* 15.3 **不可用结果**（`empty == 1`）不是"兜底" ⇒ degraded 仍为 0
+         *       （调用方靠 `empty` 判读"没有结果"，不靠 `degraded`） */
+        {
+            XmInterval withZero{-1.0, 1.0};
+            XmInterval out{5.0, 6.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_IntervalDiv(&out, &withZero, &out, &res), XM_OK,
+                     "除数含 0 不是失败（应返回 XM_OK）");
+            degOr |= res.degraded;
+            c.Check(res.empty == 1u, "除数含 0 时结果必须标记为不可用");
+            c.Check(res.degraded == 0u,
+                    "区间除法（除数含 0 ⇒ 无结果）⇒ degraded 必须为 0（不是兜底）");
+
+            XmInterval neg{-4.0, -1.0};
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_IntervalSqrt(&neg, &out, &res2), XM_OK, "负区间的平方根不是失败");
+            degOr |= res2.degraded;
+            c.Check(res2.empty == 1u, "负区间的平方根必须标记为不可用");
+            c.Check(res2.degraded == 0u,
+                    "区间平方根（区间含负数 ⇒ 无结果）⇒ degraded 必须为 0（不是兜底）");
+
+            XmInterval withNeg{-1.0, 4.0};
+            XmCertResult res3 = MakeRes();
+            c.Status(XmVerify_IntervalLog(&withNeg, &out, &res3), XM_OK, "含非正数的对数不是失败");
+            degOr |= res3.degraded;
+            c.Check(res3.empty == 1u, "含非正数的对数必须标记为不可用");
+            c.Check(res3.degraded == 0u,
+                    "区间对数（区间含非正数 ⇒ 无结果）⇒ degraded 必须为 0（不是兜底）");
+        }
+
+        /* 15.4 区间族的**退化**入口：必须为 1
+         *       ① 分裂点超上限 ⇒ 退回平凡界 `[-1,1]`；
+         *       ② π 的带界宽度导致分裂点归属**不可判定** ⇒ 保守并入 ±1。 */
+        {
+            /* ① 段数超上限（诚实降级为平凡界） */
+            XmInterval big{20000.0, 40000.0};
+            XmInterval out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_IntervalSin(&big, &out, &res), XM_OK, "区间正弦应成功");
+            degOr |= res.degraded;
+            c.Check(res.degraded == 1u,
+                    "区间正弦（分裂点超上限 ⇒ 退回平凡界）⇒ degraded 必须为 1");
+
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_IntervalCos(&big, &out, &res2), XM_OK, "区间余弦应成功");
+            degOr |= res2.degraded;
+            c.Check(res2.degraded == 1u,
+                    "区间余弦（分裂点超上限 ⇒ 退回平凡界）⇒ degraded 必须为 1");
+
+            /* ② 归属不可判定：区间端点**贴着**一个分裂点 ⇒ 该分裂点的带界位置与
+             *    区间边相交 ⇒ 「是否落在区间内」不可判定 ⇒ 保守并入 ±1 ⇒ 兜底。
+             *    （π/2 与 π 的双精度最近值取自 16 篇 §7.9 的同一组用例） */
+            XmInterval nearHalfPi{1.5707963267948966 - 1.0e-13, 1.5707963267948966};
+            XmCertResult res3 = MakeRes();
+            c.Status(XmVerify_IntervalSin(&nearHalfPi, &out, &res3), XM_OK, "区间正弦应成功");
+            degOr |= res3.degraded;
+            c.Check(res3.degraded == 1u,
+                    "区间正弦（分裂点归属不可判定 ⇒ 保守并入）⇒ degraded 必须为 1");
+
+            XmInterval nearPi{3.141592653589793 - 1.0e-13, 3.141592653589793};
+            XmCertResult res4 = MakeRes();
+            c.Status(XmVerify_IntervalCos(&nearPi, &out, &res4), XM_OK, "区间余弦应成功");
+            degOr |= res4.degraded;
+            c.Check(res4.degraded == 1u,
+                    "区间余弦（分裂点归属不可判定 ⇒ 保守并入）⇒ degraded 必须为 1");
+        }
+
+        /* 15.5 值域兜底：所有入口写出的 `degraded` 都必须落在 {0, 1}
+         *       （若某条路径漏置 ⇒ 会读到未定义值 ⇒ 该断言转红）。 */
+        c.Check(degOr <= 1u, "所有区间族入口写出的 degraded 都必须落在 {0,1}（不得是未定义值）");
     }
 
     return c.Report("VerifyInterval");

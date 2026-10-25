@@ -33,10 +33,13 @@
  *          ② 失败路径不写 res 的任何字段；
  *          ③ res->workBits >= 53（f64 直算）或 > 53（已升级到精确路径）；
  *          ④ 触及精度预算时返回 XM_CERT_INCONCLUSIVE（**不猜**）
+ *          ⑤ res->degraded 恒为 0（本入口**无兜底路径**）
  *  线程:   immutable（纯函数，无状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-25  rev2  **退化标志 `degraded` 贯通**（28 篇 D-107）：本入口**无
+ *                   兜底路径** ⇒ `res->degraded` 恒为 0（**显式**写入）。
  *============================================================================*/
 #include "XMath/Verify/Exact.h"
 
@@ -61,18 +64,21 @@ using xm::verify::WriteCertResult;
 constexpr uint16_t kF64Bits = 53u;
 
 /// 写"精确判定"结论（cert == EXACT，err 恒为 {0,0}）
+/// @note `degraded` 恒 0：精确判定路径**没有兜底**（要么判出来，要么显式不可判定）
 void WriteExact(XmCertResult* res, XmSign sign, uint16_t workBits)
 {
-    WriteCertResult(res, XM_CERT_EXACT, sign, 1u, 0u, workBits, 0.0);
+    WriteCertResult(res, XM_CERT_EXACT, sign, 1u, 0u, workBits, 0.0, 0u);
 }
 
 /// 写"不可判定"结论（触及预算上限 ⇒ 诚实收敛失败，不猜）
 /// @note err 填 {+inf, +inf}：此时**给不出**误差上界（03 篇 §3.3）——填 0 会
 ///       被误读成"精确"，而 03 篇 §3.1 明文"上界为 0 的充要条件是可判定为精确"
+/// @note `degraded` 恒 0：**这不是"兜底"**——本次调用**没有产出可用的符号结论**
+///       （`cert == XM_CERT_INCONCLUSIVE`）⇒ 调用方靠 `cert` 判读，不靠 `degraded`
 void WriteInconclusive(XmCertResult* res)
 {
     WriteCertResult(res, XM_CERT_INCONCLUSIVE, XM_SIGN_ANY, 0u, 0u, 0u,
-                    std::numeric_limits<double>::infinity());
+                    std::numeric_limits<double>::infinity(), 0u);
 }
 
 /// 由精确差值的符号写出四态符号

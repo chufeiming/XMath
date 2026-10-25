@@ -34,10 +34,15 @@
  *          ② 认证接口返回的球必定包含真值（certified == 1）；
  *          ③ 证书对象不可变；版本不匹配时 valid == 0；
  *          ④ XmCertificateInfo.reserved 恒为 0
+ *          ⑤ res->degraded ∈ {0, 1}：仅正弦 / 余弦的兜底路径（平凡界）为 1
  *  线程:   immutable（纯函数，无状态）；证书对象创建后可被任意线程只读共享
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-25  rev2  **退化标志 `degraded` 贯通**（28 篇 D-107）：标量正弦 /
+ *                   余弦的级数在收敛比值 >= 1 时**退化为平凡界** ⇒ 那是一条**兜底
+ *                   路径** ⇒ `res->degraded == 1`；指数 / 对数 / 平方根**无兜底
+ *                   路径** ⇒ 恒 0。★ **公共 API 签名与布局零漂移**。
  *============================================================================*/
 #include "XMath/Verify/Certify.h"
 
@@ -72,12 +77,13 @@ using xm::verify::SqrtBound;
 using xm::verify::WriteCertResult;
 
 /// 写成功结果（球 + 可判定性 + 可证界标志）
-void WriteCertified(const XmBall& ball, XmCertResult* res)
+/// @param[in] degraded 1 = 本次结果由兜底/退化路径产出；0 = 真包络路径产出
+void WriteCertified(const XmBall& ball, XmCertResult* res, uint8_t degraded)
 {
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(ball, &sign, &cert);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, ball.radius);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, ball.radius, degraded);
 }
 
 /// 证书是否与当前运行时的版本组合一致（16 篇 §4.6 第 2/3 条）
@@ -190,7 +196,7 @@ XmStatus XmVerify_CertifyExp(double x, XmBall* out, XmCertResult* res)
     }
     const XmBall ball = BallFromInterval(iv);
     *out = ball;
-    WriteCertified(ball, res);
+    WriteCertified(ball, res, 0u);  // 指数**无兜底路径**
     return XM_OK;
 }
 
@@ -205,7 +211,7 @@ XmStatus XmVerify_CertifyLog(double x, XmBall* out, XmCertResult* res)
     const Iv iv = LogBound(x);
     const XmBall ball = BallFromInterval(iv);
     *out = ball;
-    WriteCertified(ball, res);
+    WriteCertified(ball, res, 0u);  // 对数**无兜底路径**
     return XM_OK;
 }
 
@@ -217,10 +223,13 @@ XmStatus XmVerify_CertifySin(double x, XmBall* out, XmCertResult* res)
     if (!Xm_IsFinite(x)) {
         return XM_BAD_PARAM;
     }
-    const Iv iv = SinBound(x);
+    /* ★ 退化标志由内核逐层上报（28 篇 D-107）：`|x|` 极大时归约的带界宽度会让
+     *   级数的收敛比值 >= 1 ⇒ 退化为**平凡界** ⇒ `degraded == 1` */
+    bool degraded = false;
+    const Iv iv = SinBound(x, &degraded);
     const XmBall ball = BallFromInterval(iv);
     *out = ball;
-    WriteCertified(ball, res);
+    WriteCertified(ball, res, degraded ? 1u : 0u);
     return XM_OK;
 }
 
@@ -232,10 +241,12 @@ XmStatus XmVerify_CertifyCos(double x, XmBall* out, XmCertResult* res)
     if (!Xm_IsFinite(x)) {
         return XM_BAD_PARAM;
     }
-    const Iv iv = CosBound(x);
+    /* ★ 退化标志由内核逐层上报（28 篇 D-107） */
+    bool degraded = false;
+    const Iv iv = CosBound(x, &degraded);
     const XmBall ball = BallFromInterval(iv);
     *out = ball;
-    WriteCertified(ball, res);
+    WriteCertified(ball, res, degraded ? 1u : 0u);
     return XM_OK;
 }
 
@@ -250,7 +261,7 @@ XmStatus XmVerify_CertifySqrt(double x, XmBall* out, XmCertResult* res)
     const Iv iv = SqrtBound(x);
     const XmBall ball = BallFromInterval(iv);
     *out = ball;
-    WriteCertified(ball, res);
+    WriteCertified(ball, res, 0u);  // 平方根**无兜底路径**
     return XM_OK;
 }
 

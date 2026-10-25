@@ -72,20 +72,24 @@ static_assert(offsetof(XmIntervalRelation, reserved) == 12,
               "XmIntervalRelation: offsetof(reserved) 必须是 12（布局冻结项）");
 
 /// 区间结果写回（同时给出可判定性与半宽误差界）
-void WriteInterval(const XmInterval& iv, XmCertResult* res)
+/// @param[in] degraded 1 = 本次结果由兜底/退化路径产出；0 = 真包络路径产出
+/// @note 本入口族（加 / 减 / 乘 / 除 / 交 / 包络）**没有兜底路径** ⇒ 一律 0
+void WriteInterval(const XmInterval& iv, XmCertResult* res, uint8_t degraded)
 {
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyInterval(iv, &sign, &cert);
     const double half = 0.5 * (iv.hi - iv.lo);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, half);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, half, degraded);
 }
 
 /// 不可用结果（无界 / 定义域外 / 交集为空）：XM_OK + 空结果
+/// @note `degraded` 恒 0：**这不是"兜底"**——本次调用**没有产出结果**（`empty == 1`）
+///       ⇒ 调用方靠 `empty` 判读，不靠 `degraded`
 void WriteUnavailable(XmCertResult* res)
 {
     WriteCertResult(res, XM_CERT_INCONCLUSIVE, XM_SIGN_ANY, 0u, 1u, 0u,
-                    std::numeric_limits<double>::infinity());
+                    std::numeric_limits<double>::infinity(), 0u);
 }
 
 }  // namespace
@@ -104,7 +108,7 @@ XmStatus XmVerify_IntervalAdd(const XmInterval* a, const XmInterval* b, XmInterv
     const Iv r = IvAdd(Iv{a->lo, a->hi}, Iv{b->lo, b->hi});
     const XmInterval iv{r.lo, r.hi};
     *out = iv;
-    WriteInterval(iv, res);
+    WriteInterval(iv, res, 0u);
     return XM_OK;
 }
 
@@ -120,7 +124,7 @@ XmStatus XmVerify_IntervalSub(const XmInterval* a, const XmInterval* b, XmInterv
     const Iv r = IvSub(Iv{a->lo, a->hi}, Iv{b->lo, b->hi});
     const XmInterval iv{r.lo, r.hi};
     *out = iv;
-    WriteInterval(iv, res);
+    WriteInterval(iv, res, 0u);
     return XM_OK;
 }
 
@@ -136,7 +140,7 @@ XmStatus XmVerify_IntervalMul(const XmInterval* a, const XmInterval* b, XmInterv
     const Iv r = IvMul(Iv{a->lo, a->hi}, Iv{b->lo, b->hi});
     const XmInterval iv{r.lo, r.hi};
     *out = iv;
-    WriteInterval(iv, res);
+    WriteInterval(iv, res, 0u);
     return XM_OK;
 }
 
@@ -157,7 +161,7 @@ XmStatus XmVerify_IntervalDiv(const XmInterval* a, const XmInterval* b, XmInterv
     const Iv r = IvDiv(Iv{a->lo, a->hi}, Iv{b->lo, b->hi});
     const XmInterval iv{r.lo, r.hi};
     *out = iv;
-    WriteInterval(iv, res);
+    WriteInterval(iv, res, 0u);
     return XM_OK;
 }
 
@@ -202,7 +206,7 @@ XmStatus XmVerify_IntervalIntersect(const XmInterval* a, const XmInterval* b, Xm
     }
     const XmInterval iv{lo, hi};
     *out = iv;
-    WriteInterval(iv, res);
+    WriteInterval(iv, res, 0u);
     return XM_OK;
 }
 
@@ -219,7 +223,7 @@ XmStatus XmVerify_IntervalHull(const XmInterval* a, const XmInterval* b, XmInter
     const double hi = (a->hi > b->hi) ? a->hi : b->hi;
     const XmInterval iv{lo, hi};
     *out = iv;
-    WriteInterval(iv, res);
+    WriteInterval(iv, res, 0u);
     return XM_OK;
 }
 

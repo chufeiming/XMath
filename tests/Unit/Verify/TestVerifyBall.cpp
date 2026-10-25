@@ -23,7 +23,7 @@
  *      **INCONCLUSIVE 必须被显式断言**（03 篇 §4.1）：跨零的球必须返回
  *      `XM_CERT_INCONCLUSIVE` + `XM_SIGN_ANY`，**禁止**用球心符号冒充真值符号。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Case.h、Verify 公共头、Arith 公共头
+ *  依赖:   Framework/Assert.h、Framework/Case.h、Verify 公共头（球 + 区间）、Arith 公共头
  *  导出:   XmTest_VerifyBall_Run
  *  不变量: 套件返回 0 ⇒ 全部断言通过；返回非 0 ⇒ 至少一条断言失败
  *  线程:   单线程（单元层）
@@ -41,8 +41,27 @@
  *                   内存 ⇒ 哨兵被污染"的可观测证据）；另补**零次幂回归**（结果球
  *                   必须是单位球 `{1,0}` + `cert == EXACT` + `sign == POS`，
  *                   把 W-V1b 的订正钉死）与**正幂反例对照**（守卫不得误伤 n > 0）。
+ *      2026-10-25  rev5  新增第 14 节：**退化标志 `degraded` 的契约锚**（28 篇
+ *                   D-107）——球族**每个**带 `XmCertResult` 出参的公共入口都构造
+ *                   一次调用，断言 `degraded` 与该入口的语义一致（退化入口必须
+ *                   为 1、非退化入口必须为 0）；退化路径两条都被钉住（two-prod
+ *                   不适用 ⇒ 退回半个 ULP 的保守上界；三角级数退化为平凡界）；
+ *                   不可用结果（`empty == 1`）明确断言 **不是**兜底 ⇒ degraded = 0。
+ *                   ⇒ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
+ *      2026-10-25  rev6  新增第 15 节：**退化标志的「分支级」覆盖**（W-N7b-fix 的
+ *                   ③）与**指数的量程外沿回归**（W-N7b-fix 的 ④）——① 上一波的
+ *                   断言只覆盖「degraded ∈ {0,1}」的**值域**，**没有**覆盖
+ *                   「某条具体兜底分支被走到 ⇒ degraded 必须为 1」⇒ 独立复核用
+ *                   **变异体**实证：删掉负幂「取倒数」兜底标志的或合并 ⇒ 三套件
+ *                   **全绿** ⇒ 该分支零覆盖；② 本节为负幂合并、正幂乘法累加、
+ *                   正幂平方累加各补一条**能触发该分支**的断言（并给出实测触发
+ *                   输入）；③ 指数的量程外沿（`|x| ≳ 1e10`）曾因**越界窄化（UB）**
+ *                   静默返回 `[0,0]`（不含真值）却报 `XM_OK` ⇒ 本节钉死「溢出
+ *                   ⇒ `XM_NUMERIC` + 失败不写出参」与「下溢 ⇒ 合法包围 `[0,2^-1074]`」。
+ *                   ⇒ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "XMath/Verify/Ball.h"
+#include "XMath/Verify/Interval.h"
 
 #include "XMath/Arith/BigInt.h"
 #include "XMath/Arith/Rational.h"
@@ -877,6 +896,264 @@ extern "C" int XmTest_VerifyBall_Run(void)
             c.Check(res.sign == XM_SIGN_POS, "零次幂的 sign 必须是 XM_SIGN_POS");
             c.Ulp("零次幂的误差界的绝对分量必须是 0（精确）", res.err.abs, 0.0, 0.0);
             c.Ulp("零次幂的误差界的相对分量必须是 0（精确）", res.err.rel, 0.0, 0.0);
+        }
+    }
+
+    /* ── 14. 退化标志 `degraded`（28 篇 D-107）：球族全入口的显式置位锚 ──────
+     *
+     *  契约（`include/XMath/Verify/Contract.h` 的 `XmCertResult.degraded`）：
+     *    · `1` = 本次结果**由兜底/退化路径产出** ⇒ 结果**仍然包含真值**（不会给
+     *      错值），但**不携带真包络信息**；
+     *    · `0` = 真包络路径产出。
+     *  ★ 本组对**每个**带 `XmCertResult` 出参的球族公共入口构造一次调用，断言
+     *    `degraded` 与**该入口的语义一致**（退化入口必须为 1、非退化入口必须为 0）
+     *    ⇒ 「漏置 ⇒ 标志随机翻转」这条风险被断言钉死。
+     *  ★ 球族的兜底路径有两条：**三角**（平凡界 / 归属不可判定）与
+     *    **two-prod 不适用 ⇒ 退回半个 ULP 的保守上界**（球乘法 / 球除法）。 */
+    {
+        uint8_t degOr = 0u;
+
+        /* 14.1 非退化入口：一律 0 */
+        {
+            XmBall a{1.0, 0.125};
+            XmBall b{-0.5, 0.0625};
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallAdd(&a, &b, &out, &res), XM_OK, "球加法应成功");
+            degOr |= res.degraded;
+            c.Check(res.degraded == 0u, "球加法：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_BallSub(&a, &b, &out, &res2), XM_OK, "球减法应成功");
+            degOr |= res2.degraded;
+            c.Check(res2.degraded == 0u, "球减法：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res3 = MakeRes();
+            c.Status(XmVerify_BallMul(&a, &b, &out, &res3), XM_OK, "球乘法应成功");
+            degOr |= res3.degraded;
+            c.Check(res3.degraded == 0u, "球乘法（量级正常 ⇒ two-prod 适用）⇒ degraded 必须为 0");
+
+            XmCertResult res4 = MakeRes();
+            c.Status(XmVerify_BallNeg(&a, &out, &res4), XM_OK, "球取负应成功");
+            degOr |= res4.degraded;
+            c.Check(res4.degraded == 0u, "球取负：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res5 = MakeRes();
+            c.Status(XmVerify_BallPowInt(&a, 3, &out, &res5), XM_OK, "球整数幂应成功");
+            degOr |= res5.degraded;
+            c.Check(res5.degraded == 0u, "球整数幂（n > 0，量级正常）⇒ degraded 必须为 0");
+
+            XmCertResult res6 = MakeRes();
+            c.Status(XmVerify_BallPowInt(&a, 0, &out, &res6), XM_OK, "球零次幂应成功");
+            degOr |= res6.degraded;
+            c.Check(res6.degraded == 0u, "球零次幂：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res7 = MakeRes();
+            c.Status(XmVerify_BallDiv(&a, &b, &out, &res7), XM_OK, "球除法应成功");
+            degOr |= res7.degraded;
+            c.Check(res7.degraded == 0u, "球除法（量级正常 ⇒ 残差法适用）⇒ degraded 必须为 0");
+
+            XmBall pos{4.0, 0.5};
+            XmCertResult res8 = MakeRes();
+            c.Status(XmVerify_BallSqrt(&pos, &out, &res8), XM_OK, "球平方根应成功");
+            degOr |= res8.degraded;
+            c.Check(res8.degraded == 0u, "球平方根：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res9 = MakeRes();
+            c.Status(XmVerify_BallExp(&a, &out, &res9), XM_OK, "球指数应成功");
+            degOr |= res9.degraded;
+            c.Check(res9.degraded == 0u, "球指数：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res10 = MakeRes();
+            c.Status(XmVerify_BallLog(&pos, &out, &res10), XM_OK, "球对数应成功");
+            degOr |= res10.degraded;
+            c.Check(res10.degraded == 0u, "球对数：无兜底路径 ⇒ degraded 必须为 0");
+
+            XmCertResult res11 = MakeRes();
+            c.Status(XmVerify_BallSin(&a, &out, &res11), XM_OK, "球正弦应成功");
+            degOr |= res11.degraded;
+            c.Check(res11.degraded == 0u, "球正弦（量级正常，真包络路径）⇒ degraded 必须为 0");
+
+            XmCertResult res12 = MakeRes();
+            c.Status(XmVerify_BallCos(&a, &out, &res12), XM_OK, "球余弦应成功");
+            degOr |= res12.degraded;
+            c.Check(res12.degraded == 0u, "球余弦（量级正常，真包络路径）⇒ degraded 必须为 0");
+
+            XmCertResult res13 = MakeRes();
+            c.Status(XmVerify_BallSign(&a, &res13), XM_OK, "球符号判定应成功");
+            degOr |= res13.degraded;
+            c.Check(res13.degraded == 0u, "球符号判定：无兜底路径 ⇒ degraded 必须为 0");
+        }
+
+        /* 14.2 **不可用结果**（`empty == 1`）不是"兜底" ⇒ degraded 仍为 0 */
+        {
+            XmBall a{1.0, 0.125};
+            XmBall withZero{0.0, 0.5};
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallDiv(&a, &withZero, &out, &res), XM_OK,
+                     "除球含 0 不是失败（应返回 XM_OK）");
+            degOr |= res.degraded;
+            c.Check(res.empty == 1u, "除球含 0 时结果必须标记为不可用");
+            c.Check(res.degraded == 0u,
+                    "球除法（除球含 0 ⇒ 无结果）⇒ degraded 必须为 0（不是兜底）");
+        }
+
+        /* 14.3 退化入口：必须为 1
+         *       ① **two-prod 不适用** ⇒ 退回半个 ULP 的保守上界（球乘法 / 球除法）；
+         *       ② **三角兜底**（平凡界 / 归属不可判定）。 */
+        {
+            /* ① 量级达到 two-prod 的适用上限（|中心| >= 1e299）⇒ 兜底 */
+            XmBall huge{1.0e299, 0.0};
+            XmBall unit{1.0, 0.0};
+            XmBall out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_BallMul(&huge, &unit, &out, &res), XM_OK, "球乘法应成功");
+            degOr |= res.degraded;
+            c.Check(res.degraded == 1u,
+                    "球乘法（two-prod 不适用 ⇒ 退回半个 ULP 的保守上界）⇒ degraded 必须为 1");
+
+            XmCertResult res2 = MakeRes();
+            c.Status(XmVerify_BallDiv(&unit, &huge, &out, &res2), XM_OK, "球除法应成功");
+            degOr |= res2.degraded;
+            c.Check(res2.degraded == 1u,
+                    "球除法（残差法不适用 ⇒ 退回半个 ULP 的保守上界）⇒ degraded 必须为 1");
+
+            /* ② 三角兜底：|x| 极大 ⇒ 归约的带界宽度让级数比值 >= 1 ⇒ 退回平凡界 */
+            XmBall far{1.0e17, 0.0};
+            XmCertResult res3 = MakeRes();
+            c.Status(XmVerify_BallSin(&far, &out, &res3), XM_OK, "球正弦应成功");
+            degOr |= res3.degraded;
+            c.Check(res3.degraded == 1u,
+                    "球正弦（|x| 极大 ⇒ 级数退化为平凡界）⇒ degraded 必须为 1");
+
+            XmCertResult res4 = MakeRes();
+            c.Status(XmVerify_BallCos(&far, &out, &res4), XM_OK, "球余弦应成功");
+            degOr |= res4.degraded;
+            c.Check(res4.degraded == 1u,
+                    "球余弦（|x| 极大 ⇒ 级数退化为平凡界）⇒ degraded 必须为 1");
+        }
+
+        /* 14.4 值域兜底：所有入口写出的 `degraded` 都必须落在 {0, 1} */
+        c.Check(degOr <= 1u, "所有球族入口写出的 degraded 都必须落在 {0,1}（不得是未定义值）");
+    }
+
+    /* ── 15. 退化标志 `degraded` 的**分支级**覆盖 + 指数的量程外沿 ──────────
+     *
+     *  ★ **为什么补这一节**：第 14 节覆盖的是 degraded 的**值域**（每个入口要么 0
+     *    要么 1），**没有**覆盖「某条具体的兜底分支被走到 ⇒ degraded 必须为 1」
+     *    ⇒ 独立复核用**变异体**实证：把 `src/Verify/Ball.cpp` 的负幂「取倒数」
+     *    兜底标志的**或合并整段删掉** ⇒ 三个套件**全绿** ⇒ 该分支**零断言覆盖**；
+     *    正幂的内部乘法兜底累加同样只有「必须为 0」的断言，**无「必须为 1」**。
+     *
+     *  ★ **断言的构造要求**：每条都必须**只由被测分支**产生 `degraded == 1`
+     *    （若别的分支也会产生 1 ⇒ 删掉被测分支仍然全绿 ⇒ 断言没有咬合力）
+     *    ⇒ 每条都给出「删掉该分支 ⇒ 断言转红 ⇒ 复原 ⇒ 全绿」的实测读数。
+     */
+    {
+        /* 15.1 **负幂的「取倒数」兜底标志合并**（`Ball.cpp` 的 `degInverted` 或合并）
+         *       ★ 构造要点：让「取倒数」这一步**兜底**（残差法不适用），而**随后的
+         *       幂运算本身不兜底** ⇒ `degraded == 1` **只能**来自那次合并。
+         *       · 底数 `{1e299, 0}` ⇒ 倒数 `1/1e299 = 1e-299`；除法里的残差法因
+         *         `|1e299|` 达到 two-prod 的适用上限而**不适用** ⇒ 兜底；
+         *       · 随后的幂运算是 `1e-299` 量级 ⇒ two-prod **适用** ⇒ 不兜底。
+         *       ⇒ 删掉那段「或合并」⇒ `degraded` 变回 0 ⇒ 本断言必红。 */
+        XmBall base{1.0e299, 0.0};
+        XmBall out{0.0, 0.0};
+        XmCertResult res = MakeRes();
+        c.Status(XmVerify_BallPowInt(&base, -1, &out, &res), XM_OK, "球的负整数幂应成功");
+        c.Check(res.degraded == 1u,
+                "负幂的「取倒数」走了兜底 ⇒ 最终结果的 degraded 必须为 1（合并语义）");
+
+        /* 15.2 **正幂的内部乘法兜底累加**（`Ball.cpp` 的乘法分支累加）
+         *       ★ 构造要点：`{1e299, 0}` 的**一次幂**只做一次内部乘法，且该乘法因
+         *       two-prod 不适用而兜底（`|1e299|` 达到适用上限）⇒ 结果仍有限。
+         *       ⇒ 删掉那段累加 ⇒ `degraded` 变回 0 ⇒ 本断言必红。 */
+        XmBall out2{0.0, 0.0};
+        XmCertResult res2 = MakeRes();
+        c.Status(XmVerify_BallPowInt(&base, 1, &out2, &res2), XM_OK, "球的一次整数幂应成功");
+        c.Check(res2.degraded == 1u,
+                "正幂的内部乘法走了兜底 ⇒ 最终结果的 degraded 必须为 1（累加语义）");
+
+        /* 15.3 **正幂的「平方」分支兜底**（`Ball.cpp` 的平方分支累加）
+         *       ★ 构造要点：`{1e200, 0}` 的**二次幂**先做一次自乘，`1e200·1e200`
+         *       溢出 ⇒ two-prod 不适用 ⇒ 兜底。
+         *       ⚠ **可观测性（实测）**：平方分支一旦兜底，`base` 必然变成 `inf`
+         *       ⇒ 随后的乘法分支**必然也兜底** ⇒ 「删掉平方分支的累加」**不改变
+         *       任何公共输出** ⇒ 该分支**不可独立观测**（登记见 16 篇 §7.12）。
+         *       ⇒ 本断言只能覆盖「平方兜底 ⇒ 最终 degraded == 1」这一**合并**后果。 */
+        XmBall base3{1.0e200, 0.0};
+        XmBall out3{0.0, 0.0};
+        XmCertResult res3 = MakeRes();
+        c.Status(XmVerify_BallPowInt(&base3, 2, &out3, &res3), XM_OK, "球的二次整数幂应成功");
+        c.Check(res3.degraded == 1u,
+                "正幂的内部平方走了兜底 ⇒ 最终结果的 degraded 必须为 1（累加语义）");
+    }
+
+    /* 15.4 **指数的量程外沿（溢出方向）**：归约指数 `n = round(x/ln2)` 在 `|x|` 很大
+     *       时**远超 int 的可表示范围** ⇒ 原实现做越界窄化（**UB**）⇒ `2^n` 被
+     *       截成 0 ⇒ 结果**静默变成 `[0, 0]`**（**不含真值**）却报 `XM_OK`
+     *       ⇒ 现在必须**诚实失败**（`XM_NUMERIC`），且**失败路径不写出参**
+     *       （22 篇 §3.1）。 */
+    {
+        const double big[] = {1e10, 1e17, 1e100, 1e300, 1e308};
+        for (double x : big) {
+            /* 球入口 */
+            XmBall b{x, 0.0};
+            XmBall out{123.0, 456.0};
+            XmCertResult res = MakeRes();
+            const XmBall outBefore = out;
+            const XmCertResult resBefore = res;
+            c.Status(XmVerify_BallExp(&b, &out, &res), XM_NUMERIC,
+                     "球的指数（真值超出 f64 量程）必须诚实失败（XM_NUMERIC）");
+            c.Check(std::memcmp(&out, &outBefore, sizeof out) == 0,
+                    "球的指数失败路径不得写出参：out 必须逐字节未变");
+            c.Check(std::memcmp(&res, &resBefore, sizeof res) == 0,
+                    "球的指数失败路径不得写出参：res 必须逐字节未变");
+
+            /* 区间入口（共用同一内核 ⇒ 同样必须诚实失败） */
+            XmInterval iv{x, x};
+            XmInterval iout{123.0, 456.0};
+            XmCertResult ires = MakeRes();
+            const XmInterval ioutBefore = iout;
+            const XmCertResult iresBefore = ires;
+            c.Status(XmVerify_IntervalExp(&iv, &iout, &ires), XM_NUMERIC,
+                     "区间的指数（真值超出 f64 量程）必须诚实失败（XM_NUMERIC）");
+            c.Check(std::memcmp(&iout, &ioutBefore, sizeof iout) == 0,
+                    "区间的指数失败路径不得写出参：out 必须逐字节未变");
+            c.Check(std::memcmp(&ires, &iresBefore, sizeof ires) == 0,
+                    "区间的指数失败路径不得写出参：res 必须逐字节未变");
+        }
+    }
+
+    /* 15.5 **指数的量程外沿（下溢方向）**：真值落在 `(0, 2^-1074)`（f64 的最小正
+     *       次正规数以下）⇒ **不是失败**（03 篇 §5.1「下溢到 0 是**正常结果**，
+     *       不报错」）⇒ 但也**不得**返回 `[0, 0]`（那**不含真值** ⇒ 撒谎）⇒
+     *       必须是**可表示范围内的合法包围** `[0, 2^-1074]`。 */
+    {
+        const double small[] = {-1e10, -1e17, -1e100};
+        const double minPositive = std::ldexp(1.0, -1074);  // f64 的最小正次正规数
+        for (double x : small) {
+            XmInterval iv{x, x};
+            XmInterval out{0.0, 0.0};
+            XmCertResult res = MakeRes();
+            c.Status(XmVerify_IntervalExp(&iv, &out, &res), XM_OK,
+                     "区间的指数（下溢）不是失败（03 篇 §5.1：下溢是正常结果）");
+            c.Check(out.lo <= 0.0, "下溢的区间下界必须 <= 0（真值恒为极小的正数）");
+            c.Check(out.hi >= minPositive,
+                    "下溢的区间上界必须 >= f64 的最小正数（真值必在该区间内）");
+            c.Check(out.hi > 0.0, "下溢的区间不得退化为 [0,0]（那不含真值）");
+
+            XmBall b{x, 0.0};
+            XmBall bout{0.0, 0.0};
+            XmCertResult bres = MakeRes();
+            c.Status(XmVerify_BallExp(&b, &bout, &bres), XM_OK,
+                     "球的指数（下溢）不是失败（03 篇 §5.1：下溢是正常结果）");
+            c.Check(bout.radius > 0.0, "下溢的球不得是零半径（那不含真值）");
+            c.Check((bout.center - bout.radius) <= 0.0,
+                    "下溢的球必须包含 0（真值是极小的正数）");
+            c.Check((bout.center + bout.radius) > 0.0,
+                    "下溢的球必须包含真值（上界必须 > 0）");
         }
     }
 

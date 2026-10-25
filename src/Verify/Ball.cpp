@@ -31,6 +31,8 @@
  *          ③ res->cert == XM_CERT_INCONCLUSIVE ⇒ res->sign == XM_SIGN_ANY；
  *          ④ 精确输入的精确运算保持精确（半径为 0）
  *          ⑤ `n < 0` 且底数球含 0 ⇒ 返回 XM_DOMAIN，且 out / res **逐字节未变**
+ *          ⑥ res->degraded ∈ {0, 1}：仅"two-prod 不适用 ⇒ 退回半个 ULP 保守上界"
+ *             这条兜底路径为 1，其余恒 0
  *  线程:   immutable（纯函数，无状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -43,6 +45,13 @@
  *                   依据 = 03 篇 §5.1（`XM_DOMAIN` = 数学上不存在）+ 22 篇 §3.1
  *                   （失败不写出参）+ 负责人裁定。★ **行为变更**：本层首次返回
  *                   `XM_DOMAIN`（其余失败码集合不变）。
+ *      2026-10-25  rev3  **退化标志 `degraded` 贯通**（28 篇 D-107）：球乘法与球
+ *                   除法在 **two-prod 不适用**（极端量级）时**退回"半个 ULP 的保守
+ *                   上界"** ⇒ 那是一条**兜底路径** ⇒ `res->degraded == 1`；球整数
+ *                   幂把内部各步的兜底标志**累加/合并**后上报 ⇒ 负幂路径的"取倒数"
+ *                   兜底也会传到最终结果；加 / 减 / 取负**无兜底路径** ⇒ 恒 0。
+ *                   ★ 兜底**不丢真值**（半个 ULP 仍是合法上界）⇒ 结果仍含真值。
+ *                   ★ **公共 API 签名与布局零漂移**。
  *============================================================================*/
 #include "XMath/Verify/Ball.h"
 
@@ -63,10 +72,12 @@ using xm::verify::TwoSum;
 using xm::verify::WriteCertResult;
 
 /// 不可用结果（定义域外 / 不可判定）：按 16 篇 §5 的分档返回 XM_OK + 空结果
+/// @note `degraded` 恒 0：**这不是"兜底"**——本次调用**没有产出结果**（`empty == 1`）
+///       ⇒ 调用方靠 `empty` 判读，不靠 `degraded`
 void WriteUnavailable(XmCertResult* res)
 {
     WriteCertResult(res, XM_CERT_INCONCLUSIVE, XM_SIGN_ANY, 0u, 1u, 0u,
-                    std::numeric_limits<double>::infinity());
+                    std::numeric_limits<double>::infinity(), 0u);
 }
 
 }  // namespace
@@ -91,7 +102,7 @@ XmStatus XmVerify_BallAdd(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(r, &sign, &cert);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius, 0u);  // 加法**无兜底路径**
     return XM_OK;
 }
 
@@ -113,7 +124,7 @@ XmStatus XmVerify_BallSub(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(r, &sign, &cert);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius, 0u);  // 减法**无兜底路径**
     return XM_OK;
 }
 
@@ -127,12 +138,17 @@ XmStatus XmVerify_BallMul(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
     }
     double p = 0.0;
     double e = 0.0;
+    /* ★ 退化标志（28 篇 D-107）：two-prod **不适用**时退回"半个 ULP 的保守上界"
+     *   ⇒ 那是一条**兜底路径**（半径不是由精确误差项给出的）⇒ `degraded == 1`。
+     *   ⚠ 兜底**不丢真值**：半个 ULP 仍是乘积舍入误差的合法上界 ⇒ 结果仍含真值。 */
+    uint8_t degraded = 0u;
     if (TwoProdApplicable(a->center, b->center)) {
         TwoProd(a->center, b->center, &p, &e);
     } else {
         /* 超出 two-prod 的适用前提（极端量级）⇒ 退回半个 ULP 的保守上界 */
         p = a->center * b->center;
         e = Xm_UlpHalf(p);
+        degraded = 1u;
     }
     const double formula = std::fabs(a->center) * b->radius + std::fabs(b->center) * a->radius +
                            a->radius * b->radius;
@@ -143,7 +159,7 @@ XmStatus XmVerify_BallMul(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(r, &sign, &cert);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius, degraded);
     return XM_OK;
 }
 
@@ -167,7 +183,7 @@ XmStatus XmVerify_BallNeg(const XmBall* a, XmBall* out, XmCertResult* res)
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(r, &sign, &cert);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius, 0u);  // 取负**无兜底路径**
     return XM_OK;
 }
 
@@ -189,6 +205,9 @@ XmStatus XmVerify_BallDiv(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
     const double q = a->center / bc;
     /* 商的**精确**误差：残差法（two-prod + two-sum 给出 q·bc 与 a 的精确残差） */
     double errAbs = Xm_UlpHalf(q);
+    /* ★ 退化标志（28 篇 D-107）：残差法**不适用**时退回"半个 ULP 的保守上界"
+     *   ⇒ 那是一条**兜底路径** ⇒ `degraded == 1`（结果仍含真值）。 */
+    uint8_t degraded = 0u;
     if (TwoProdApplicable(q, bc)) {
         double p = 0.0;
         double pe = 0.0;
@@ -199,6 +218,8 @@ XmStatus XmVerify_BallDiv(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
         const double resid = pe + se;
         const double corr = resid / bc;
         errAbs = std::fabs(corr) * (1.0 + xm::verify::kRadiusSlack) + Xm_UlpHalf(corr);
+    } else {
+        degraded = 1u;
     }
     const double denom = std::fabs(bc) - br;
     const double ratio = std::fabs(a->center / bc);
@@ -210,7 +231,7 @@ XmStatus XmVerify_BallDiv(const XmBall* a, const XmBall* b, XmBall* out, XmCertR
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(r, &sign, &cert);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, r.radius, degraded);
     return XM_OK;
 }
 
@@ -230,7 +251,7 @@ XmStatus XmVerify_BallPowInt(const XmBall* a, int32_t n, XmBall* out, XmCertResu
         unit.center = 1.0;
         unit.radius = 0.0;
         *out = unit;
-        WriteCertResult(res, XM_CERT_EXACT, XM_SIGN_POS, 1u, 0u, 53u, 0.0);
+        WriteCertResult(res, XM_CERT_EXACT, XM_SIGN_POS, 1u, 0u, 53u, 0.0, 0u);
         return XM_OK;
     }
     if (n < 0) {
@@ -258,7 +279,19 @@ XmStatus XmVerify_BallPowInt(const XmBall* a, int32_t n, XmBall* out, XmCertResu
         if (tmp.empty != 0u) {
             return XM_DOMAIN;
         }
-        return XmVerify_BallPowInt(&inverted, m, out, res);
+        /* ★ 退化标志的**合并**（28 篇 D-107）："取倒数"这一步若走了兜底
+         *   （two-prod 不适用 ⇒ 保守上界）⇒ 最终结果的半径**继承**了那次兜底 ⇒
+         *   递归返回后把两个标志**或**起来（只改 `degraded` 这一个字节 ⇒
+         *   递归失败时 `res` 仍**逐字节未变**）。 */
+        const uint8_t degInverted = tmp.degraded;
+        const XmStatus st2 = XmVerify_BallPowInt(&inverted, m, out, res);
+        if (st2 != XM_OK) {
+            return st2;
+        }
+        if ((degInverted != 0u) && (res->degraded == 0u)) {
+            res->degraded = 1u;
+        }
+        return XM_OK;
     }
     /* 重复平方：半径按 2^r·r + r·r 的递推增长（与精确幂的包含半径同阶） */
     XmBall acc;
@@ -266,6 +299,9 @@ XmStatus XmVerify_BallPowInt(const XmBall* a, int32_t n, XmBall* out, XmCertResu
     acc.radius = 0.0;
     XmBall base = *a;
     int32_t k = n;
+    /* ★ 退化标志的**累加**（28 篇 D-107）：每一步内部乘法若走了兜底 ⇒ 最终结果
+     *   继承该兜底 ⇒ 逐步或起来 */
+    uint8_t degraded = 0u;
     while (k > 0) {
         if ((k & 1) != 0) {
             XmCertResult tmp = MakeCertResult();
@@ -273,6 +309,9 @@ XmStatus XmVerify_BallPowInt(const XmBall* a, int32_t n, XmBall* out, XmCertResu
             const XmStatus st = XmVerify_BallMul(&acc, &base, &prod, &tmp);
             if (st != XM_OK) {
                 return st;
+            }
+            if (tmp.degraded != 0u) {
+                degraded = 1u;
             }
             acc = prod;
         }
@@ -284,6 +323,9 @@ XmStatus XmVerify_BallPowInt(const XmBall* a, int32_t n, XmBall* out, XmCertResu
             if (st != XM_OK) {
                 return st;
             }
+            if (tmp.degraded != 0u) {
+                degraded = 1u;
+            }
             base = sq;
         }
     }
@@ -291,7 +333,7 @@ XmStatus XmVerify_BallPowInt(const XmBall* a, int32_t n, XmBall* out, XmCertResu
     XmSign sign = XM_SIGN_ANY;
     XmCert cert = XM_CERT_INCONCLUSIVE;
     ClassifyBall(acc, &sign, &cert);
-    WriteCertResult(res, cert, sign, 1u, 0u, 53u, acc.radius);
+    WriteCertResult(res, cert, sign, 1u, 0u, 53u, acc.radius, degraded);
     return XM_OK;
 }
 
