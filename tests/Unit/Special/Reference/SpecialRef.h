@@ -32,13 +32,23 @@
  *  依赖:   XMath/Special/Orthogonal.h（族枚举）
  *  导出:   xmref::ExpRef / LogRef / SinRef / CosRef / TanRef / AsinRef / AcosRef /
  *          AtanRef / Atan2Ref / SinhRef / CoshRef / TanhRef / PowRef / GammaRef /
- *          LGammaRef / GammaIncRef / ErfRef / ErfcRef / OrthoRef / UlpDistance
+ *          LGammaRef / GammaIncRef / ErfRef / ErfcRef / OrthoRef / UlpDistance /
+ *          UlpDistanceF32（f32 档的 ULP 距离）
+ *          与 f32 档参照：ExpRefF / LogRefF / SinRefF / CosRefF / GammaRefF /
+ *          LGammaRefF / GammaIncRefF / ErfRefF / ErfcRefF
  *  不变量: ① 全部参照值都是"正确舍入到 double"的值；② 参照侧不引用 XMath 的
  *          任何实现（零循环依赖）
  *  线程:   immutable（每次调用独立取用的 MPFR 变量）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O702：L7 特殊函数第二批 —— MPFR 参照）
+ *      2026-10-26  rev2  **f32 档的二次舍入档参照**（W-L7MP）：① 新增
+ *                         `ErfRefF` / `ErfcRefF`（MPFR 256 位**直接**舍入到
+ *                         float）⇒ erf / erfc 的 f32 档第一次有**不同源**的逐点
+ *                         参照（此前 f32 档只有 7 个入口有参照）；② 新增
+ *                         `UlpDistanceF32`（**f32 的 ULP 距离**）⇒ 「≤ 1 ulp32」
+ *                         这一档才能被**机械判定**（double 的 ULP 口径会把
+ *                         「差 1 个 f32 ulp」放大成约 2^29）。
  *============================================================================*/
 #ifndef XMATH_TESTS_UNIT_SPECIAL_REFERENCE_SPECIALREF_H
 #define XMATH_TESTS_UNIT_SPECIAL_REFERENCE_SPECIALREF_H
@@ -130,6 +140,15 @@ float LGammaRefF(float x);
 /// 正则化下不完全 Γ P(a,x) 的 MPFR 参照（f32 档）
 float GammaIncRefF(float a, float x);
 
+/// erf(x) 的 MPFR 参照（f32 档）
+/// @note **二次舍入档**：被测的 f32 档走「f64 → f32」二次舍入 ⇒ 与本参照
+///       （直接舍入到 float）**可以差 1 ulp32** ⇒ 判据是「ULP32 ≤ 1」而非逐位相等。
+float ErfRefF(float x);
+
+/// erfc(x) 的 MPFR 参照（f32 档）
+/// @note 同 `ErfRefF`：二次舍入档 ⇒ 判据是「ULP32 ≤ 1」。
+float ErfcRefF(float x);
+
 /// 正交多项式的 MPFR 参照（256 位前向三项递推，独立于被测的 Clenshaw 后向递推）
 /// @param[in] family 族（XmOrthoFamily）
 /// @param[in] n      阶数（n >= 0）
@@ -179,6 +198,14 @@ double OrthoTrueAbsErr(uint8_t family, int32_t n, const double* params, double x
 
 /// 两个 double 之间的 ULP 距离（IEEE-754 单调序键之差）
 int64_t UlpDistance(double a, double b);
+
+/// 两个 float 之间的 ULP 距离（**f32 档的 ULP**，IEEE-754 单调序键之差）
+/// @note **为什么必须另立一个 f32 版**：`UlpDistance` 是 **double** 的 ULP 距离 ⇒
+///       两个只差 1 个 f32 ulp 的 float，在 double 的 ULP 口径下相距约 2^29 ⇒
+///       拿它当 f32 的档位判据会把「差 1 个 f32 ulp」判成「差 5 亿个 ulp」。
+/// @note **口径**：单调序键（负数取反、按 IEEE-754 的「负零排在负有限之下」排序）
+///       ⇒ 跨零的相邻值（−0 与 +0）距离为 0。
+int64_t UlpDistanceF32(float a, float b);
 
 } /* namespace xmref */
 

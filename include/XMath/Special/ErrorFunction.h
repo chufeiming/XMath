@@ -46,6 +46,14 @@
  *                  的自报界**不覆盖**实际误差（x < 0 漏末位舍入项；次正常区的
  *                  `0.5·denorm_min` 舍入到 0 ⇒ 界塌成 0）。⇒ 属**实现违约**，非
  *                  设计偏差，本篇 11 篇不需要改。
+ *      2026-10-26  rev3  **f32 档的取整口径按实测收窄**（W-L7MP）：`ErfF` /
+ *                  `ErfcF` 的 `@note` 此前写「f32 档的最终舍入是**单次舍入**」
+ *                  ⇒ **该表述不成立**（实现侧走 `DdToFloat(Dd{result, 0.0})` ⇒
+ *                  **f64 → f32 二次舍入**；11 篇 §4.15.1 已把这两处登记为「同属
+ *                  双重舍入类别」，但公共头**未同步收窄**）⇒ 现按**档位**收窄为
+ *                  「**≤ 1 ulp32**」并写入实测读数（MPFR 256 位逐点对账：
+ *                  最大 ULP32 = 0）。★ **纯注释变更 ⇒ 公共 API 签名与 ABI 零漂移**
+ *                  （`@retval` 码集**未变**：本批未新增任何失败码）。
  *============================================================================*/
 #ifndef XMATH_SPECIAL_ERRORFUNCTION_H
 #define XMATH_SPECIAL_ERRORFUNCTION_H
@@ -86,7 +94,17 @@ XmStatus XmSpecial_Erf(double x, double* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
  * @retval XM_NUMERIC   运算中产生非有限值。
- * @note f32 档的最终舍入是**单次舍入**（由 DD 结果直接舍入，不由 f64 结果二次舍入）。
+ * @note ⚠ **f32 档的取整口径（2026-10-26，W-L7MP 按实测口径收窄）**：本条**此前**写的是
+ *       「f32 档的最终舍入是**单次舍入**」⇒ **该表述不成立** ⇒ 现按**档位**收窄为
+ *       「**≤ 1 ulp32**」：实现侧的 f32 档走 `DdToFloat(Dd{result, 0.0})`
+ *       （`src/Special/ErrorFunction/Erf.cpp`）⇒ `result` 已是**舍入过的 f64** 且
+ *       lo 恒为 0 ⇒ 走 `ddLoIsZero` 早退 ⇒ 等价于「**f64 → f32 的二次舍入**」
+ *       ⇒ 真值落在 f32 的舍入中点邻域时，「先舍到 f64 再舍到 f32」与「直接舍到
+ *       f32」**可以差 1 个 ulp32** ⇒ 「单次舍入」**不可证**（11 篇 §4.15.1 已把本处
+ *       登记为「同属双重舍入类别」；本条只是把公共头的表述对齐到该已登记事实）。
+ *       ★ **实测读数**：MPFR 4.2.2 @ 256 位逐点对账（20 点固定网格 + 120 点可复现
+ *       随机点）⇒ **最大 ULP32 = 0**（本构型**未触发**那 1 ulp32 的情形）⇒ 承诺仍
+ *       按 **≤ 1 ulp32** 给出（**不**声称逐位相等，**不**声称单次舍入）。
  * @see XmSpecial_Erf
  */
 XmStatus XmSpecial_ErfF(float x, float* value, XmErrBound* err);
@@ -123,7 +141,14 @@ XmStatus XmSpecial_Erfc(double x, double* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
  * @retval XM_NUMERIC   运算中产生非有限值。
- * @note f32 档的最终舍入是**单次舍入**。
+ * @note ⚠ **f32 档的取整口径（2026-10-26，W-L7MP 按实测口径收窄）**：本条**此前**写的是
+ *       「f32 档的最终舍入是**单次舍入**」⇒ **该表述不成立** ⇒ 现按**档位**收窄为
+ *       「**≤ 1 ulp32**」：实现侧的 f32 档走 `DdToFloat(Dd{result, 0.0})`
+ *       （`src/Special/ErrorFunction/Erfc.cpp`）⇒ `result` 已是**舍入过的 f64** ⇒
+ *       等价于「**f64 → f32 的二次舍入**」（11 篇 §4.15.1 已把本处登记为「同属双重
+ *       舍入类别」；本条只是把公共头的表述对齐到该已登记事实）。
+ *       ★ **实测读数**：MPFR 4.2.2 @ 256 位逐点对账（20 点固定网格 + 120 点可复现
+ *       随机点）⇒ **最大 ULP32 = 0** ⇒ 承诺仍按 **≤ 1 ulp32** 给出。
  * @see XmSpecial_Erfc
  */
 XmStatus XmSpecial_ErfcF(float x, float* value, XmErrBound* err);

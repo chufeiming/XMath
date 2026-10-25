@@ -44,6 +44,13 @@
  *                         `c.Near(what, effective, 0.0, +∞, "…须为有限非负量")`
  *                         ⇒ `|effective| <= +∞` **恒真** ⇒ 断言与它的 tolSrc
  *                         文本**自相矛盾** ⇒ 改为显式断言**有限且非负**。
+ *      2026-10-26  rev3 **f32 档的二次舍入档入账**（W-L7MP）：① 新增
+ *                         `CheckPointF32Ulp`：**ULP32 <= 1** 的档位判据（用
+ *                         **f32 的 ULP 距离**，不是 double 的）+ **自报界覆盖 MPFR
+ *                         实测真实误差**；② erf / erfc 的 f32 档纳入逐点对账
+ *                         （此前 f32 档只有 7 个入口有参照）；③ ULP32 统计改用
+ *                         `UlpDistanceF32`（旧版用 double 的 ULP 口径 ⇒ f32 的
+ *                         1 ulp 会被放大成约 2^29）；④ 套件输出**逐档**读数。
  *============================================================================*/
 #include "Framework/Case.h"
 #include "Framework/Runner.h"
@@ -221,6 +228,21 @@ bool IsExactFactorialArgF32(double x)
     return IsIntegralArg(x);
 }
 
+/// f32 档的逐入口 ULP32 偏差统计（**按入口各持一份**；就地更新；无文件作用域可变状态）
+/// @note **为什么要逐入口而不是只留一个总最大值**：交付报告必须**逐族**给出实测
+///       读数（"哪个入口差几个 ulp32"）⇒ 一个总最大值回答不了"是不是只有 erf 差"。
+struct F32TierStats {
+    UlpStats expS;
+    UlpStats logS;
+    UlpStats sinS;
+    UlpStats cosS;
+    UlpStats gammaS;
+    UlpStats lgammaS;
+    UlpStats gammaincS;
+    UlpStats erfS;
+    UlpStats erfcS;
+};
+
 /// f32 档的逐点对账：逐位相等 + 自报界口径
 /// @note **逐位相等**是 f32 档的正确舍入判据（11 篇 §4.15）：参照值由 MPFR 256 位
 ///       **直接**舍入到 float（`mpfr_get_flt(RNDN)`）⇒ 不存在双重舍入的歧义。
@@ -240,19 +262,55 @@ void CheckPointF32(xmt::Case& c, const char* what, float got, float ref, const X
     const double effective = EffectiveBound(eb, static_cast<double>(got));
     c.Check(std::isfinite(effective), "f32 档的有效上界有限");
     c.Check(effective >= 0.0, "f32 档的有效上界非负");
-    const double d = static_cast<double>(xmref::UlpDistance(static_cast<double>(got),
-                                                             static_cast<double>(ref)));
+    const double d = static_cast<double>(xmref::UlpDistanceF32(got, ref));
     if (d > stats.maxUlp) {
         stats.maxUlp = d;
         std::snprintf(stats.where, sizeof stats.where, "%s", what);
     }
 }
 
-/// f32 档的 7 个公共入口的逐点对账（W-N5c：修 `DdToFloat` 的单次舍入缺陷后，
+/// f32 档的**二次舍入档**（族级 ULP 档）逐点对账：**ULP32 <= tol**（不是逐位相等）
+/// @param[in] tol 该档的 ULP32 档位（21 篇 §4.4：逐族配置，禁全局常量）
+/// @note ★ **为什么这一档只能到「≤ 1 ulp32」而不是「单次舍入」**：f32 档的族级 ULP
+///       档入口（erf / erfc）实现侧走 `DdToFloat(Dd{result, 0.0})`
+///       （`src/Special/ErrorFunction/Erf.cpp` / `Erfc.cpp`）⇒ `result` 已是**舍入过
+///       的 f64** 且 lo 恒为 0 ⇒ 走 `ddLoIsZero` 早退 ⇒ 等价于「**f64 → f32 的
+///       二次舍入**」⇒ 真值落在 f32 的舍入中点邻域时，「先舍到 f64 再舍到 f32」与
+///       「直接舍到 f32」**可以差 1 个 ulp32** ⇒ 「单次舍入」承诺在该档**不成立**
+///       （11 篇 §4.15.1 已登记该事实；公共头的表述按档位收窄）。
+/// @note 另断言**自报界覆盖 MPFR 实测的真实误差**（把被测的 f32 值当**精确值**
+///       送进 MPFR 作差 ⇒ 得到的才是真实误差量级，而非"两个都正确舍入 ⇒ 差恒为 0"
+///       的空洞判据）。
+void CheckPointF32Ulp(xmt::Case& c, const char* what, float got, float ref, const XmErrBound& eb,
+                       UlpStats& stats, xmref::XmRefFamily fam, double x, int64_t tol)
+{
+    const int64_t d = xmref::UlpDistanceF32(got, ref);
+    c.Check(d <= tol, what);
+    const double halfUlp = HalfUlpF32(got);
+    c.Check(eb.abs >= halfUlp, "f32 档的自报界含末位舍入项（>= 0.5·ulp32）");
+    const double effective = EffectiveBound(eb, static_cast<double>(got));
+    c.Check(std::isfinite(effective), "f32 档的有效上界有限");
+    c.Check(effective >= 0.0, "f32 档的有效上界非负");
+    const double trueErr = xmref::TrueAbsErr(fam, x, 0.0, static_cast<double>(got));
+    c.Near("f32 档的自报界覆盖 MPFR 实测的真实误差", trueErr, 0.0, effective,
+           "D-22 有效上界 = max(err.abs, err.rel*|value|)；MPFR 256 位，向上取整");
+    if (static_cast<double>(d) > stats.maxUlp) {
+        stats.maxUlp = static_cast<double>(d);
+        std::snprintf(stats.where, sizeof stats.where, "%s", what);
+    }
+}
+
+/// f32 档的 9 个公共入口的逐点对账（W-N5c：修 `DdToFloat` 的单次舍入缺陷后，
 /// f32 档由"单次舍入"升级为**正确舍入** ⇒ 判据是逐位相等）
 /// @note 样本域**刻意避开**已登记的既有缺口（11 篇与交付报告）：sin/cos 的归约
 ///       有效域是 |x| <= 2^53；exp 的 f32 溢出门限约 88.7；Γ 的 f32 量程上限约 35。
-void RunF32Tier(xmt::Case& c, UlpStats& stats)
+/// @note ★ **本函数同时覆盖两档**（W-L7MP 补齐 A-172 的盲区）：
+///       ① **单次舍入档**（正确舍入档：exp / log / sin / cos；Γ 族三入口）：
+///          被测把**真 DD** 直接舍入到 f32 ⇒ 判据是**逐位相等**（ULP32 = 0）⇒
+///          七者的**合计**最大 ULP32 为 0 即蕴含**逐个**为 0；
+///       ② **二次舍入档**（族级 ULP 档：erf / erfc）：被测走 f64 → f32 的二次舍入
+///          ⇒ 判据是 **ULP32 ≤ 1**（**不能**声称单次舍入）⇒ 两者**各自**统计。
+void RunF32Tier(xmt::Case& c, UlpStats& stats, UlpStats& erfStats, UlpStats& erfcStats)
 {
     const float kGrid[] = {0.5f,   -0.5f,  0.25f,   1.0f,   -1.0f,   0.1f,    -0.1f,
                            3.0f,   -3.0f,  0.75f,   2.5f,   -2.5f,  1.0e-3f, -1.0e-3f,
@@ -296,6 +354,14 @@ void RunF32Tier(xmt::Case& c, UlpStats& stats)
             CheckPointF32(c, "GammaIncF 与 MPFR 正确舍入的 f32 逐位相同", v,
                           xmref::GammaIncRefF(2.0f, x), eb, stats);
         }
+        /* ★ 二次舍入档（族级 ULP 档）：erf / erfc 的 f32 档走 f64 → f32 ⇒ 判据是
+         *   「ULP32 ≤ 1」，**不是**逐位相等（11 篇 §4.15.1 已登记该事实）。 */
+        c.Status(XmSpecial_ErfF(x, &v, &eb), XM_OK, "ErfF 正常点成功");
+        CheckPointF32Ulp(c, "ErfF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::ErfRefF(x), eb,
+                         erfStats, xmref::XM_REF_ERF, static_cast<double>(x), 1);
+        c.Status(XmSpecial_ErfcF(x, &v, &eb), XM_OK, "ErfcF 正常点成功");
+        CheckPointF32Ulp(c, "ErfcF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::ErfcRefF(x), eb,
+                         erfcStats, xmref::XM_REF_ERFC, static_cast<double>(x), 1);
     }
 
     /* 可复现随机点集（splitmix64；与实现无关） */
@@ -331,6 +397,13 @@ void RunF32Tier(xmt::Case& c, UlpStats& stats)
             CheckPointF32(c, "GammaIncF 随机点与 MPFR 正确舍入的 f32 逐位相同", v,
                           xmref::GammaIncRefF(x, x), eb, stats);
         }
+        c.Status(XmSpecial_ErfF(x, &v, &eb), XM_OK, "ErfF 随机点成功");
+        CheckPointF32Ulp(c, "ErfF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                         xmref::ErfRefF(x), eb, erfStats, xmref::XM_REF_ERF, static_cast<double>(x), 1);
+        c.Status(XmSpecial_ErfcF(x, &v, &eb), XM_OK, "ErfcF 随机点成功");
+        CheckPointF32Ulp(c, "ErfcF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                         xmref::ErfcRefF(x), eb, erfcStats, xmref::XM_REF_ERFC,
+                         static_cast<double>(x), 1);
     }
 }
 
@@ -711,8 +784,18 @@ int XmTest_SpecialRef_F32_Run(void)
 {
     xmt::Case c;
     UlpStats stats;
-    RunF32Tier(c, stats);
-    std::printf("  [实测] f32 档最大 ULP 偏差 = %.0f @ %s\n", stats.maxUlp, stats.where);
+    UlpStats erfStats;
+    UlpStats erfcStats;
+    RunF32Tier(c, stats, erfStats, erfcStats);
+    /* ★ 两档分开报（交付报告要**逐族**读数，不能只报一个总最大值）：
+     *   ① 单次舍入档（exp / log / sin / cos / Γ / lΓ / Γinc）：逐位相等 ⇒ ULP32 = 0；
+     *   ② 二次舍入档（erf / erfc，f64 → f32）：判据是 ULP32 <= 1。 */
+    std::printf("  [实测] f32 单次舍入档（exp/log/sin/cos/Γ/lΓ/Γinc）最大 ULP32 = %.0f @ %s\n",
+                stats.maxUlp, stats.where);
+    std::printf("  [实测] f32 二次舍入档 ErfF 最大 ULP32 = %.0f @ %s\n", erfStats.maxUlp,
+                erfStats.where);
+    std::printf("  [实测] f32 二次舍入档 ErfcF 最大 ULP32 = %.0f @ %s\n", erfcStats.maxUlp,
+                erfcStats.where);
     return c.Report("SpecialRefF32");
 }
 
