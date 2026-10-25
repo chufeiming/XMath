@@ -438,7 +438,7 @@ XmStatus XmGpu_BatchApply(const XmGpuPolicy* policy, const double* in, int64_t c
 | `XM_GPU_DEVICE_LOST` 的可达路径 | 本版**无驱动** ⇒ 该码**只占号**（段内编号空间），**未在任何 `@retval` 中登记为承诺** |
 | `XM_GPU_FLAG_REDUCED_PRECISION` 的可达路径 | 本版**无降精度模式** ⇒ `effective` 恒为 `FULL` ⇒ 该分支**不可达**（已如实登记）|
 | GPU 路径的**性能与加速比** | 无 GPU 可测；§4.8 明写**不承诺加速比** |
-| `n > 1e6` 档的「逐块误差不随块数线性增长」专项判据 | 本版只实现系统性偏差子检查（`|mean(rel)| ≤ 4·std/sqrt(N)`），线性增长专项判据未实现 |
+| `n > 1e6` 档的「逐块误差不随块数线性增长」专项判据 | 本版只实现系统性偏差子检查（`\|mean(rel)\| ≤ 4·std/sqrt(N)`），线性增长专项判据未实现 |
 | 基准（`gpu-nd` 命名 + 报告头标注） | `bench/` **不是本层路权**（W-BENCH 波次负责）|
 
 ### 7.4 落地时对本篇提案的**收窄**（待负责人裁定）
