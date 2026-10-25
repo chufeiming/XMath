@@ -405,6 +405,22 @@ def _caliber_field(caliber: str, field: str) -> str:
     return ""
 
 
+def _build_tag(header: Sequence[str]) -> str:
+    """从报告头里取构建标识（`# XMathBench build=Release/GNU cpu=...`）。
+
+    用途：**跨构型不可比**（18 篇 §1.1：Dev 构型的耗时**不可作基线**）⇒
+    本次采样的构型与基线的构型不同 ⇒ 判「未跑」（退出码 2），而不是拿
+    Dev 的读数去比 Release 的基线（那会得到一片假红）。
+    """
+    for h in header:
+        if "XMathBench build=" not in h:
+            continue
+        for token in h.replace("#", " ").split():
+            if token.startswith("build="):
+                return token[len("build="):]
+    return ""
+
+
 def compare_suites(current: ParseResult, baseline: ParseResult,
                    threshold: float) -> Comparison:
     """逐套件比对当前集与基线（阈值语义 = 回退比例）。
@@ -684,6 +700,16 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
         lines.append("benchgate SKIPPED: %s" % msg)
         lines.append("              口径不一致 ⇒ 本次判定无效（未跑不等于通过）")
         return GateResult(EXIT_SKIP, "口径不一致（未跑）", lines,
+                          Comparison([], [], [], [], []), reasons + [msg])
+    # ★ **构型闸门**：Dev 构型的耗时不可作基线（18 篇 §1.1）⇒ 构型不同 ⇒ 判未跑。
+    base_build = _build_tag(baseline.header)
+    cur_build = _build_tag(current.header)
+    if base_build and cur_build and base_build != cur_build:
+        msg = "构型不一致：基线 build=%s，本次 build=%s ⇒ 跨构型读数不可比" % (
+            base_build, cur_build)
+        lines.append("benchgate SKIPPED: %s" % msg)
+        lines.append("              性能基线只由 release 构型产出（18 篇 §1.1）")
+        return GateResult(EXIT_SKIP, "构型不一致（未跑）", lines,
                           Comparison([], [], [], [], []), reasons + [msg])
     if baseline.caliber:
         lines.append("benchgate: 口径   基线 %s" % baseline.caliber)
@@ -1105,6 +1131,17 @@ def selftest(root: str) -> int:
                        "B-01 | exp_scalar | 100.0 | ns"])
         r = evaluate_gate(ntmp, cbase, [ccur], 0.15, False, ntmp)
         case("BG29", "测量口径不一致（agg 不同）⇒ 退出码 2（不拿不可比的数字比）",
+             r.exit_code == EXIT_SKIP, r.verdict_line)
+
+        # BG30 构型闸门：基线 build=Release/GNU，本次 build=Dev/GNU ⇒ 退出码 2
+        bbase = _write(os.path.join(ntmp, "bbase.txt"),
+                       ["# XMathBench build=Release/GNU cpu=x cores=16 freq=undeclared membw=undeclared",
+                        "B-01 | exp_scalar | 100.0 | ns"])
+        bcur = _write(os.path.join(ntmp, "bcur.txt"),
+                      ["# XMathBench build=Dev/GNU cpu=x cores=16 freq=undeclared membw=undeclared",
+                       "B-01 | exp_scalar | 100.0 | ns"])
+        r = evaluate_gate(ntmp, bbase, [bcur], 0.15, False, ntmp)
+        case("BG30", "构型不一致（Dev vs Release）⇒ 退出码 2（跨构型不可比）",
              r.exit_code == EXIT_SKIP, r.verdict_line)
 
     failed = [c for c in cases if not c[2]]
