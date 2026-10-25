@@ -56,6 +56,12 @@
  *      2026-10-24  rev4  增补 **D-72 零值 cert 档位**用例组（`RunF64CertTier`）：
  *                         零值 ⇒ EXACT（03 篇 §3.1「上界为 0 ⇒ 可判定为精确」）、
  *                         非零值 ⇒ BOUNDED、失败路径三出参**打包逐字节**守值
+ *      2026-10-25  rev5  W-N6c：补 **§3.1 回归锚**（26 篇 A-171 的 L2 一条）：
+ *                         `XmSym_ExportXsx` 的 `XM_OOM` 路径 ⇒ `buf` / `*len`
+ *                         **逐字节**保持调用方原值（无半截文档）。注入器增补
+ *                         **「第几次分配请求失败」**一维（「全部失败」只命中最早的
+ *                         分配点 ⇒ 命中不到末尾那一次，而末尾那一次正是**写序**）。
+ *                         **断言数净增，零删除**
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -158,18 +164,28 @@ private:
 struct AllocPolicy {
     bool   failAll;   ///< true = 任何分配都失败
     size_t failAbove; ///< > 此字节数的分配失败（`failAll` 为 false 时生效）
+    size_t allocCount;///< 注入期间已发生的分配请求次数（**含** realloc；释放不计）
+    size_t failAt;    ///< 第几次分配请求失败（0 = 不按次数失败；W-N6c 增补）
 };
 
 /// 注入的分配器：释放路径**照常放行**，否则按策略放行 / 失败
 void* TestAlloc(void* ptr, size_t size, void* user)
 {
-    const AllocPolicy* pol = static_cast<const AllocPolicy*>(user);
+    AllocPolicy* pol = static_cast<AllocPolicy*>(user);
     if (size == 0u) {
         std::free(ptr);
         return nullptr;
     }
-    if ((pol != nullptr) && (pol->failAll || (size > pol->failAbove))) {
-        return nullptr;
+    if (pol != nullptr) {
+        ++pol->allocCount;
+        if (pol->failAll || (size > pol->failAbove)) {
+            return nullptr;
+        }
+        /* ★ W-N6c：按**次序**注入失败点（「全部失败」只命中最早的分配点，
+         *   命中不到末尾那一次 ⇒ 而末尾那一次正是要钉的**写序**）。 */
+        if ((pol->failAt != 0u) && (pol->allocCount == pol->failAt)) {
+            return nullptr;
+        }
     }
     if (ptr != nullptr) {
         return std::realloc(ptr, size);
@@ -1651,7 +1667,7 @@ void RunAllocFailure(xmt::Case& c)
          * （`MakeRat` 返回 NULL ⇒ 后续调用只会得到 XM_BAD_PARAM，测不到 XM_OOM） */
         XmRational third = MakeRat(1, 3);
         c.Check(third != nullptr, "注入前：有理数造好（注入后无法再造）");
-        AllocPolicy policy{true, static_cast<size_t>(-1)};
+        AllocPolicy policy{true, static_cast<size_t>(-1), 0u, 0u};
         AllocGuard guard(policy);
 
         /* 对照：确实会分配的路径在同一次注入下必须失败 ⇒ 证明注入**生效** */
@@ -1675,6 +1691,69 @@ void RunAllocFailure(xmt::Case& c)
         XmSym_Release(e);
         XmRational_Release(third);
     }
+}
+
+/// §3.1 回归锚（W-N6c；26 篇 A-171 的 L2 一条）：`XmSym_ExportXsx` 的 `XM_OOM`
+/// 失败路径**不得**改写 `buf` 与 `*len`（22 篇 §3.1 通则；`XM_OOM` **不属** E1
+/// 「写需求数」/ E2「唯一诊断出参」两处例外）。
+/// ★ 手法：注入分配器 ⇒ **逐个分配失败点扫描** ⇒ 每个失败点都必须
+///   「返回 XM_OOM 且 `buf` / `*len` 逐字节保持调用方原值」。
+void RunExportXsxOomAnchor(xmt::Case& c)
+{
+    /* 输入必须在**默认分配器**下建好（注入后连输入都造不出来） */
+    XmRational third = MakeRat(1, 3);
+    XmSymExpr e = nullptr;
+    c.Status(XmSym_Const(third, &e), XM_OK, "OOM 锚：常量表达式构造成功（注入前的输入）");
+    if ((third == nullptr) || (e == nullptr)) {
+        return; /* 输入没造出来 ⇒ 后续断言无意义（下面的 c.Check 会报红） */
+    }
+
+    /* ① 计数趟：成功一次 ⇒ 得到本次调用的分配请求总数（= 扫描范围） */
+    size_t total = 0u;
+    size_t need = 0u;
+    {
+        AllocPolicy policy{false, static_cast<size_t>(-1), 0u, 0u};
+        AllocGuard guard(policy);
+        c.Status(XmSym_ExportXsx(e, nullptr, 0u, &need), XM_OK, "OOM 锚：容量查询成功");
+        std::vector<char> probe(need + 1u, '\0');
+        size_t got = 0u;
+        c.Status(XmSym_ExportXsx(e, probe.data(), probe.size(), &got), XM_OK,
+                 "OOM 锚：计数趟（分配器不失败）成功");
+        total = policy.allocCount;
+    }
+    c.Check(total > 0u, "OOM 锚：计数趟确实发生了分配请求（否则扫描是空转）");
+
+    /* ② 扫描趟：每个分配失败点都必须「XM_OOM + `buf` / `*len` 逐字节未动」 */
+    size_t hit = 0u;
+    for (size_t n = 1u; n <= total; ++n) {
+        AllocPolicy policy{false, static_cast<size_t>(-1), 0u, n};
+        AllocGuard guard(policy);
+        std::vector<char> buf(need + 8u, '\0');
+        FillSentinel(buf.data(), buf.size());
+        size_t got = 0u;
+        FillSentinel(&got, sizeof got);
+        std::vector<char> snapBuf(buf.size(), '\0');
+        std::memcpy(snapBuf.data(), buf.data(), buf.size());
+        unsigned char snapLen[sizeof(size_t)];
+        std::memcpy(snapLen, &got, sizeof snapLen);
+        const XmStatus st = XmSym_ExportXsx(e, buf.data(), buf.size(), &got);
+        if (st == XM_OOM) {
+            ++hit;
+            char msg[420];
+            std::snprintf(msg, sizeof msg,
+                          "%s [tolSrc: 出参逐字节相等（无容差；整数/位精确比较）；来源等级：本仓契约 22 篇 §3.1]",
+                          "ExportXsx 的 XM_OOM 路径：buf 逐字节未被改动（无半截文档）");
+            c.Check(SameBytes(snapBuf.data(), buf.data(), buf.size()), msg);
+            std::snprintf(msg, sizeof msg,
+                          "%s [tolSrc: 出参逐字节相等（无容差；整数/位精确比较）；来源等级：本仓契约 22 篇 §3.1]",
+                          "ExportXsx 的 XM_OOM 路径：*len 逐字节未被改动");
+            c.Check(SameBytes(snapLen, &got, sizeof snapLen), msg);
+        }
+    }
+    c.Check(hit > 0u, "OOM 锚：ExportXsx 的扫描**真的**触发了 XM_OOM（非空转）");
+
+    XmSym_Release(e);
+    XmRational_Release(third);
 }
 
 /// 释放语义：NULL 安全与幂等
@@ -1898,6 +1977,7 @@ extern "C" int XmTest_Symbolic_Run(void)
     RunXsxMalformed(c);
     RunTwoStage(c);
     RunAllocFailure(c);
+    RunExportXsxOomAnchor(c);
     RunRelease(c);
     RunStructure(c);
     /* 守恒守卫**必须最后跑**：它要覆盖前面每一个用例组留下的节点 */
