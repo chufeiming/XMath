@@ -45,6 +45,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# ⚠ 自检**不落 `__pycache__`**（源码树清洁）⇒ 在 import 之前关掉字节码缓存写入。
+sys.dont_write_bytecode = True
 
 import xmath  # noqa: E402
 from xmath import _core, coverage  # noqa: E402
