@@ -35,16 +35,33 @@
  *      非零元位置逐位相同；目标每行的列索引**严格升序**（`dst->sorted = 1`）——
  *      带状按行递增扫描天然升序；块稀疏靠"块行内块列索引严格升序 + 块列区间
  *      互不相交"保证升序（`XmSparse_ValidateBsr` 已把这条钉死）。
+ *
+ *      **R7 查询入口也必须「先算、后写」**：两个 `Ask` 入口是**纯查询**（不分配
+ *      目标缓冲），但它们后面都有一段**可能失败**的字节数估算（`TargetBytes` →
+ *      `CheckedBytes` 的乘积溢出判 `XM_BAD_PARAM`）。公共头写明「`requiredNnz`
+ *      失败时不写」（22 篇 §3.1）⇒ ⇒ 两个出参**必须**排在**最后一个失败点之后**。
+ *      此前实现先把 `*requiredNnz` 写掉、再做可能失败的估算 ⇒ 失败路径已改写
+ *      出参 ⇒ 与公共头的承诺相悖（**既有缺陷**，本波由 W-N5h 全层扫描发现、
+ *      负责人订正）。行指针字节数只依赖行数与索引宽度 ⇒ **提前判定**，把"先跑完
+ *      `BandNnz` / `BsrNnz` 再判溢出"变成"先判溢出"（状态码不变，只是快判）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、core/precision、sparse/formats
  *  导出:   XmSparse_BandToCsrAsk、XmSparse_BandToCsr、XmSparse_BsrToCsrAsk、
  *          XmSparse_BsrToCsr
  *  不变量: ① 成功时目标 CSR 的元素与源元素逐元素位模式相等；② 失败路径不写任何
  *          出参（`XM_OVERFLOW` 写需求数除外）；③ 带状 → CSR 的 nnz == 带内位置数；
- *          ④ 块稀疏 → CSR 的 nnz == 已存块覆盖的逻辑位置数；⑤ 目标每行列索引升序
+ *          ④ 块稀疏 → CSR 的 nnz == 已存块覆盖的逻辑位置数；⑤ 目标每行列索引升序；
+ *          ⑥ 查询入口失败时两个需求数出参都不写
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  两个 `Ask` 入口失败路径订正：把**可能失败**的字节数估算
+ *                        （`TargetBytes` → `CheckedBytes` 乘积溢出判 `XM_BAD_PARAM`）
+ *                        提到写调用方出参**之前** ⇒ 失败时 `requiredNnz` /
+ *                        `requiredBytes` **一个字节都不写**（22 篇 §3.1；公共头本就
+ *                        写明「失败时不写」⇒ 此前是**实现与承诺相悖**）；并把行指针
+ *                        字节数的溢出判定**提前**到带内位置数遍历之前（状态码不变，
+ *                        公共面零变更 ⇒ 无 ABI 影响）。
  *      2026-10-24  rev1  初版（L4 第三波：带状 / 块稀疏 → CSR 格式转换）
  *============================================================================*/
 #include "XMath/Core/Precision.h"
@@ -260,21 +277,43 @@ XmStatus XmSparse_BandToCsrAsk(const XmSparseBand* b, XmIndexType type, int64_t*
     if (b->rows == INT64_MAX) {
         return XM_BAD_PARAM;      // 行指针长度 rows + 1 会溢出
     }
+    const int64_t width = xm::sparse::IndexWidth(type);
+
+    // ── 阶段一：完成**全部可能失败**的计算（此时两个出参一个字节都没写）────
+    // 公共头写明「`requiredNnz` 失败时不写」（22 篇 §3.1：除 `XM_OVERFLOW` 写需求数
+    // 外，其余失败一律不写）⇒ ⇒ 出参**必须**排在**最后一个失败点之后**。
+    // （原实现先把 `*requiredNnz` 写掉、再做可能失败的 `TargetBytes` ⇒
+    //   `CheckedBytes` 的乘积溢出判 `XM_BAD_PARAM` 时，失败路径已改写出参。）
+    //
+    // 行指针的字节数只依赖 `rows` 与索引宽度 ⇒ **提前判定**：否则 `rows` 极大时
+    // 要先跑完 `BandNnz` 的 `rows` 轮（≈ INT64_MAX/8 ⇒ 1.15e18 轮）才判得出
+    // 乘积溢出。提前判的**状态码与原路径完全相同**（`XM_BAD_PARAM`）⇒ 公共面
+    // 零变更；副作用只是把「慢判」变成「快判」。
+    int64_t bytes = 0;
+    if (requiredBytes != nullptr) {
+        int64_t outerBytes = 0;
+        const XmStatus ost = xm::sparse::CheckedBytes(b->rows + 1, width, &outerBytes);
+        if (!XM_SUCCEEDED(ost)) {
+            return ost;   // 失败：两个出参一个字节都不写
+        }
+    }
     int64_t nnz = 0;
     const XmStatus nst = BandNnz(b->rows, b->cols, b->lower, b->upper, &nnz);
     if (!XM_SUCCEEDED(nst)) {
         return nst;
     }
+    if (requiredBytes != nullptr) {
+        const XmStatus bst = TargetBytes(b->rows + 1, nnz, width, &bytes);
+        if (!XM_SUCCEEDED(bst)) {
+            return bst;
+        }
+    }
+
+    // ── 阶段二：写调用方出参（此后不再有失败点）────────────────────────────
     *requiredNnz = nnz;
-    if (requiredBytes == nullptr) {
-        return XM_OK;
+    if (requiredBytes != nullptr) {
+        *requiredBytes = bytes;
     }
-    int64_t bytes = 0;
-    const XmStatus bst = TargetBytes(b->rows + 1, nnz, xm::sparse::IndexWidth(type), &bytes);
-    if (!XM_SUCCEEDED(bst)) {
-        return bst;
-    }
-    *requiredBytes = bytes;
     return XM_OK;
 }
 
@@ -362,22 +401,40 @@ XmStatus XmSparse_BsrToCsrAsk(const XmSparseBsr* b, XmIndexType type, int64_t* r
     if (b->logicalRows == INT64_MAX) {
         return XM_BAD_PARAM;      // 行指针长度 logicalRows + 1 会溢出
     }
+    const int64_t width = xm::sparse::IndexWidth(type);
+
+    // ── 阶段一：完成**全部可能失败**的计算（此时两个出参一个字节都没写）────
+    // 公共头写明「`requiredNnz` 失败时不写」（22 篇 §3.1）⇒ ⇒ 出参必须排在
+    // **最后一个失败点之后**。（原实现先把 `*requiredNnz` 写掉、再做可能失败的
+    // `TargetBytes` ⇒ 乘积溢出判 `XM_BAD_PARAM` 时失败路径已改写出参。）
+    //
+    // 行指针的字节数只依赖 `logicalRows` 与索引宽度 ⇒ 提前判定（同带状段：把
+    // "先跑完 `BsrNnz` 再判溢出"变成"先判溢出"）⇒ 状态码不变，公共面零变更。
+    int64_t bytes = 0;
+    if (requiredBytes != nullptr) {
+        int64_t outerBytes = 0;
+        const XmStatus ost = xm::sparse::CheckedBytes(b->logicalRows + 1, width, &outerBytes);
+        if (!XM_SUCCEEDED(ost)) {
+            return ost;   // 失败：两个出参一个字节都不写
+        }
+    }
     int64_t nnz = 0;
     const XmStatus nst = BsrNnz(*b, &nnz);
     if (!XM_SUCCEEDED(nst)) {
         return nst;
     }
+    if (requiredBytes != nullptr) {
+        const XmStatus bst = TargetBytes(b->logicalRows + 1, nnz, width, &bytes);
+        if (!XM_SUCCEEDED(bst)) {
+            return bst;
+        }
+    }
+
+    // ── 阶段二：写调用方出参（此后不再有失败点）────────────────────────────
     *requiredNnz = nnz;
-    if (requiredBytes == nullptr) {
-        return XM_OK;
+    if (requiredBytes != nullptr) {
+        *requiredBytes = bytes;
     }
-    int64_t bytes = 0;
-    const XmStatus bst = TargetBytes(b->logicalRows + 1, nnz, xm::sparse::IndexWidth(type),
-                                     &bytes);
-    if (!XM_SUCCEEDED(bst)) {
-        return bst;
-    }
-    *requiredBytes = bytes;
     return XM_OK;
 }
 

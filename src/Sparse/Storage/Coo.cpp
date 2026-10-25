@@ -19,15 +19,29 @@
  *
  *      **R3 装配是全成功或全不写**：三通累加在私有缓冲完成，成功后一次提交
  *      （08 篇 §5「事务性」）⇒ 失败时目标 CSR 保持调用方原值。
+ *
+ *      **R4 查询入口也必须「先算、后写」**：`XmSparse_AssembleAsk` 是**纯查询**
+ *      （不分配目标缓冲），但它后面有一段**可能失败**的字节数估算（`CheckedBytes`
+ *      的乘积溢出判 `XM_BAD_PARAM`）。公共头写明「`requiredNnz` 失败时不写」
+ *      （22 篇 §3.1：除 `XM_OVERFLOW` 写需求数外，其余失败一律不写）⇒ ⇒ 两个出参
+ *      **必须**排在**最后一个失败点之后**。此前实现先把 `*requiredNnz` 写掉、再做
+ *      可能失败的估算 ⇒ 失败路径已改写出参 ⇒ 与公共头的承诺相悖（**既有缺陷**，
+ *      本波由 W-N5h 全层扫描发现、负责人订正）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、sparse/formats
  *  导出:   XmSparse_CooAlloc、XmSparse_CooFree、XmSparse_CooAllocValues、
  *          XmSparse_AssembleAsk、XmSparse_Assemble、XmSparse_CsrToCoo
  *  不变量: ① 同一 COO 两次装配结果逐位相同；② 输出 CSR 每行的列索引严格升序；
- *          ③ 失败时目标矩阵不被写入
+ *          ③ 失败时目标矩阵不被写入；④ 查询入口失败时两个需求数出参都不写
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  `XmSparse_AssembleAsk` 失败路径订正：把**可能失败**的字节数
+ *                        估算（`CheckedBytes` 乘积溢出判 `XM_BAD_PARAM`）提到写调用方
+ *                        出参**之前** ⇒ 失败时 `requiredNnz` / `requiredBytes`
+ *                        **一个字节都不写**（22 篇 §3.1；公共头本就写明「失败时不写」
+ *                        ⇒ 此前是**实现与承诺相悖**）。**公共面零变更**（签名 / 稳定级 /
+ *                        失败码集合均未动）⇒ 无 ABI 影响。
  *      2026-10-21  rev1  初版（L4-T1：L4 稀疏与图层第一批 —— 装配与 COO）
  *============================================================================*/
 #include "XMath/Sparse/Formats.h"
@@ -254,29 +268,38 @@ XmStatus XmSparse_AssembleAsk(const XmSparseCoo* coo, int64_t rows, int64_t cols
         return st;
     }
     const int64_t groups = CountGroups(list, coo->nnz);
-    *requiredNnz        = groups;
-    if (requiredBytes == nullptr) {
-        return XM_OK;
-    }
+
+    // ── 阶段一：完成**全部可能失败**的计算（此时两个出参一个字节都没写）────
+    // 公共头写明「`requiredNnz` 失败时不写」（22 篇 §3.1：除 `XM_OVERFLOW` 写需求数
+    // 外，其余失败一律不写）⇒ ⇒ 出参**必须**排在**最后一个失败点之后**。
+    // （原实现先把 `*requiredNnz` 写掉、再做可能失败的字节数估算 ⇒
+    //   `CheckedBytes` 的乘积溢出判 `XM_BAD_PARAM` 时，失败路径已改写出参。）
     int64_t bytes = 0;
-    const XmStatus st2 = xm::sparse::CheckedBytes(rows + 1, 8, &bytes);
-    if (!XM_SUCCEEDED(st2)) {
-        return st2;
-    }
-    int64_t part = 0;
-    const XmStatus st3 = xm::sparse::CheckedBytes(groups, 8, &part);
-    if (!XM_SUCCEEDED(st3)) {
-        return st3;
-    }
-    bytes += part;
-    if (coo->values != nullptr) {
-        const XmStatus st4 = xm::sparse::CheckedBytes(groups, 8, &part);
-        if (!XM_SUCCEEDED(st4)) {
-            return st4;
+    if (requiredBytes != nullptr) {
+        const XmStatus st2 = xm::sparse::CheckedBytes(rows + 1, 8, &bytes);
+        if (!XM_SUCCEEDED(st2)) {
+            return st2;
+        }
+        int64_t part = 0;
+        const XmStatus st3 = xm::sparse::CheckedBytes(groups, 8, &part);
+        if (!XM_SUCCEEDED(st3)) {
+            return st3;
         }
         bytes += part;
+        if (coo->values != nullptr) {
+            const XmStatus st4 = xm::sparse::CheckedBytes(groups, 8, &part);
+            if (!XM_SUCCEEDED(st4)) {
+                return st4;
+            }
+            bytes += part;
+        }
     }
-    *requiredBytes = bytes;
+
+    // ── 阶段二：写调用方出参（此后不再有失败点）────────────────────────────
+    *requiredNnz = groups;
+    if (requiredBytes != nullptr) {
+        *requiredBytes = bytes;
+    }
     return XM_OK;
 }
 

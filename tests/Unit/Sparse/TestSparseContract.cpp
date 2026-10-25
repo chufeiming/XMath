@@ -37,16 +37,31 @@
  *      `TestNumberTheoryAllocFailure` 同一手法）；⚠ 分配器是**进程级**写 ⇒
  *      用 RAII 守卫**无条件还原**（失败路径也不留脏状态）；⚠ 输入图必须在
  *      **默认分配器**下建好（注入后连构图都会失败）。
+ *
+ *      **R6 Ask 族用"极大维度"而不是"注入分配器"**：三个 `Ask` 入口的失败路径是
+ *      「目标侧字节数估算的乘积溢出」⇒ 需要 `> INT64_MAX/8` 量级的维度；而该维度
+ *      是**纯 `int64_t` 参数** ⇒ **零内存开销**即可构造（空 COO / 空带 / 无已存块
+ *      三种结构都不分配矩阵数据）⇒ 失败路径**廉价可达**、**无需任何注入设施**。
+ *      ⚠ 与 R5 的分工：R5 管"分配失败"这条路径（要注入），R6 管"维度溢出"这条
+ *      路径（**不要**注入——注入会让入口在更早的分配点就失败，反而测不到本条）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Core/{Mem,Precision,Status}.h、
  *          XMath/Sparse/{Formats,Graph,Ordering,Path,Solver,Status}.h
  *  导出:   XmTest_SparseContract_Run
  *  不变量: ① 失败路径不写任何出参（XM_OVERFLOW 写需求数除外）；② 求解器四类
  *          失败语义映射到本层段码且两两可区分；③ 公共头与层内源码零后端命中；
- *          ④ 注入的分配器**必被还原**（RAII 守卫无条件还原）
+ *          ④ 注入的分配器**必被还原**（RAII 守卫无条件还原）；⑤ 三个 `Ask` 入口
+ *          的失败路径上两个需求数出参**逐字节保持哨兵**
  *  线程:   单线程（测试工具；`XmMem_SetAllocator` 是进程级写 ⇒ 不得并行）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev4  新增 **Ask 族失败契约**断言组（`XmSparse_AssembleAsk` /
+ *                      `XmSparse_BandToCsrAsk` / `XmSparse_BsrToCsrAsk`）：用**触发
+ *                      乘积溢出的最小维度**（`INT64_MAX/8` ⇒ `(rows+1)*8 = INT64_MAX+1`，
+ *                      纯 `int64_t` 参数 ⇒ 零内存开销）触发字节数估算溢出 ⇒ 断言
+ *                      `XM_BAD_PARAM` 且两个需求数出参**逐字节保持哨兵**（22 篇 §3.1）；
+ *                      每条附**阴性对照**（正常输入 ⇒ 成功且出参写齐）⇒ 证明写路径
+ *                      本身是通的。
  *      2026-10-24  rev2  最短路族两条入口加 `XmErrBound* err` 出参（**必填**）：
  *                      失败路径断言"误差界出参逐字节未变"；新增"err 为空 ⇒ 坏参数"
  *      2026-10-25  rev3  新增**分配失败**断言（`XmSparse_GraphDegrees`）：注入
@@ -445,6 +460,135 @@ void RunStorageContract(xmt::Case& c)
         XmSparse_MatrixFree(&csc);
         XmSparse_CooFree(&coo);
         XmSparse_MatrixFree(&src);
+    }
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Ask 族的失败契约（22 篇 §3.1「失败不写出参」的运行时断言锚）
+// ───────────────────────────────────────────────────────────────────────────
+
+/// 触发「目标侧字节数估算的乘积溢出」的**最小**维度（`INT64_MAX / 8`）
+/// @note `(rows + 1) * 8 = (INT64_MAX/8 + 1) * 8 = INT64_MAX + 1`
+///       ⇒ `CheckedBytes` 的乘积溢出判 `XM_BAD_PARAM`。
+/// @note 取**最小**值（而不是更大的整数）⇒ 带状那条在**修前实现**上要遍历的
+///       轮数最少（`BandNnz` 跑 `rows` 轮）⇒ 量具自证可在任务时限内跑完。
+/// @note 这是**纯 `int64_t` 参数** ⇒ 构造**零内存开销**：空 COO（装配）、空带
+///       （带状）、无已存块（块稀疏）三种构造都不分配任何矩阵数据 ⇒ 失败路径
+///       **可在单元测试内廉价触发**（不必注入分配器、也不必真造天文数字内存）。
+constexpr int64_t kHugeDim = 1152921504606846975LL;   // = INT64_MAX / 8
+
+/// 三个 `Ask` 入口的失败路径：**需求数出参与字节数出参都逐字节保持哨兵**
+/// @note 判据来源：22 篇 §3.1「失败不写出参」（除 `XM_OVERFLOW` 写需求数外，
+///       其余失败一律不写）；公共头 `Formats.h` 的三处 `@param[out] requiredNnz
+///       …（失败时不写）` 即是这条承诺的公共面。
+/// @note **失败码集合未变**（三条路径都是 `XM_BAD_PARAM`）⇒ 本组断言只盯出参
+///       守值，不新增失败码。
+/// @note 断言是**整数逐字节精确比对**（`int64_t` 无填充 ⇒ 等价于逐字节比对）
+///       ⇒ 容差恒为 0；判据来源内嵌在失败文本里（L1 套件的 `tolSrc` 内嵌写法）。
+void RunAskOutParamContract(xmt::Case& c)
+{
+    // ── XmSparse_AssembleAsk：行数极大 ⇒ 行指针字节数溢出 ────────────────
+    {
+        XmSparseCoo coo = {};
+        c.Status(XmSparse_CooAlloc(&coo, 0, XM_INDEX_I64), XM_OK, "空 COO 分配成功（零分配）");
+        int64_t reqNnz  = kSentinelI64;
+        int64_t reqByte = kSentinelI64;
+        c.Status(XmSparse_AssembleAsk(&coo, kHugeDim, kHugeDim, &reqNnz, &reqByte), XM_BAD_PARAM,
+                 "AssembleAsk 行数极大（行指针字节数估算溢出）判坏参数");
+        c.Check(reqNnz == kSentinelI64,
+                "[tolSrc: 22 篇 §3.1 失败不写出参] XM_BAD_PARAM 时 AssembleAsk 不写需求数出参");
+        c.Check(reqByte == kSentinelI64,
+                "[tolSrc: 22 篇 §3.1 失败不写出参] XM_BAD_PARAM 时 AssembleAsk 不写字节数出参");
+
+        // 阴性对照：正常维度 ⇒ 成功且两个出参都写齐（证明写路径本身是通的）
+        int64_t okNnz  = kSentinelI64;
+        int64_t okByte = kSentinelI64;
+        c.Status(XmSparse_AssembleAsk(&coo, 4, 4, &okNnz, &okByte), XM_OK,
+                 "AssembleAsk 正常维度成功（阴性对照）");
+        c.Check(okNnz == 0, "[tolSrc: 空 COO ⇒ 去重后 0 个非零元] AssembleAsk 成功时写需求数");
+        c.Check(okByte == 40, "[tolSrc: (rows+1)*8 = 5*8 = 40，空 COO 不含值段] AssembleAsk 成功时写字节数");
+        XmSparse_CooFree(&coo);
+    }
+
+    // ── XmSparse_BandToCsrAsk：行数极大 ⇒ 行指针字节数溢出 ────────────────
+    {
+        // 空带（cols == 0 ⇒ 带缓冲为空 ⇒ data 必须为 NULL；ld 只需 >= 1）
+        XmSparseBand band = {};
+        band.structSize = sizeof(XmSparseBand);
+        band.rows       = kHugeDim;
+        band.cols       = 0;
+        band.lower      = 0;
+        band.upper      = 0;
+        band.ld         = 1;
+        band.data       = nullptr;
+        band.dataOwned  = 0;
+        int64_t reqNnz  = kSentinelI64;
+        int64_t reqByte = kSentinelI64;
+        c.Status(XmSparse_BandToCsrAsk(&band, XM_INDEX_I64, &reqNnz, &reqByte), XM_BAD_PARAM,
+                 "BandToCsrAsk 行数极大（行指针字节数估算溢出）判坏参数");
+        c.Check(reqNnz == kSentinelI64,
+                "[tolSrc: 22 篇 §3.1 失败不写出参] XM_BAD_PARAM 时 BandToCsrAsk 不写需求数出参");
+        c.Check(reqByte == kSentinelI64,
+                "[tolSrc: 22 篇 §3.1 失败不写出参] XM_BAD_PARAM 时 BandToCsrAsk 不写字节数出参");
+
+        // 阴性对照：正常带状 ⇒ 成功且两个出参都写齐
+        XmSparseBand okBand = {};
+        c.Status(XmSparse_BandAlloc(&okBand, 3, 3, 0, 0), XM_OK, "正常带状分配成功（阴性对照）");
+        int64_t okNnz  = kSentinelI64;
+        int64_t okByte = kSentinelI64;
+        c.Status(XmSparse_BandToCsrAsk(&okBand, XM_INDEX_I64, &okNnz, &okByte), XM_OK,
+                 "BandToCsrAsk 正常带状成功（阴性对照）");
+        c.Check(okNnz == 3, "[tolSrc: 3x3 对角带 ⇒ 3 个带内位置] BandToCsrAsk 成功时写需求数");
+        c.Check(okByte == 80, "[tolSrc: (rows+1)*8 + nnz*8 + nnz*8 = 32+24+24 = 80] BandToCsrAsk 成功时写字节数");
+        XmSparse_BandFree(&okBand);
+    }
+
+    // ── XmSparse_BsrToCsrAsk：逻辑行数极大 ⇒ 行指针字节数溢出 ────────────
+    {
+        // 块行高 = 逻辑行数 ⇒ 块行数 = 1 ⇒ 块行指针只要 2 项；无已存块 ⇒ 块数据缓冲为空
+        XmIndexArray bsRow = {};
+        c.Status(XmSparse_IndexArrayAlloc(&bsRow, 2, XM_INDEX_I64), XM_OK, "BSR 块行指针分配成功");
+        XmIndexArray bsCol = {};
+        c.Status(XmSparse_IndexArrayAlloc(&bsCol, 0, XM_INDEX_I64), XM_OK, "BSR 块列索引分配成功");
+        XmSparseBsr bsr = {};
+        bsr.structSize      = sizeof(XmSparseBsr);
+        bsr.blockRows       = kHugeDim;
+        bsr.blockCols       = 1;
+        bsr.logicalRows     = kHugeDim;
+        bsr.logicalCols     = 1;
+        bsr.nnzBlocks       = 0;
+        bsr.rowPtr          = bsRow;   // [0, 0]：首项 0、末项 = nnzBlocks = 0
+        bsr.colIdx          = bsCol;
+        bsr.blockValues     = nullptr;
+        bsr.blockValuesOwned = 0;
+        int64_t reqNnz  = kSentinelI64;
+        int64_t reqByte = kSentinelI64;
+        c.Status(XmSparse_BsrToCsrAsk(&bsr, XM_INDEX_I64, &reqNnz, &reqByte), XM_BAD_PARAM,
+                 "BsrToCsrAsk 逻辑行数极大（行指针字节数估算溢出）判坏参数");
+        c.Check(reqNnz == kSentinelI64,
+                "[tolSrc: 22 篇 §3.1 失败不写出参] XM_BAD_PARAM 时 BsrToCsrAsk 不写需求数出参");
+        c.Check(reqByte == kSentinelI64,
+                "[tolSrc: 22 篇 §3.1 失败不写出参] XM_BAD_PARAM 时 BsrToCsrAsk 不写字节数出参");
+        XmSparse_IndexArrayFree(&bsRow);
+        XmSparse_IndexArrayFree(&bsCol);
+
+        // 阴性对照：正常块稀疏 ⇒ 成功且两个出参都写齐
+        XmSparseBsr okBsr = {};
+        c.Status(XmSparse_BsrAlloc(&okBsr, 2, 2, 4, 4, 1, XM_INDEX_I64), XM_OK,
+                 "正常块稀疏分配成功（阴性对照）");
+        int64_t* okRow = static_cast<int64_t*>(okBsr.rowPtr.data);
+        okRow[0]       = 0;
+        okRow[1]       = 1;
+        okRow[2]       = 1;
+        static_cast<int64_t*>(okBsr.colIdx.data)[0] = 0;
+        int64_t okNnz  = kSentinelI64;
+        int64_t okByte = kSentinelI64;
+        c.Status(XmSparse_BsrToCsrAsk(&okBsr, XM_INDEX_I64, &okNnz, &okByte), XM_OK,
+                 "BsrToCsrAsk 正常块稀疏成功（阴性对照）");
+        c.Check(okNnz == 4, "[tolSrc: 1 个 2x2 已存块 ⇒ 覆盖 4 个逻辑位置] BsrToCsrAsk 成功时写需求数");
+        c.Check(okByte == 104,
+                "[tolSrc: (rows+1)*8 + nnz*8 + nnz*8 = 40+32+32 = 104] BsrToCsrAsk 成功时写字节数");
+        XmSparse_BsrFree(&okBsr);
     }
 }
 
@@ -1311,6 +1455,7 @@ int XmTest_SparseContract_Run(void)
 {
     xmt::Case c;
     RunStorageContract(c);
+    RunAskOutParamContract(c);
     RunOrderingContract(c);
     RunGraphContract(c);
     RunGraphAllocFailureContract(c);
