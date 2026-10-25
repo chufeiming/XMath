@@ -20,6 +20,12 @@
  *      **精确路径**：n <= 19 时 (n−1)! < 2^53 可被 double 精确表示 ⇒ 走精确
  *      阶乘路径，误差界为 0（真精确，不是"算得很准"）；20 <= n <= 22 时阶乘已
  *      超出 53 位，DD 仍能精确表示它 ⇒ 结果是**正确舍入**值。
+ *      ★ **溢出必须走模块不变量「④ 溢出 ⇒ XM_NUMERIC」**（W-N7c-fix）：大参数端
+ *      的 log|Γ(x)| 会让 exp 核的**二进制指数** `k = round(log|Γ|·log2e)` 超出
+ *      int32 范围（x ≳ 8.7e7 ⇒ k ≳ 2.1e9）⇒ ⇒ 越界的 `double→int` 转换是
+ *      **UB** ⇒ 旧实现产出未定义的指数 ⇒ **Γ 静默返回 0.0**（真值 +Inf）且
+ *      **自报界 abs = 0**（谎称精确）⇒ 现在 exp 核**先夹取后转换**（UB 在转换
+ *      点消除）且越界时给出非有限结果 ⇒ 这里显式判出溢出 ⇒ `XM_NUMERIC`。
  *------------------------------------------------------------------------------
  *  依赖:   special/gamma/internal（Γ 族内核）、special/elementary/internal（DD 算术）、
  *          core/precision、core/status
@@ -30,6 +36,16 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O701：L7 特殊函数第一批 —— Γ 族）
+ *      2026-10-25  rev2  **溢出洞关闭**（W-N7c-fix）：`ExpKernelDd` 的
+ *                      `static_cast<int>(k)` 在 Γ 的大参数端（x ∈ [1e8, 1e18]）是
+ *                      **越界转换（UB）** ⇒ 旧实现返回 `XM_OK` + 值 **0.0** +
+ *                      自报界 **abs = 0**（真值 +Inf）⇒ **静默错值**。
+ *                      ⇒ 现在 exp 核**先判后转**（`ClampBinaryExponent`：夹取 +
+ *                      显式判越界 ⇒ UB 在转换点消除），越界时给出非有限结果 ⇒
+ *                      本 TU **显式**判出溢出 ⇒ 按模块不变量报 `XM_NUMERIC` ⇒
+ *                      **失败路径不写** value 与 err（22 篇 §3.1）。
+ *                      ★ **公共 API 签名与 ABI 零漂移**（`XM_NUMERIC` 本就在
+ *                      `Gamma.h` 的 `@retval` 里；**零新增状态码**）。
  *============================================================================*/
 #include "XMath/Special/Gamma.h"
 
@@ -148,6 +164,19 @@ XmStatus GammaImpl(T x, T* value, XmErrBound* err)
         return XM_NUMERIC;  // 中间量溢出（|x| 极大）
     }
     const Dd g = ExpKernelDd(l);
+    /* ★ **显式的溢出判定**（W-N7c-fix；11 篇 §4.3 的登记）：Γ 的大参数端让 exp 核
+     *   的二进制指数 `k = round(log|Γ|·log2e)` 超出 int32 范围（x ≳ 8.7e7 ⇒
+     *   k ≳ 2.1e9）⇒ ⇒ 旧实现里 exp 核的 `static_cast<int>(k)` 是**越界转换
+     *   （UB）** ⇒ 指数变成未定义值（x86-64 上表现为 INT32_MIN）⇒ `ldexp` 下溢成
+     *   0 ⇒ ⇒ `XmSpecial_Gamma(x)` 对 x ∈ [1e8, 1e18] **返回 `XM_OK` + 值 0.0 +
+     *   自报界 abs = 0**（真值是 +Inf）⇒ **静默错值**。
+     *   ⇒ 现在 exp 核**先夹取后转换**（UB 在转换点本身被消除，见
+     *   `XmI_Elementary.hpp` 的 `ClampBinaryExponent`），越界时给出**非有限**结果
+     *   ⇒ 这里**显式**判出溢出 ⇒ 按模块不变量（④ 溢出 ⇒ `XM_NUMERIC`）报
+     *   `XM_NUMERIC` ⇒ **失败路径不写** value 与 err（22 篇 §3.1）。 */
+    if (!Xm_IsFinite(g.hi) || !Xm_IsFinite(g.lo)) {
+        return XM_NUMERIC;  // 结果溢出（Γ(x) 超出 f64 / f32 的表示范围）
+    }
     T v = 0;
     if (!RoundGammaToTier<T>(g, &v)) {
         return XM_NUMERIC;  // 结果溢出

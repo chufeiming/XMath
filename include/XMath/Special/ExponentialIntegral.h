@@ -79,6 +79,10 @@ XmStatus XmSpecial_E1(double x, double* value, XmErrBound* err);
  * @retval XM_OK         成功
  * @retval XM_BAD_PARAM  出参为空指针，或入参含 NaN
  * @retval XM_NUMERIC    结果非有限
+ * @retval XM_UNSUPPORTED 三角归约有效域外（**能力边界**，2026-10-25 W-N7c-fix）：
+ *                        被积函数 `sin(t)/t` 的自变量最大是 |x| ⇒ |x| > 2^53 ⇒
+ *                        归约失真 ⇒ 旧实现返回 `XM_OK` 但值是错的（实测
+ *                        `Si(1e15)` 得 0.0 且自报界 abs = 0）⇒ 现改为显式失败。
  * @note 精度档：良态区 ≤ 8 ulp。
  * @warning 失败路径**不写** `value` 与 `err`（22 篇 §3.1）。
  * @see XmSpecial_Ci
@@ -95,6 +99,11 @@ XmStatus XmSpecial_Si(double x, double* value, XmErrBound* err);
  * @retval XM_BAD_PARAM  出参为空指针，或入参含 NaN
  * @retval XM_DOMAIN     x ≤ 0
  * @retval XM_NUMERIC    结果非有限
+ * @retval XM_UNSUPPORTED 三角归约有效域外（**能力边界**，2026-10-25 W-N7c-fix）：
+ *                        尾部积分路径把 x 喂给三角核（sin x / cos x）⇒
+ *                        |x| > 2^53 ⇒ 归约失真 ⇒ 旧实现返回 `XM_OK` 但值是错的
+ *                        （实测 `Ci(1e18)` 得 0.7756，真值 −9.93e−19）⇒
+ *                        现改为显式失败。
  * @note 精度档：良态区 ≤ 8 ulp。
  * @warning 失败路径**不写** `value` 与 `err`（22 篇 §3.1）。
  * @see XmSpecial_Si
@@ -110,6 +119,12 @@ XmStatus XmSpecial_Ci(double x, double* value, XmErrBound* err);
  * @retval XM_OK         成功
  * @retval XM_BAD_PARAM  出参为空指针，或入参含 NaN
  * @retval XM_NUMERIC    结果非有限
+ * @retval XM_UNSUPPORTED 三角归约有效域外（**能力边界**，2026-10-25 W-N7c-fix）：
+ *                        真正喂给三角核的是**相位** p = (π/2)·x²（不是 x）⇒
+ *                        |p| > 2^53 ⇒ 归约失真 ⇒ 旧实现返回 `XM_OK` 但值是错的
+ *                        （实测 `FresnelS(1e9)` 得 0.46045（真值 0.5）、
+ *                        `FresnelS(1e10)` 得 −7.21e72）⇒ 现改为显式失败。
+ *                        换算成自变量：**|x| > sqrt(2^54/π) ≈ 7.5726e7**。
  * @note 精度档：良态区 ≤ 8 ulp。
  * @warning 失败路径**不写** `value` 与 `err`（22 篇 §3.1）。
  * @see XmSpecial_FresnelC
@@ -125,6 +140,11 @@ XmStatus XmSpecial_FresnelS(double x, double* value, XmErrBound* err);
  * @retval XM_OK         成功
  * @retval XM_BAD_PARAM  出参为空指针，或入参含 NaN
  * @retval XM_NUMERIC    结果非有限
+ * @retval XM_UNSUPPORTED 三角归约有效域外（**能力边界**，2026-10-25 W-N7c-fix）：
+ *                        真正喂给三角核的是**相位** p = (π/2)·x²（不是 x）⇒
+ *                        |p| > 2^53 ⇒ 归约失真 ⇒ 旧实现返回 `XM_OK` 但值是错的
+ *                        （实测 `FresnelC(1e10)` 得 −3.71e76）⇒ 现改为显式失败。
+ *                        换算成自变量：**|x| > sqrt(2^54/π) ≈ 7.5726e7**。
  * @note 精度档：良态区 ≤ 8 ulp。
  * @warning 失败路径**不写** `value` 与 `err`（22 篇 §3.1）。
  * @see XmSpecial_FresnelS

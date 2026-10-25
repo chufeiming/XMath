@@ -44,17 +44,48 @@
  *                      模式由 MPFR 256 位**直接**舍入到 float 算出）；③ 断言
  *                      f32 档的自报界**含末位舍入项**（abs >= 0.5·ulp32）。
  *                      **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
+ *      2026-10-25  rev4  **补三角归约的有效域边界断言**（W-N7c；26 篇 A-182 的
+ *                      (乙) 案）：此前 `2^53 < |x| <= 2^60` 这条带**零断言覆盖**
+ *                      ⇒ 该缺陷能长期存在而无人察觉 ⇒ 新增 `RunTrigReductionDomain`：
+ *                      ① **有效域外**（f64：2^53+2 / 2e17 / 1e18 / 1e30 / 负侧同款 /
+ *                      ±Inf；f32：2^53+2^30 / 5e17f / 1e18f / 1e30f / 负侧同款）
+ *                      ⇒ 断言返回 `XM_UNSUPPORTED`（**能力边界**，不是
+ *                      `XM_NUMERIC`）**且出参未被写**（哨兵初值逐位核对）；
+ *                      ② **有效域内**（含边界 |x| = 2^53 两档）⇒ 断言行为**不变**
+ *                      （仍成功、结果有限、成功时恒写 err）⇒ 防止判定过宽而误拒；
+ *                      ③ 域边的**值级**交叉校验（正弦加法公式：x 与 x−1 的商不同 ⇒
+ *                      两处归约失真不相关 ⇒ 能打到「归约错位」这一类缺陷）。
+ *                      **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
+ *      2026-10-25  rev5  **补三组落地断言**（W-N7c-fix；**只改测试 ⇒ 公共 API
+ *                      签名与 ABI 零漂移**）：
+ *                      ① `RunTrigReductionBoundaryNarrative`：把**三角归约有效域的
+ *                         边界钉死在 2^53**（`|x| = 2^53` 仍成功、`2^53+2` 必须
+ *                         `XM_UNSUPPORTED`）+ **域内行为不变**（覆盖 11 篇登记的
+ *                         四个 q 失真带，最高失真比例 25.07%）⇒ ⇒ 「把门限放宽到
+ *                         1.41e16」或「改回旧门限 2^60」都会被本组抓住；「收得过紧
+ *                         （如 2^52）」由「域内样本」那一组抓住。
+ *                      ② `RunExpIntTrigDomain`：`Si` / `Ci` / `FresnelS` /
+ *                         `FresnelC` 在**各自真正喂给三角核的自变量**越界时返回
+ *                         `XM_UNSUPPORTED` 且**不写** value 与 err（哨兵法）；
+ *                         域内正常点仍成功。
+ *                      ③ `RunGammaOverflow`：`Γ(x)` 在 `x ∈ [1e8, 1e18]`（旧实现
+ *                         返回 `XM_OK` + 值 0.0 + 自报界 abs = 0 的**静默错值**
+ *                         带）必须返回 `XM_NUMERIC` 且**不写** value 与 err；
+ *                         f32 档同；域内正常点仍成功。
  *============================================================================*/
 #include "Framework/Case.h"
 
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
 #include "XMath/Special/Elementary.h"
+#include "XMath/Special/ExponentialIntegral.h"
+#include "XMath/Special/Gamma.h"
 
 #include "Special/Elementary/Internal/XmI_Elementary.hpp"
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -837,6 +868,398 @@ void RunF32ErrBoundCoversRounding(xmt::Case& c)
     }
 }
 
+/* ───────────────────────────────────────────────────────────────────────────
+ * 三角归约的**有效域边界**（W-N7c；26 篇 A-182 的 (乙) 案）
+ *
+ * 归约 `q = round(x·2/π)` 要求 q **能被 double 精确表示为整数** ⇒ 有效域是
+ * |x| <= 2^53；越界时 q 被舍成偶数 ⇒ 归约后的 r 偏约 π/2 ⇒ 级数包围的是
+ * **错的 r** ⇒ 结果**彻底错误**（26 篇 A-182 实测：f64 `sin(1e18)` 得 7.76e17、
+ * 真值 −0.993）。⇒ 该带由 `XM_UNSUPPORTED`（**能力边界**）承担。
+ * -------------------------------------------------------------------------- */
+
+/// 三角归约的有效域上界（|x| <= 2^53）—— 与公共头登记**同口径**
+constexpr double kTrigDomainEdge = 9007199254740992.0;  // 2^53
+
+/// f64 档三角入口（sin / cos / tan）在**有效域外**的负路径断言
+/// @note 判据：返回 `XM_UNSUPPORTED`（**能力边界**，不是 `XM_NUMERIC` —— 后者会
+///       让调用方误以为是数值不稳定），且**不写** value 与 err（22 篇 §3.1 ⇒
+///       用哨兵初值逐位核对；err 的哨兵取负值，因为误差界的分量按契约恒非负）。
+void CheckTrigOutOfDomain64(xmt::Case& c, double x, const char* tag)
+{
+    struct Entry {
+        const char* name;
+        XmStatus (*fn)(double, double*, XmErrBound*);
+    };
+    const Entry kEntries[] = {
+        {"sin", XmSpecial_Sin},
+        {"cos", XmSpecial_Cos},
+        {"tan", XmSpecial_Tan},
+    };
+    const int n = static_cast<int>(sizeof kEntries / sizeof kEntries[0]);
+    for (int i = 0; i < n; ++i) {
+        char msg[128];
+        std::snprintf(msg, sizeof msg, "%s：%s 在归约有效域外必须返回 XM_UNSUPPORTED", tag,
+                      kEntries[i].name);
+        double v = kSentinel;
+        XmErrBound eb{-1.0, -1.0};
+        c.Status(kEntries[i].fn(x, &v, &eb), XM_UNSUPPORTED, msg);
+        char msg2[128];
+        std::snprintf(msg2, sizeof msg2, "%s：%s 在归约有效域外不写 value", tag, kEntries[i].name);
+        c.Check(v == kSentinel, msg2);
+        char msg3[128];
+        std::snprintf(msg3, sizeof msg3, "%s：%s 在归约有效域外不写 err", tag, kEntries[i].name);
+        c.Check((eb.abs == -1.0) && (eb.rel == -1.0), msg3);
+    }
+}
+
+/// f32 档三角入口（sinF / cosF / tanF）在**有效域外**的负路径断言
+/// @note 判据施加在 float→double 的**精确**提升值上 ⇒ 阈值与 f64 档同为 2^53；
+///       可分辨的最小越界 float 是 2^53 + 2^30（float 在 [2^53, 2^54) 的间距）。
+void CheckTrigOutOfDomainF32(xmt::Case& c, float x, const char* tag)
+{
+    struct Entry {
+        const char* name;
+        XmStatus (*fn)(float, float*, XmErrBound*);
+    };
+    const Entry kEntries[] = {
+        {"sinF", XmSpecial_SinF},
+        {"cosF", XmSpecial_CosF},
+        {"tanF", XmSpecial_TanF},
+    };
+    const int n = static_cast<int>(sizeof kEntries / sizeof kEntries[0]);
+    for (int i = 0; i < n; ++i) {
+        char msg[128];
+        std::snprintf(msg, sizeof msg, "%s：%s 在归约有效域外必须返回 XM_UNSUPPORTED", tag,
+                      kEntries[i].name);
+        float v = kSentinelF;
+        XmErrBound eb{-1.0, -1.0};
+        c.Status(kEntries[i].fn(x, &v, &eb), XM_UNSUPPORTED, msg);
+        char msg2[128];
+        std::snprintf(msg2, sizeof msg2, "%s：%s 在归约有效域外不写 value", tag, kEntries[i].name);
+        c.Check(v == kSentinelF, msg2);
+        char msg3[128];
+        std::snprintf(msg3, sizeof msg3, "%s：%s 在归约有效域外不写 err", tag, kEntries[i].name);
+        c.Check((eb.abs == -1.0) && (eb.rel == -1.0), msg3);
+    }
+}
+
+/// 三角归约的**有效域边界**：域外 ⇒ 显式失败；域内（含边界）⇒ 行为不变
+/// @note **域边的值级交叉校验**（不依赖外部 oracle）：正弦的加法公式
+///       `sin(x−1) = sin(x)·cos(1) − cos(x)·sin(1)` 在 x = 2^53 处成立；
+///       x 与 x−1 的商 q 不同（q′ ∈ {q−1, q}）⇒ 两处的归约**不相关** ⇒ 若归约
+///       错位（r 偏约 π/2），两边会差 O(1) ⇒ 该断言能打到「归约错位」这一类缺陷
+///       （而状态码断言只能打到「误拒」）。
+/// @note **为什么 x−1 而不是 x+1**：有效域是 |x| <= 2^53 ⇒ x+1 = 2^53+1 已**越界**
+///       （会被显式失败挡住）⇒ 只能用 x−1 = 2^53−1（仍在域内）。
+void RunTrigReductionDomain(xmt::Case& c)
+{
+    /* ── 白盒：位级判据本身（把边界钉死） ──
+     * ⚠ **这条断言是必要的**：本判据手写的是 IEEE-754 的**偏置**指数域（偏置 =
+     *   1023 ⇒ 2^53 对应 1076 而不是 53）⇒ 首版漏掉偏置时，判据会把**普通点**
+     *   （0.5 等）全部误判为越界 ⇒ 表现为「整族入口大面积失败」而不是「边界错
+     *   一格」⇒ 状态码层面的断言要等全套跑完才看得出 ⇒ ⇒ 白盒断言在此把
+     *   **偏置**这件事变成**当场可判**的。 */
+    {
+        using xm::special::TrigArgOutOfDomain;
+        struct Item {
+            double x;
+            bool expectOut;
+            const char* name;
+        };
+        const Item kItems[] = {
+            {0.0, false, "判据：0.0 在域内"},
+            {0.5, false, "判据：0.5 在域内"},
+            {-0.5, false, "判据：-0.5 在域内"},
+            {1.0, false, "判据：1.0 在域内"},
+            {1.0e6, false, "判据：1e6 在域内"},
+            {kTrigDomainEdge, false, "判据：2^53（边界）在域内"},
+            {-kTrigDomainEdge, false, "判据：-2^53（边界）在域内"},
+            {kTrigDomainEdge + 2.0, true, "判据：2^53+2（2^53 之上的第一个 double）越界"},
+            {-(kTrigDomainEdge + 2.0), true, "判据：-(2^53+2) 越界"},
+            {std::ldexp(1.0, 54), true, "判据：2^54 越界"},
+            {1.0e18, true, "判据：1e18 越界"},
+            {std::numeric_limits<double>::infinity(), true, "判据：+Inf 越界"},
+            {std::numeric_limits<double>::quiet_NaN(), true, "判据：NaN 落在越界分支（入口先判 NaN）"},
+        };
+        const int n = static_cast<int>(sizeof kItems / sizeof kItems[0]);
+        for (int i = 0; i < n; ++i) {
+            c.Check(TrigArgOutOfDomain(kItems[i].x) == kItems[i].expectOut, kItems[i].name);
+        }
+    }
+
+    /* ── 有效域外：f64 档 ── */
+    const double kOut64[] = {
+        kTrigDomainEdge + 2.0,   /* 2^53+2：2^53 之上的**第一个** double */
+        2.0e17,                  /* 26 篇 A-182 的实测点（偏 3.3e4 ulp） */
+        1.0e18,                  /* 26 篇 A-182 的实测点（真值 −0.993） */
+        1.0e30,
+        -kTrigDomainEdge - 2.0,  /* 负侧同条边界 */
+        -1.0e18,
+    };
+    const int nOut64 = static_cast<int>(sizeof kOut64 / sizeof kOut64[0]);
+    for (int i = 0; i < nOut64; ++i) {
+        char tag[64];
+        std::snprintf(tag, sizeof tag, "f64 有效域外样本 %d", i + 1);
+        CheckTrigOutOfDomain64(c, kOut64[i], tag);
+    }
+    /* ±Inf：归约无定义 ⇒ 同样是能力边界（旧口径 |x| > 2^60 也覆盖 Inf ⇒ 行为不变） */
+    {
+        const double inf = std::numeric_limits<double>::infinity();
+        CheckTrigOutOfDomain64(c, inf, "f64 有效域外样本 +Inf");
+        CheckTrigOutOfDomain64(c, -inf, "f64 有效域外样本 -Inf");
+    }
+
+    /* ── 有效域外：f32 档 ── */
+    const float kOut32[] = {
+        static_cast<float>(kTrigDomainEdge + std::ldexp(1.0, 30)),  /* 2^53+2^30：越界的最小 float */
+        5.0e17f,                  /* 26 篇 A-182 的实测点（真值 −0.109） */
+        1.0e18f,
+        1.0e30f,
+        -static_cast<float>(kTrigDomainEdge + std::ldexp(1.0, 30)),
+        -5.0e17f,
+    };
+    const int nOut32 = static_cast<int>(sizeof kOut32 / sizeof kOut32[0]);
+    for (int i = 0; i < nOut32; ++i) {
+        char tag[64];
+        std::snprintf(tag, sizeof tag, "f32 有效域外样本 %d", i + 1);
+        CheckTrigOutOfDomainF32(c, kOut32[i], tag);
+    }
+
+    /* ── 有效域内：**边界值 |x| = 2^53 仍然成功**（防止判定过宽而误拒） ── */
+    {
+        double s = 0.0;
+        double co = 0.0;
+        double t = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Sin(kTrigDomainEdge, &s, &eb), XM_OK, "sin(2^53) 在有效域内成功");
+        c.Check(std::isfinite(s), "sin(2^53) 的结果有限");
+        c.Check(eb.abs >= 0.0 && eb.rel >= 0.0, "sin(2^53) 成功时写入 err");
+        c.Status(XmSpecial_Cos(kTrigDomainEdge, &co, &eb), XM_OK, "cos(2^53) 在有效域内成功");
+        c.Check(std::isfinite(co), "cos(2^53) 的结果有限");
+        c.Status(XmSpecial_Tan(kTrigDomainEdge, &t, &eb), XM_OK, "tan(2^53) 在有效域内成功");
+        c.Check(std::isfinite(t), "tan(2^53) 的结果有限");
+
+        /* 值级交叉校验：加法公式（x 与 x−1 的商不同 ⇒ 两处失真不相关） */
+        double s1 = 0.0;
+        XmErrBound eb2{0.0, 0.0};
+        c.Status(XmSpecial_Sin(kTrigDomainEdge - 1.0, &s1, &eb2), XM_OK,
+                 "sin(2^53-1) 在有效域内成功");
+        const double c1 = std::cos(1.0);   /* 系统 libm 只用于**检验式**的自变量常量 */
+        const double s1ref = std::sin(1.0);
+        const double rhs = s * c1 - co * s1ref;
+        c.Near("sin(2^53-1) = sin(2^53)·cos(1) − cos(2^53)·sin(1)", s1, rhs, 2.0e-15,
+               "正确舍入档的自报界 0.5·ulp64 ≈ 1.1e-16；加法公式的三次舍入与两项"
+               " 各 ≤ 0.5·ulp64 ⇒ 合计 ≤ 5.6e-16 ⇒ 取 2e-15（约 9 ulp）留裕量");
+
+        /* 自洽：sin² + cos² = 1（弱判据：只能打到整体失真，打不到 r 错位） */
+        c.Near("sin²(2^53) + cos²(2^53) = 1", s * s + co * co, 1.0, 1.0e-15,
+               "正确舍入档：两项平方各 ≤ 1·ulp64 ⇒ 合计 ≤ 4.4e-16 ⇒ 取 1e-15 留裕量");
+    }
+
+    /* ── 有效域内：f32 档的边界值（2^53 可被 float 精确表示） ── */
+    {
+        float s = 0.0f;
+        float co = 0.0f;
+        float t = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        const float edge = static_cast<float>(kTrigDomainEdge);
+        c.Status(XmSpecial_SinF(edge, &s, &eb), XM_OK, "sinF(2^53) 在有效域内成功");
+        c.Check(std::isfinite(static_cast<double>(s)), "sinF(2^53) 的结果有限");
+        c.Check(eb.abs >= 0.0 && eb.rel >= 0.0, "sinF(2^53) 成功时写入 err");
+        c.Status(XmSpecial_CosF(edge, &co, &eb), XM_OK, "cosF(2^53) 在有效域内成功");
+        c.Check(std::isfinite(static_cast<double>(co)), "cosF(2^53) 的结果有限");
+        c.Status(XmSpecial_TanF(edge, &t, &eb), XM_OK, "tanF(2^53) 在有效域内成功");
+        c.Check(std::isfinite(static_cast<double>(t)), "tanF(2^53) 的结果有限");
+    }
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * W-N7c-fix 的落地断言（① 三角归约的**保守性** / ③ 指数积分族的域守卫 /
+ * ④ Γ 族的溢出洞）
+ * -------------------------------------------------------------------------- */
+
+/// ① **三角归约有效域的边界与保守性**
+/// @note **为什么这组断言必须存在**：W-N7c 的机制叙述把 `2^53` 说成「结果彻底
+///       错误」的起点 ⇒ 独立复查实测**证伪**（真实失真起点在 `|x| ≈ 2.8301017647684948e16`
+///       = 3.142044 × 2^53；被拒带 `(2^53, 2.8301017647684948e16]` 实测**失真率 ≈ 0.0003%**（400000 点中 1 点）、最大偏差 **1 ulp**）⇒ ⇒
+///       本门限是**保守拒绝**。这组断言把两件事**钉死**：
+///       ① **边界就是 2^53**（`|x| = 2^53` 仍成功、`2^53+2` 必须显式失败）⇒
+///          把门限改回旧口径（2^60）⇒ 本组**必红**；
+///       ② **域内行为不变**（含 q 失真比例最高的那一带）⇒ 把门限"**收得过紧**
+///          （如 2^52）"会**误拒**域内点 ⇒ 本组**必红**。
+void RunTrigReductionBoundaryNarrative(xmt::Case& c)
+{
+    /* ── ① 边界恰在 2^53 ── */
+    {
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Sin(kTrigDomainEdge, &v, &eb), XM_OK, "边界：sin(2^53) 仍成功");
+        c.Check(std::isfinite(v), "边界：sin(2^53) 的结果有限");
+        c.Check(std::fabs(v) <= 1.0, "边界：sin(2^53) 的结果落在 [-1, 1]");
+
+        double v2 = kSentinel;
+        XmErrBound eb2{-1.0, -1.0};
+        c.Status(XmSpecial_Sin(kTrigDomainEdge + 2.0, &v2, &eb2), XM_UNSUPPORTED,
+                 "边界：sin(2^53+2) 必须显式失败（能力边界）");
+        c.Check(v2 == kSentinel, "边界：sin(2^53+2) 失败时不写 value");
+        c.Check((eb2.abs == -1.0) && (eb2.rel == -1.0), "边界：sin(2^53+2) 失败时不写 err");
+    }
+
+    /* ── ② 域内（含 q 失真比例最高的那一带）行为不变 ──
+     * 样本覆盖 11 篇 §4.15.1 登记的四个 q 失真带：
+     * [4.42e14, 8.84e14) 3.15% / [8.84e14, 1.77e15) 6.22% /
+     * [1.77e15, 3.54e15) 12.50% / [3.54e15, 7.07e15) 25.07%（实测口径）。
+     * ⇒ 这些点**必须仍在域内** ⇒ 「把门限收得过紧」会被本组抓住。 */
+    {
+        const double kInDomain[] = {
+            4.42e14, 8.84e14, 1.0e15, 1.77e15, 2.5e15, 3.54e15, 5.0e15, 7.07e15, 9.0e15,
+        };
+        const int n = static_cast<int>(sizeof kInDomain / sizeof kInDomain[0]);
+        for (int i = 0; i < n; ++i) {
+            const double x = kInDomain[i];
+            char msg[128];
+            std::snprintf(msg, sizeof msg, "域内样本 %d：sin(%.4g) 必须成功", i + 1, x);
+            double sv = 0.0;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_Sin(x, &sv, &eb), XM_OK, msg);
+            c.Check(std::isfinite(sv) && (std::fabs(sv) <= 1.0), "域内样本的 sin 结果有限且在 [-1, 1]");
+            std::snprintf(msg, sizeof msg, "域内样本 %d：cos(%.4g) 必须成功", i + 1, x);
+            double cv = 0.0;
+            c.Status(XmSpecial_Cos(x, &cv, &eb), XM_OK, msg);
+            c.Check(std::isfinite(cv) && (std::fabs(cv) <= 1.0), "域内样本的 cos 结果有限且在 [-1, 1]");
+        }
+    }
+}
+
+/// ③ **Si / Ci / FresnelS / FresnelC 的三角归约有效域守卫**
+/// @note **机制**：这四个入口各自把**不同的自变量**喂给三角核 ——
+///       `Ci` 喂 **x**（尾部积分的渐近段）、`Si` 喂 **t ∈ [0, |x|]**（被积函数
+///       `sin(t)/t`）、`Fresnel` 喂**相位** `(π/2)·x²`（**不是** x！）⇒ ⇒ 门限
+///       必须**按各入口的实际机制分别导出**：照抄 `sin`/`cos` 的 `|x| > 2^53`
+///       会**漏掉** `FresnelS(1e9)` 与 `Si(1e15)` 这两个实测的静默错值点。
+/// @note **旧行为**（W-N7c 之前）：`Ci(1e18)` ⇒ `XM_OK` + 0.7756（真值 −9.93e−19）；
+///       `FresnelS(1e9)` ⇒ 0.46045（真值 0.5）；`FresnelS(1e10)` ⇒ −7.21e72；
+///       `Si(1e15)` ⇒ 0.0 且自报界 abs = 0（谎称精确）⇒ ⇒ 全部改为显式失败。
+void RunExpIntTrigDomain(xmt::Case& c)
+{
+    /* 域外样本：按各入口"真正喂给三角核的自变量"选取 */
+    struct Entry {
+        const char* name;
+        XmStatus (*fn)(double, double*, XmErrBound*);
+        const double* out;
+        int nOut;
+        const char* note;
+    };
+    const double kCiOut[] = {9007199254740994.0, 1.0e18};   /* |x| > 2^53 */
+    const double kSiOut[] = {9007199254740994.0, 1.0e15, 1.0e18};
+    /* 相位 (π/2)x² > 2^53 ⇔ |x| > sqrt(2^54/π) ≈ 7.5726e7 */
+    const double kFrOut[] = {1.0e8, 1.0e9, 1.0e10};
+    const Entry kEntries[] = {
+        {"Ci", XmSpecial_Ci, kCiOut, 2, "三角核的自变量 = x"},
+        {"Si", XmSpecial_Si, kSiOut, 3, "三角核的自变量 = |x|（被积函数 sin(t)/t）"},
+        {"FresnelS", XmSpecial_FresnelS, kFrOut, 3, "三角核的自变量 = 相位 (π/2)x²"},
+        {"FresnelC", XmSpecial_FresnelC, kFrOut, 3, "三角核的自变量 = 相位 (π/2)x²"},
+    };
+    const int nEntries = static_cast<int>(sizeof kEntries / sizeof kEntries[0]);
+    for (int e = 0; e < nEntries; ++e) {
+        const Entry& en = kEntries[e];
+        for (int i = 0; i < en.nOut; ++i) {
+            const double x = en.out[i];
+            char msg[160];
+            std::snprintf(msg, sizeof msg, "%s(%.4g) 在归约有效域外必须返回 XM_UNSUPPORTED（%s）",
+                          en.name, x, en.note);
+            double v = kSentinel;
+            XmErrBound eb{-1.0, -1.0};
+            c.Status(en.fn(x, &v, &eb), XM_UNSUPPORTED, msg);
+            char msg2[160];
+            std::snprintf(msg2, sizeof msg2, "%s(%.4g) 在归约有效域外不写 value", en.name, x);
+            c.Check(v == kSentinel, msg2);
+            char msg3[160];
+            std::snprintf(msg3, sizeof msg3, "%s(%.4g) 在归约有效域外不写 err", en.name, x);
+            c.Check((eb.abs == -1.0) && (eb.rel == -1.0), msg3);
+        }
+    }
+
+    /* 域内行为不变：正常点仍成功（防止判定过宽而误拒） */
+    {
+        double sv = 0.0;
+        double cv = 0.0;
+        double frs = 0.0;
+        double frc = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Si(20.0, &sv, &eb), XM_OK, "Si(20) 仍成功");
+        c.Check(std::isfinite(sv), "Si(20) 的结果有限");
+        c.Status(XmSpecial_Ci(20.0, &cv, &eb), XM_OK, "Ci(20) 仍成功");
+        c.Check(std::isfinite(cv), "Ci(20) 的结果有限");
+        c.Status(XmSpecial_FresnelS(4.0, &frs, &eb), XM_OK, "FresnelS(4) 仍成功");
+        c.Check(std::isfinite(frs), "FresnelS(4) 的结果有限");
+        c.Status(XmSpecial_FresnelC(4.0, &frc, &eb), XM_OK, "FresnelC(4) 仍成功");
+        c.Check(std::isfinite(frc), "FresnelC(4) 的结果有限");
+        /* 相位仍在归约有效域内的较大点：|x| = 1e7 ⇒ 相位 = 1.5708e14 < 2^53 */
+        double frs2 = 0.0;
+        c.Status(XmSpecial_FresnelS(1.0e7, &frs2, &eb), XM_OK,
+                 "FresnelS(1e7) 的相位仍在有效域内（1.5708e14 < 2^53）⇒ 仍成功");
+        c.Check(std::isfinite(frs2), "FresnelS(1e7) 的结果有限");
+    }
+}
+
+/// ④ **Γ 族的溢出洞**（`x ∈ [1e8, 1e18]` 曾返回 `XM_OK` + 0.0 + err.abs = 0）
+/// @note **机制**：`ExpKernelDd` 的 `static_cast<int>(k)`（k = round(log|Γ|·log2e)）
+///       在 `x ≳ 8.7e7` 时**越界**（k ≳ 2.1e9 > INT32_MAX）⇒ **double→int 的
+///       越界转换是 UB** ⇒ 指数变成未定义值 ⇒ `ldexp` 下溢成 0 ⇒ Γ 静默返回 0。
+///       ⇒ 现在 exp 核**先夹取后转换**（UB 在转换点消除）且越界时给出非有限
+///       结果 ⇒ 本组断言 `XM_NUMERIC` + **失败不写出参**（22 篇 §3.1）。
+void RunGammaOverflow(xmt::Case& c)
+{
+    const double xs[] = {1.0e8, 1.0e9, 1.0e10, 1.0e12, 1.0e15, 1.0e18};
+    const int n = static_cast<int>(sizeof xs / sizeof xs[0]);
+    for (int i = 0; i < n; ++i) {
+        const double x = xs[i];
+        char msg[128];
+        std::snprintf(msg, sizeof msg, "Γ(%.4g) 溢出必须返回 XM_NUMERIC", x);
+        double v = kSentinel;
+        XmErrBound eb{-1.0, -1.0};
+        c.Status(XmSpecial_Gamma(x, &v, &eb), XM_NUMERIC, msg);
+        char msg2[128];
+        std::snprintf(msg2, sizeof msg2, "Γ(%.4g) 溢出时不写 value", x);
+        c.Check(v == kSentinel, msg2);
+        char msg3[128];
+        std::snprintf(msg3, sizeof msg3, "Γ(%.4g) 溢出时不写 err", x);
+        c.Check((eb.abs == -1.0) && (eb.rel == -1.0), msg3);
+    }
+    /* f32 档同洞（旧实测：value = 0 且 err.abs = 7.00649e−46 ⇒ 谎称精确） */
+    {
+        const float fs[] = {1.0e8f, 1.0e18f};
+        const int nf = static_cast<int>(sizeof fs / sizeof fs[0]);
+        for (int i = 0; i < nf; ++i) {
+            const float x = fs[i];
+            char msg[128];
+            std::snprintf(msg, sizeof msg, "ΓF(%.4g) 溢出必须返回 XM_NUMERIC",
+                          static_cast<double>(x));
+            float v = kSentinelF;
+            XmErrBound eb{-1.0, -1.0};
+            c.Status(XmSpecial_GammaF(x, &v, &eb), XM_NUMERIC, msg);
+            char msg2[128];
+            std::snprintf(msg2, sizeof msg2, "ΓF(%.4g) 溢出时不写 value",
+                          static_cast<double>(x));
+            c.Check(v == kSentinelF, msg2);
+            char msg3[128];
+            std::snprintf(msg3, sizeof msg3, "ΓF(%.4g) 溢出时不写 err",
+                          static_cast<double>(x));
+            c.Check((eb.abs == -1.0) && (eb.rel == -1.0), msg3);
+        }
+    }
+    /* 域内行为不变：正常点仍成功且结果为正有限 */
+    {
+        double v = 0.0;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Gamma(100.0, &v, &eb), XM_OK, "Γ(100) 仍在域内成功");
+        c.Check(std::isfinite(v) && (v > 0.0), "Γ(100) 的结果为正有限");
+        c.Status(XmSpecial_Gamma(10.0, &v, &eb), XM_OK, "Γ(10) 仍在域内成功");
+        c.Check(std::isfinite(v) && (v > 0.0), "Γ(10) 的结果为正有限");
+    }
+}
+
 } /* namespace */
 
 int XmTest_SpecialElementary_Run(void)
@@ -851,5 +1274,9 @@ int XmTest_SpecialElementary_Run(void)
     RunDdRoundKnownAnswers(c);
     RunF32KnownAnswers(c);
     RunF32ErrBoundCoversRounding(c);
+    RunTrigReductionDomain(c);
+    RunTrigReductionBoundaryNarrative(c);
+    RunExpIntTrigDomain(c);
+    RunGammaOverflow(c);
     return c.Report("SpecialElementary");
 }

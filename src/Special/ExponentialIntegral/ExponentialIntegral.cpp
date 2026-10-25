@@ -26,11 +26,33 @@
  *
  *      **R4 渐近路径的截断不可证 ⇒ 给估计值**：末项幅值作为截断估计写入
  *      `err.abs`（11 篇 §4.17），不冒充可证上界。
+ *
+ *      **R5 三角归约有效域的守卫（W-N7c-fix，2026-10-25）**：本 TU 有**五处**
+ *      直接调 `SinCosKernel`（`FresnelPanelDd` / `FresnelPhaseDd` ×2 /
+ *      `CiPanelDd` ×2 / `CiAsymptoticDd`），而 `XmI_Elementary.hpp` 的前置
+ *      条件写的是「**|x| <= 2^53**，调用方**必须**先判」⇒ ⇒ **本 TU 此前违反
+ *      了同层私有头的前置条件**（无任何守卫）⇒ 实测 `Ci(1e18)` 返回 `XM_OK`
+ *      且值 0.7756（真值 −9.93e−19，自报界 3.44e−16 ⇒ 绝对误差 0.776）、
+ *      `FresnelS(1e9)` 得 0.46045（真值 0.5）、`FresnelS(1e10)` 得 **−7.21e72**、
+ *      `Si(1e15)` 得 **0.0** 且自报界 **abs = 0**（谎称精确）⇒ ⇒ **静默错值**。
+ *      ⇒ 现在每个入口都在**喂给三角核的那个自变量**上判域：
+ *      `Ci` 判 **x**（|x| > 2^53）、`Si` 判 **|x|**（被积函数 sin(t)/t 的最大
+ *      自变量，|x| > 2^53）、`Fresnel` 判**相位** p = (π/2)·x²（|p| > 2^53
+ *      ⇔ |x| > sqrt(2^54/π) ≈ 7.5726e7）⇒ 复用仓内已有的**位级**判据
+ *      `TrigArgOutOfDomain`（**零新增状态码**）⇒ 越界返回 `XM_UNSUPPORTED`
+ *      （**能力边界**，不是数值失效）⇒ **失败路径不写** value 与 err
+ *      （22 篇 §3.1）。
+ *      ★ **判据施加在"真正喂给三角核的值"上**是关键：`Fresnel` 的自变量是
+ *      **相位**而非 x ⇒ 若照抄 sin/cos 的 |x| > 2^53 门限，`FresnelS(1e9)` 与
+ *      `FresnelS(1e10)`（两个都在 2^53 以内）**仍会吐错值** ⇒ 该门限是
+ *      **按各入口的实际机制分别导出**的，不是照抄。
  *------------------------------------------------------------------------------
- *  依赖:   special/expint（公共头）、special/common（层内私有超越内核）
+ *  依赖:   special/expint（公共头）、special/common（层内私有超越内核）、
+ *          special/elementary/internal（DD 内核 + 位级判据）
  *  导出:   XmSpecial_Ei、XmSpecial_E1、XmSpecial_Si、XmSpecial_Ci、
  *          XmSpecial_FresnelS、XmSpecial_FresnelC
- *  不变量: 失败路径不写出参；渐近路径的截断估计 = 末项幅值；同一输入两次调用逐位相同
+ *  不变量: 失败路径不写出参；渐近路径的截断估计 = 末项幅值；同一输入两次调用逐位相同；
+ *          三角归约有效域外的 Si / Ci / FresnelS / FresnelC ⇒ XM_UNSUPPORTED
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
@@ -47,6 +69,21 @@
  *                     ③ **Ei/E1 的条件数漏统计 γ 与 ln|x|** ⇒ 自报界比实测误差
  *                     小约 1.25 倍（Ei(−1) 实测 2.22e−16 vs 界 1.78e−16 ⇒ 违界）
  *                     ⇒ 条件数改为 (|γ| + |ln x| + Σ|项|)/|v|。
+ *      2026-10-25  rev6  **三角归约有效域的守卫 + 一处 UB 消除**（W-N7c-fix）：
+ *                     ① **域守卫**：Si / Ci / FresnelS / FresnelC 在**喂给三角核的
+ *                        自变量**上判域（Ci 判 x、Si 判 |x|、Fresnel 判相位
+ *                        (π/2)x²）⇒ 越界返回 `XM_UNSUPPORTED`（**零新增状态码**，
+ *                        复用仓内已有的 `TrigArgOutOfDomain`）⇒ **失败路径不写**
+ *                        value 与 err（22 篇 §3.1）⇒ 关闭「返回 `XM_OK` 但值彻底
+ *                        错」的敞口（实测 `Ci(1e18)` = 0.7756 / `FresnelS(1e9)`
+ *                        = 0.46045 / `FresnelS(1e10)` = −7.21e72 / `Si(1e15)`
+ *                        = 0.0 且自报界 abs = 0）。
+ *                     ② **`SegmentedQuad` 的越界窄化**：`static_cast<int>(span/segMax)`
+ *                        在段数超出 int32 范围时是 **UB** ⇒ 旧实现里 Si 的段数是
+ *                        未定义值 ⇒ 段循环可能一次都不执行 ⇒ 静默返回 0.0 ⇒
+ *                        改为**先判后转**：段数超出 int32 范围 ⇒ `XM_UNSUPPORTED`。
+ *                     ★ **公共 API 签名与 ABI 零漂移**（只复用已有状态码；公共头
+ *                        只补 `@retval` 注释）。
  *============================================================================*/
 
 #include "XMath/Special/ExponentialIntegral.h"
@@ -75,6 +112,7 @@ using xm::special::ddMulDouble;
 using xm::special::ddSub;
 using xm::special::LogKernel;
 using xm::special::SinCosKernel;
+using xm::special::TrigArgOutOfDomain;
 
 /// 级数项数上限
 constexpr int kMaxTerms = 400;
@@ -363,7 +401,23 @@ XmStatus SegmentedQuad(F f, double a, double b, double segMax, int nodes, double
     const double span = b - a;
     int nSeg = 1;
     if (span > segMax) {
-        nSeg = static_cast<int>(span / segMax) + 1;
+        const double nSegReal = span / segMax;
+        /* ★ **越界窄化必须消除**（W-N7c-fix；22 篇 §4 禁隐式/越界窄化）：
+         *   `static_cast<int>(nSegReal)` 在 nSegReal 超出 int32 范围时是
+         *   **未定义行为**（C++ [conv.fpint]/1：实数到整数的转换，若目标类型无法
+         *   表示该值 ⇒ 结果未定义）⇒ ⇒ 旧实现里 `Si` 的大自变量端
+         *   （|x| > 3.4e9 ⇒ 段数 > 2^31）的段数是**未定义值** ⇒ 段循环可能
+         *   **一次都不执行** ⇒ `Si` 静默返回 **0.0** 且自报界 **abs = 0**
+         *   （谎称精确；真值 π/2 ≈ 1.5708）⇒ **静默错值**。
+         *   ⇒ 这里**先判后转**：段数超出 int32 范围 ⇒ 该路径**能力不足**
+         *   （分段求积的段数本来就放不进 int32）⇒ 返回 `XM_UNSUPPORTED`
+         *   （**能力边界**，不是数值失效）⇒ 失败路径**不写** value 与 err
+         *   （22 篇 §3.1）。判据写成 `!(nSegReal < 2147483647.0)` ⇒ NaN 也被拦下
+         *   （**只用 < 判定**，22 篇 §4 禁浮点 == 作逻辑判断）。 */
+        if (!(nSegReal < 2147483647.0)) {
+            return XM_UNSUPPORTED;
+        }
+        nSeg = static_cast<int>(nSegReal) + 1;
     }
     const double step = span / static_cast<double>(nSeg);
     double coarse = 0.0;
@@ -581,6 +635,7 @@ void FresnelAsymptotic(double x, double* f, double* g, double* trunc)
 /// @param[in]  x 正的自变量
 /// @param[out] s sin(phase) 的 DD 值
 /// @param[out] c cos(phase) 的 DD 值
+/// @return 状态码（`XM_UNSUPPORTED` ⇒ 相位超出三角归约的有效域）
 /// @note **rev4 为什么相位必须走 DD**：Fresnel 的渐近项是
 ///       f(x)·cos(πx²/2) + g(x)·sin(πx²/2)，而相位的**量级是 x²** ⇒ 相位在
 ///       double 里的**表示误差**是 u·|phase|（x = 28.7 时 |phase| ≈ 1296 ⇒
@@ -589,19 +644,34 @@ void FresnelAsymptotic(double x, double* f, double* g, double* trunc)
 ///       相位在 DD 里组装（误差 ~1e−28）后该项消失。
 /// @note 相位的高位字交给层内的 DD 正弦余弦核（归约误差 |x|·2^−158），
 ///       再用低位字做一阶修正 sin(p_hi+p_lo) = sin p_hi + p_lo·cos p_hi。
-void FresnelPhaseDd(double x, Dd* s, Dd* c)
+/// @note ★ **相位必须先判归约有效域**（W-N7c-fix）：真正喂给三角核的是
+///       **相位** `p = (π/2)·x²`（不是 x）⇒ 三角核的有效域 `|p| <= 2^53`
+///       对应的自变量上限是 `|x| <= sqrt(2^54/π) ≈ 7.5726e7` ⇒ **Fresnel 的
+///       能力边界比 sin/cos 早得多**（旧实现对 |x| > 2^53 之外**无任何守卫**
+///       ⇒ 实测 `FresnelS(1e9)` 得 0.46045（真值 0.5）、`FresnelS(1e10)` 得
+///       **−7.21e72**（完全崩坏）⇒ **静默错值**）⇒ 这里用**同一条位级判据**
+///       `TrigArgOutOfDomain`（复用仓内已有的实现，零新增状态码）⇒ 越界返回
+///       `XM_UNSUPPORTED`（**能力边界**）⇒ 失败路径**不写** value 与 err
+///       （22 篇 §3.1）。判据施加在**喂给三角核的那个值**（`phase.hi`）上
+///       ⇒ 与三角核自身的边界**逐位同口径**。
+XmStatus FresnelPhaseDd(double x, Dd* s, Dd* c)
 {
     const Dd xd{x, 0.0};
     const Dd x2 = ddMulDouble(xd, x); /* x² 精确 */
     const Dd halfPi = ddAdd(ddAdd(Dd{xm::special::kPi2Hi, 0.0}, Dd{xm::special::kPi2Lo, 0.0}),
                              Dd{xm::special::kPi2Tail, 0.0});
     const Dd phase = ddMul(x2, halfPi);
+    if (TrigArgOutOfDomain(phase.hi)) {
+        /* 相位超出三角归约的有效域（|p| > 2^53）⇒ 归约失真 ⇒ 显式失败 */
+        return XM_UNSUPPORTED;
+    }
     Dd s0{0.0, 0.0};
     Dd c0{0.0, 0.0};
     SinCosKernel(phase.hi, &s0, &c0);
     /* 一阶修正（p_lo² ~ 1e−24 ⇒ 二阶项可略） */
     *s = ddAdd(s0, ddMulDouble(c0, phase.lo));
     *c = ddSub(c0, ddMulDouble(s0, phase.lo));
+    return XM_OK;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -1055,6 +1125,17 @@ XmStatus XmSpecial_Si(double x, double* value, XmErrBound* err)
     if (!Xm_IsFinite(x)) {
         return XM_DOMAIN;
     }
+    /* ★ **三角归约有效域守卫**（W-N7c-fix）：`Si` 的被积函数是 `sin(t)/t`
+     *   （t ∈ [0, |x|]）⇒ 真正喂给三角核的自变量最大是 **|x|** ⇒ 与
+     *   `sin` / `cos` / `tan` 同一条边界（|x| > 2^53 ⇒ 归约失真 ⇒ 结果彻底
+     *   错误）⇒ 复用仓内已有的**位级**判据 `TrigArgOutOfDomain`（零新增状态码）
+     *   ⇒ 越界返回 `XM_UNSUPPORTED`（**能力边界**，不是数值失效）⇒ 失败路径
+     *   **不写** value 与 err（22 篇 §3.1）。
+     *   ⇒ 旧实现对这条带**无任何守卫** ⇒ 实测 `Si(1e15)` 得 **0.0** 且自报界
+     *   **abs = 0**（谎称精确；真值 π/2 ≈ 1.5708）⇒ **静默错值**。 */
+    if (TrigArgOutOfDomain(x)) {
+        return XM_UNSUPPORTED;
+    }
 
     const double ax = std::fabs(x);
     double quadErr = 0.0;
@@ -1085,6 +1166,17 @@ XmStatus XmSpecial_Ci(double x, double* value, XmErrBound* err)
     }
     if (x <= 0.0) {
         return XM_DOMAIN;
+    }
+    /* ★ **三角归约有效域守卫**（W-N7c-fix）：`Ci` 的尾部积分路径把 **x** 喂给
+     *   三角核（`CiAsymptoticDd` 里的 `sin x` / `cos x`）⇒ 与 `sin` / `cos` /
+     *   `tan` 同一条边界（|x| > 2^53 ⇒ 归约失真）⇒ 复用仓内已有的**位级**判据
+     *   `TrigArgOutOfDomain`（零新增状态码）⇒ 越界返回 `XM_UNSUPPORTED`
+     *   （**能力边界**）⇒ 失败路径**不写** value 与 err（22 篇 §3.1）。
+     *   ⇒ 旧实现对这条带**无任何守卫** ⇒ 实测 `Ci(1e18)` 返回 `XM_OK` 且值
+     *   **0.7756**（真值 −9.93e−19）、自报界 **3.44e−16** ⇒ **绝对误差 0.776**
+     *   （超界 2e15 倍）⇒ **静默错值**。 */
+    if (TrigArgOutOfDomain(x)) {
+        return XM_UNSUPPORTED;
     }
 
     /* **rev5 重写路径**：旧路径（`γ + ln x + ∫_0^x (cos t−1)/t dt`）在**大 x**
@@ -1151,7 +1243,10 @@ XmStatus XmSpecial_FresnelS(double x, double* value, XmErrBound* err)
     FresnelAsymptotic(ax, &f, &g, &trunc);
     Dd ps{0.0, 0.0};
     Dd pc{0.0, 0.0};
-    FresnelPhaseDd(ax, &ps, &pc);
+    const XmStatus pst = FresnelPhaseDd(ax, &ps, &pc);
+    if (pst != XM_OK) {
+        return pst;  /* 相位超出三角归约的有效域 ⇒ 能力边界（失败不写出参） */
+    }
     const Dd vdd = ddSub(Dd{0.5, 0.0}, ddAdd(ddMul(Dd{f, 0.0}, pc), ddMul(Dd{g, 0.0}, ps)));
     double v = DdToDouble(vdd);
     if (x < 0.0) {
@@ -1201,7 +1296,10 @@ XmStatus XmSpecial_FresnelC(double x, double* value, XmErrBound* err)
     FresnelAsymptotic(ax, &f, &g, &trunc);
     Dd ps{0.0, 0.0};
     Dd pc{0.0, 0.0};
-    FresnelPhaseDd(ax, &ps, &pc);
+    const XmStatus pst = FresnelPhaseDd(ax, &ps, &pc);
+    if (pst != XM_OK) {
+        return pst;  /* 相位超出三角归约的有效域 ⇒ 能力边界（失败不写出参） */
+    }
     const Dd vdd = ddAdd(Dd{0.5, 0.0}, ddSub(ddMul(Dd{f, 0.0}, ps), ddMul(Dd{g, 0.0}, pc)));
     const double v = DdToDouble(vdd);
     if (!Xm_IsFinite(v)) {
