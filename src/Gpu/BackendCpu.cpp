@@ -9,7 +9,7 @@
  *  说明:
  *      **R1 能力探测是本层的诚实性底座，**不得**假阳性**（17 篇 §4.4 第 3 条
  *      「回退判定必须发生在加载 / 初始化任何 GPU 运行时之前」+ ADR-3 零强制外部依赖）：
- *      `XM_WITH_CUDA` 只是**构建开关**，它回答的是「构建时要不要编 CUDA 相关代码」；
+ *      编译期能力宏 `XM_HAVE_CUDA` 只是**构建开关**，它回答的是「构建时要不要编 CUDA 相关代码」；
  *      而 `ProbeBackend()` 回答的是「**此刻**有没有可用的 GPU 后端」
  *      （03 篇 §3.5：编译期宏与运行期查询**不可混用**）。
  *      ⇒ 本版的 CUDA / cuBLAS / Kokkos 后端**均未实现** ⇒ 即便
@@ -37,6 +37,13 @@
 
 namespace xm {
 namespace gpu {
+
+// 编译期能力宏 `XM_HAVE_CUDA` 只说明「构建开关打开过」，**不**说明「有 GPU 后端」：
+// 本版未实现 CUDA 后端 ⇒ 恒走 CPU 参考后端（假阳性禁令见 17 篇 §4.4 + 03 篇 §3.5）。
+// NOTE: 按 03 篇 §3.5，该宏必须下发 0/1 ⇒ 这里断言它**不是** CMake 的 ON/OFF 字符串
+//   （否则 `#if XM_HAVE_CUDA` 会把 "ON" 求值为 0 ⇒ 开了也判成「没有」）。
+static_assert(XM_HAVE_CUDA == 0 || XM_HAVE_CUDA == 1,
+              "XM_HAVE_CUDA 必须是 0/1（03 篇 §3.5）");
 
 BackendCaps ProbeBackend()
 {

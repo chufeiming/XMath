@@ -123,6 +123,7 @@ double RefTolerance(int64_t n, long double s)
 XmGpuPolicy MakePolicy(XmGpuReduceOrder order)
 {
     XmGpuPolicy p;
+    std::memset(&p, 0, sizeof p);
     p.structSize = static_cast<uint32_t>(sizeof(XmGpuPolicy));
     p.deviceIndex = -1;
     p.batchSize = 0;
@@ -329,6 +330,7 @@ extern "C" int XmTest_Gpu_Run(void)
             double value = 0.0;
             XmErrBound err;
             XmGpuResultInfo info;
+            std::memset(&info, 0, sizeof info);
             c.Status(XmGpu_ReduceSum(&policy, values, n, &value, &err, &info), XM_OK,
                      "ReduceSum：求和成功");
 
@@ -391,6 +393,7 @@ extern "C" int XmTest_Gpu_Run(void)
         double value = 0.0;
         XmErrBound err;
         XmGpuResultInfo info;
+        std::memset(&info, 0, sizeof info);
         c.Status(XmGpu_ReduceSum(&policy, values, n, &value, &err, &info), XM_OK,
                  "透明回退：无 GPU 时归约**成功**（不是失败）");
         c.Check(info.backend == XM_GPU_BACKEND_CPU_REF, "回退：结果标明后端 = CPU 参考后端");
@@ -508,6 +511,7 @@ extern "C" int XmTest_Gpu_Run(void)
         double value = 0.0;
         XmErrBound err;
         XmGpuResultInfo info;
+        std::memset(&info, 0, sizeof info);
         c.Status(XmGpu_ReduceSum(&policy, nullptr, 0, &value, &err, &info), XM_OK,
                  "空归约：sum ⇒ XM_OK");
         c.Ulp("空归约：sum = 0（单位元）", value, 0.0, 0.0);
@@ -542,6 +546,7 @@ extern "C" int XmTest_Gpu_Run(void)
             double value = 0.0;
             XmErrBound err;
             XmGpuResultInfo info;
+            std::memset(&info, 0, sizeof info);
             c.Status(XmGpu_ReduceSum(&policy, values, n, &first, &err, &info), XM_OK,
                      "确定性：首次求和成功");
             bool allSame = true;
@@ -649,6 +654,7 @@ extern "C" int XmTest_Gpu_Run(void)
         int64_t written = 0;
         XmErrBound err;
         XmGpuResultInfo info;
+        std::memset(&info, 0, sizeof info);
         c.Status(XmGpu_BatchApply(&explicitPolicy, in, n, out, 8, &written, &err, &info), XM_OK,
                  "BatchApply：批处理成功");
         c.Check(written == 3, "BatchApply：写入批次数正确");
