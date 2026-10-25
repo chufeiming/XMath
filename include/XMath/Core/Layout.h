@@ -28,6 +28,7 @@
  *          XmCore_CopyColumnMajorToRowMajorBytes
  *  不变量: 成功路径恒写全出参（含 err 的 {0, 0}）；失败路径一律不写出参；
  *          列主序元素的源下标恒为 c*lda+r；行主序元素的目标下标恒为 r*cols+c；
+ *          列主序侧的跨度下界恒为 `lda >= rows`（相邻列不得重叠）；
  *          搬运后目标元素与源元素**逐位相同**
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
@@ -42,6 +43,17 @@
  *                      **且** 参数集合与语义在裁定落地后的那一次 ABI 基线重生成中
  *                      保持不变 ⇒ 随该次重生成改标 `[STABLE]`）⇒ **只改注释 ⇒
  *                      公共 API 签名与 ABI 零漂移**。
+ *      2026-10-25  rev3  **列主序侧的跨度下界由「不小于 `cols`」收紧为「不小于
+ *                      `rows`」**（26 篇 **A-199** 的落地；同族缺陷 **A-198**）：
+ *                      旧口径允许「`cols` ≤ `lda` < `rows`」⇒ 相邻两列**重叠**
+ *                      （元素 (r,c) 与 (r,c+1) 指向同一处）⇒ 重排读到的是错位内存
+ *                      ⇒ **静默算错**；且与本文件行主序侧的 `ldc` 下界「不小于
+ *                      `rows`」**不对称** ⇒ 两侧统一为「**跨度 ≥ 该跨度方向上块的
+ *                      自身长度**」（列主序的块 = 列，块长 = `rows`）。
+ *                      ⇒ **可接受的输入集合收紧（行为变更）**：落在该区间的调用方
+ *                      现在被判 `XM_BAD_PARAM` ⇒ ⇒ **仓外快照作废**（外部调用方按
+ *                      旧口径写的调用点失效）⇒ 公共 API 签名与 ABI **零漂移**
+ *                      （只改校验与注释）。
  *============================================================================*/
 #ifndef XMATH_CORE_LAYOUT_H
 #define XMATH_CORE_LAYOUT_H
@@ -60,19 +72,24 @@ extern "C" {
  * @param[in]  src  列主序源缓冲（基址）；元素 (r, c) 位于 `src[c * lda + r]`。
  * @param[in]  rows 行数；须 >= 1。
  * @param[in]  cols 列数；须 >= 1。
- * @param[in]  lda  列主序行跨度（相邻两列首元素的元素间隔）；须 >= cols。
+ * @param[in]  lda  列主序行跨度（相邻两列首元素的元素间隔）；须 >= rows。
  * @param[out] dst  行主序目标缓冲（基址）；元素 (r, c) 位于 `dst[r * cols + c]`；
  *                 须容纳 `rows * cols` 个元素。
  * @param[out] err  误差界（成功时恒被写入 `{0, 0}`；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM src / dst / err 为空；rows <= 0；cols <= 0；lda < cols；
+ * @retval XM_BAD_PARAM src / dst / err 为空；rows <= 0；cols <= 0；lda < rows；
  *         元素总数或缓冲字节规模溢出 int64。
  * @note **位精确搬运 ⇒ 误差恒为 0**：本操作只复制元素、不做任何算术（无舍入）
  *       ⇒ 目标缓冲与源**逐位相同**。故 `err` 恒为 `{abs = 0, rel = 0}`——
  *       这是**如实声明"精确"**，不是"省略误差界"（03 篇 §3.1）。
- * @note `lda > cols` 的**带隙**（列主序的行填充位）**不搬运**：目标缓冲是紧密
+ * @note `lda > rows` 的**带隙**（列主序的行填充位）**不搬运**：目标缓冲是紧密
  *       的行主序，源里的填充位被丢弃——这正是"重排"的定义。
  * @note 目标缓冲是**紧密**的（行主序无空隙）；本入口不提供带隙的行主序目标。
+ * @note **跨度下界为什么是 `rows` 而不是 `cols`**：`lda` 是**相邻两列首元素的元素
+ *       间隔** ⇒ 若 `lda < rows`，列 c 的末元素会落进列 c+1 的首元素区间 ⇒
+ *       **相邻列重叠** ⇒ 重排读到的不是矩阵而是错位的内存（**静默算错**，不报错）
+ *       ⇒ 契约取「**跨度 ≥ 该跨度方向上块的自身长度**」（列主序的块 = 列，块长 =
+ *       `rows`）⇒ 与行主序侧目标跨度的 `ldc` 下界**对称**（26 篇 A-199）。
  * @warning 调用方义务：源缓冲须至少容纳 `(cols - 1) * lda + rows` 个元素、目标
  *          缓冲须至少容纳 `rows * cols` 个元素；本层**无法**校验真实容量。
  * @see XmCore_CopyRowMajorToColumnMajor()
@@ -108,11 +125,11 @@ XmStatus XmCore_CopyRowMajorToColumnMajor(const double* src, int64_t rows, int64
  * @param[in]  src      列主序源缓冲（基址）；元素 (r, c) 位于 `src[c * lda + r]`。
  * @param[in]  rows     行数；须 >= 1。
  * @param[in]  cols     列数；须 >= 1。
- * @param[in]  lda      列主序行跨度；须 >= cols。
+ * @param[in]  lda      列主序行跨度；须 >= rows。
  * @param[in]  elemBytes 单个元素的字节宽度；须 >= 1。
  * @param[out] dst      行主序目标缓冲（基址）；须容纳 `rows * cols * elemBytes` 字节。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM src / dst 为空；rows <= 0；cols <= 0；lda < cols；
+ * @retval XM_BAD_PARAM src / dst 为空；rows <= 0；cols <= 0；lda < rows；
  *         elemBytes <= 0；字节数或元素下标溢出 int64。
  * @note **为什么要有宽度泛型入口**：L11 的外部缓冲区交入支持多种 dtype
  *       （F32 / F64 / I32 / I64 / BOOL），而**精度档**由本头的 typed 入口承载

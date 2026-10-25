@@ -18,6 +18,12 @@
  *      同款要求）。下标算术若放任溢出，算出来的地址会指向缓冲之外 ⇒ 静默
  *      读错内存，而不是报一个错。
  *
+ *      **跨度下界同理，且两侧对称**：列主序的 `lda` 是相邻两列首元素的元素间隔
+ *      ⇒ `lda < rows` 时相邻列**重叠**（元素 (r,c) 与 (r,c+1) 指向同一处）⇒ 重排
+ *      读到的是错位内存 ⇒ 静默算错；行主序侧的目标跨度 `ldc` 下界恒为 `rows`
+ *      ⇒ ⇒ 两侧统一取「**跨度 ≥ 该跨度方向上块的自身长度**」（26 篇 A-199）⇒
+ *      ⇒ 列主序侧的校验是 `lda < rows` ⇒ **可接受的输入集合收紧**（行为变更）。
+ *
  *      **不做字节序转换**：外部缓冲区是**宿主序**（调用方自己的内存）⇒ 这里只
  *      做元素搬运；字节序归一只属于序列化格式的职责（15 篇 §4.7 的交接三要素
  *      只含布局 / 标量类型 / 所有权）。
@@ -26,11 +32,17 @@
  *  导出:   XmCore_CopyColumnMajorToRowMajor、XmCore_CopyRowMajorToColumnMajor、
  *          XmCore_CopyColumnMajorToRowMajorBytes
  *  不变量: 搬运后 dst[r*cols+c] 与源元素逐位相同；失败路径不写 dst / err；
- *          成功路径恒写 err 的 {0, 0}
+ *          成功路径恒写 err 的 {0, 0}；列主序侧的跨度下界恒为 lda >= rows
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W15：L0-Core 落地布局重排原语）
+ *      2026-10-25  rev2  **列主序侧的跨度下界由 `lda < cols` 改为 `lda < rows`**
+ *                      （26 篇 A-199 / A-198 的落地，W-N7i）：旧口径允许
+ *                      「`cols` ≤ `lda` < `rows`」⇒ 相邻列重叠 ⇒ 静默算错 ⇒ 与行主序
+ *                      侧 `ldc < rows` 不对称 ⇒ ⇒ 两处校验（typed 档 / 字节档）
+ *                      同步收紧；**行为变更**（该区间现在判 XM_BAD_PARAM）⇒
+ *                      公共 API 签名与 ABI 零漂移（只改校验与注释）
  *============================================================================*/
 
 #include "XMath/Core/Layout.h"
@@ -133,8 +145,8 @@ extern "C" XmStatus XmCore_CopyColumnMajorToRowMajor(const double* src, int64_t 
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    if (lda < cols) {
-        return XM_BAD_PARAM;                        // 行跨度不足 ⇒ 越界读
+    if (lda < rows) {
+        return XM_BAD_PARAM;                        // 行跨度不足 ⇒ 相邻列重叠 ⇒ 越界读
     }
     st = xm::layout::CheckStride(cols, lda, rows);
     if (!XM_SUCCEEDED(st)) {
@@ -204,8 +216,8 @@ extern "C" XmStatus XmCore_CopyColumnMajorToRowMajorBytes(const void* src, int64
     if (!XM_SUCCEEDED(st)) {
         return st;
     }
-    if (lda < cols) {
-        return XM_BAD_PARAM;                        // 行跨度不足 ⇒ 越界读
+    if (lda < rows) {
+        return XM_BAD_PARAM;                        // 行跨度不足 ⇒ 相邻列重叠 ⇒ 越界读
     }
     st = xm::layout::CheckStride(cols, lda, rows);
     if (!XM_SUCCEEDED(st)) {

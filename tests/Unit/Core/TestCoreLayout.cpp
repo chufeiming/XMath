@@ -23,6 +23,11 @@
  *      `XmPlatform_ViewFromColumnMajor()` 与本套件的原语是**两条入口**，
  *      同一份列主序输入必须得到**逐位相同**的结果 ⇒ 两边的下标算术若有分叉
  *      （带隙处理 / 跨度校验），这里会立刻炸出来。
+ *
+ *      **跨度下界与容量口径必须被机械核对**（26 篇 A-196 的病根）：A-196 抓到
+ *      的是「公共头的布局注释撒谎」⇒ 其根因是**这类注释从未被机械核对过**⇒ ⇒
+ *      本套件除断言**行为**（`cols <= lda < rows` 区间被拒 / 没有越界读）外，另
+ *      **扫描公共头源码文本**、断言跨度下界与容量口径逐字一致 ⇒ ⇒ 承诺面也进断言。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Core/Layout.h、XMath/Core/Precision.h、
  *          XMath/Platform/Interop.h
@@ -34,6 +39,16 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（W15：L0-Core 布局重排原语套件）
+ *      2026-10-25  rev2  **补 `cols <= lda < rows` 区间的负例 + 承诺面机械核对**
+ *                      （26 篇 A-198 / A-199，W-N7i）：该区间在旧口径下**合法**
+ *                      ⇒ 是 A-198 的**测试盲区** ⇒ 新增：① 区间必须被拒（typed 档与
+ *                      字节档各一条）；② **没有发生搬运**（目标缓冲一个字节都没被
+ *                      改写、误差界一个字段都没被改写 ⇒ 22 篇 §3.1）；③ 源缓冲
+ *                      **恰好**只有实现若不校验就会读到的长度（越界读会被消毒器
+ *                      抓到）；④ 下界下方一格 `lda == rows - 1` 同样被拒；
+ *                      ⑤ 边界 `lda == rows` 必须被接受且逐位正确；⑥ **扫描公共头
+ *                      源码文本**断言跨度下界与容量口径逐字一致（A-196 病根的正面
+ *                      封堵）；⇒ 既有负例「`lda` 不小于 `cols`」按新口径改写
  *============================================================================*/
 
 #include "XMath/Core/Layout.h"
@@ -43,7 +58,9 @@
 
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "Framework/Case.h"
 
@@ -51,6 +68,41 @@ namespace {
 
 /// 哨兵字节（用于验证"失败不写出参"）
 constexpr uint8_t kSentinel = 0xA5;
+
+/// 读文件全部内容（源码扫描用）
+bool ReadWholeFile(const char* path, std::string* out)
+{
+    std::FILE* fp = std::fopen(path, "rb");
+    if (fp == nullptr) {
+        return false;
+    }
+    out->clear();
+    char buf[4096];
+    size_t n = 0U;
+    while ((n = std::fread(buf, 1U, sizeof buf, fp)) > 0U) {
+        out->append(buf, n);
+    }
+    std::fclose(fp);
+    return true;
+}
+
+/// 取公共头里某个 API 的 Doxygen 块（从 "/**" 到 "*/"）
+/// @param text 头文件全文；@param decl 该 API 的**声明片段**（须带参数表开头，
+///              以免命中 @see 里的「名字()」写法）
+/// @note 定位失败时返回空串 ⇒ 调用方的「块内必须含…」断言**必红**（不静默放过）
+std::string DocBlock(const std::string& text, const char* decl)
+{
+    const size_t at = text.find(decl);
+    if (at == std::string::npos) {
+        return std::string();
+    }
+    const size_t begin = text.rfind("/**", at);
+    const size_t end   = text.find("*/", at);
+    if ((begin == std::string::npos) || (end == std::string::npos)) {
+        return std::string();
+    }
+    return text.substr(begin, (end + 2) - begin);
+}
 
 /// 两个双精度是否**逐位**相同（位模式比较：整数比较，不是浮点比较）
 bool BitSame(double a, double b)
@@ -202,8 +254,8 @@ extern "C" int XmTest_CoreLayout_Run(void)
         XmErrBound err{};
         FillSentinel(reinterpret_cast<uint8_t*>(dst), sizeof dst);
 
-        c.Status(XmCore_CopyColumnMajorToRowMajor(src, 3, 4, 3, dst, &err), XM_BAD_PARAM,
-                 "lda < cols 判坏参数（越界读）");
+        c.Status(XmCore_CopyColumnMajorToRowMajor(src, 3, 4, 2, dst, &err), XM_BAD_PARAM,
+                 "lda < rows 判坏参数（相邻列重叠 ⇒ 越界读）");
         c.Status(XmCore_CopyColumnMajorToRowMajor(src, 3, 4, -1, dst, &err), XM_BAD_PARAM,
                  "负 lda 判坏参数");
         c.Status(XmCore_CopyColumnMajorToRowMajor(src, 0, 4, 4, dst, &err), XM_BAD_PARAM,
@@ -305,7 +357,7 @@ extern "C" int XmTest_CoreLayout_Run(void)
         c.Status(XmCore_CopyColumnMajorToRowMajorBytes(src, rows, cols, lda, elemBytes, nullptr),
                  XM_BAD_PARAM, "字节档：目标空指针判坏参数");
         c.Status(XmCore_CopyColumnMajorToRowMajorBytes(src, rows, cols, cols - 1, elemBytes, dst),
-                 XM_BAD_PARAM, "字节档：lda < cols 判坏参数");
+                 XM_BAD_PARAM, "字节档：lda < rows 判坏参数");
     }
 
     /* ── 与 L11 路径交叉对账（同一份列主序输入 ⇒ 两条入口结果逐位相同） ── */
@@ -344,6 +396,99 @@ extern "C" int XmTest_CoreLayout_Run(void)
             }
         }
     }
+
+    /* ── 负路径：`cols <= lda < rows` 区间必须被拒（26 篇 A-198 的测试盲区）──
+     * 机制：列主序的读区间是 `(cols-1)*lda + rows` 个元素 ⇒ 跨度下界若取 `cols`，
+     * 则「`cols` ≤ `lda` < `rows`」这一区间**合法** ⇒ 相邻列**重叠** ⇒ 静默算错
+     * ⇒ 本块断言该区间**必须被拒**，且**没有发生搬运**（目标缓冲一个字节都没被
+     * 改写、误差界一个字段都没被改写）⇒ ★ **能咬**：把校验改回「跨度下界取
+     * `cols`」⇒ 状态码断言与搬运断言**同时必红**。
+     * ★ 源缓冲**恰好**只有「实现若不校验就会读到」的长度 ⇒ 任何越界读都会越出
+     *   该数组（消毒器可直接抓到）。
+     */
+    {
+        const int64_t rows = 5;
+        const int64_t cols = 2;
+        const int64_t lda  = 2;                 /* cols <= lda < rows（2 <= 2 < 5）*/
+        /* 读区间长度 = (cols-1)*lda + rows = 7 ⇒ 源缓冲恰好 7 个元素 */
+        double src[7] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0};
+        double dst[10] = {};
+        XmErrBound err{};
+        err.abs = 123.0;                        /* 预置非零：失败必须不写 */
+        err.rel = 456.0;
+        FillSentinel(reinterpret_cast<uint8_t*>(dst), sizeof dst);
+
+        c.Status(XmCore_CopyColumnMajorToRowMajor(src, rows, cols, lda, dst, &err), XM_BAD_PARAM,
+                 "列主序 → 行主序：cols <= lda < rows 判坏参数（相邻列重叠 ⇒ 越界读）");
+        c.Check(IsSentinel(reinterpret_cast<const uint8_t*>(dst), sizeof dst),
+                "负路径：失败不写目标缓冲 ⇒ 没有搬运、没有越界读（22 篇 §3.1）");
+        c.Check(BitSame(err.abs, 123.0) && BitSame(err.rel, 456.0),
+                "负路径：失败不写误差界出参（22 篇 §3.1）");
+
+        /* 字节档同款（宽度泛型档与 typed 档是同一份判据） */
+        uint8_t srcBytes[7 * 8] = {};
+        uint8_t dstBytes[10 * 8] = {};
+        FillSentinel(dstBytes, sizeof dstBytes);
+        c.Status(XmCore_CopyColumnMajorToRowMajorBytes(srcBytes, rows, cols, lda, 8, dstBytes),
+                 XM_BAD_PARAM, "字节档：cols <= lda < rows 判坏参数");
+        c.Check(IsSentinel(dstBytes, sizeof dstBytes), "字节档：负路径不写目标缓冲");
+
+        /* 下界下方一格：`lda == rows - 1` 同样必须被拒 */
+        {
+            double src2[5] = {};
+            double dst2[6] = {};
+            XmErrBound err2{};
+            FillSentinel(reinterpret_cast<uint8_t*>(dst2), sizeof dst2);
+            c.Status(XmCore_CopyColumnMajorToRowMajor(src2, 3, 2, 2, dst2, &err2), XM_BAD_PARAM,
+                     "列主序 → 行主序：lda == rows - 1（下界下方一格）判坏参数");
+            c.Check(IsSentinel(reinterpret_cast<const uint8_t*>(dst2), sizeof dst2),
+                    "负路径：下界下方一格同样不写目标缓冲");
+        }
+    }
+
+    /* ── 边界：新跨度下界的边界本身（`lda == rows`）必须被接受 ───────────── */
+    {
+        const int64_t rows = 3;
+        const int64_t cols = 2;
+        const int64_t lda  = 3;                 /* 恰在下界上 */
+        double src[6] = {};                     /* 读区间 = (cols-1)*lda + rows = 6 */
+        double dst[6] = {};
+        FillColumnMajor(src, rows, cols, lda);
+
+        XmErrBound err{};
+        c.Status(XmCore_CopyColumnMajorToRowMajor(src, rows, cols, lda, dst, &err), XM_OK,
+                 "列主序 → 行主序：lda == rows（下界本身）判成功");
+        for (int64_t r = 0; r < rows; ++r) {
+            for (int64_t cc = 0; cc < cols; ++cc) {
+                c.Check(BitSame(dst[(r * cols) + cc], Sample(r, cc, cols)),
+                        "列主序 → 行主序：下界边界的元素逐位相等");
+            }
+        }
+    }
+
+    /* ── 承诺面机械核对：跨度下界与容量口径（26 篇 A-196 的病根）───────────
+     * A-196 抓到的「公共头布局注释撒谎」，其根因是**这类注释从未被机械核对过**
+     * ⇒ ⇒ 本块扫描公共头源码文本：断言 ① 跨度下界逐字写为 `rows`；② 旧下界
+     * （`cols`）已不在承诺里；③ 容量口径逐字为 `(cols - 1) * lda + rows`。
+     * ★ **能咬**：把公共头改回旧口径 ⇒ 断言必红。
+     */
+#ifdef XM_TEST_SOURCE_ROOT
+    {
+        const std::string root = XM_TEST_SOURCE_ROOT;
+        std::string text;
+        const bool ok = ReadWholeFile((root + "/include/XMath/Core/Layout.h").c_str(), &text);
+        c.Check(ok, "承诺面：能读到 Core/Layout.h（源码扫描的前置条件）");
+        const std::string doc = DocBlock(text, "XmCore_CopyColumnMajorToRowMajor(const");
+        c.Check(!doc.empty(), "承诺面：能定位到列主序原语的 Doxygen 块");
+        c.Check(doc.find("须 >= rows") != std::string::npos, "承诺面：跨度下界写为 rows");
+        c.Check(doc.find("须 >= cols") == std::string::npos,
+                "承诺面：旧的跨度下界（cols）已不在承诺里");
+        c.Check(doc.find("lda < cols") == std::string::npos,
+                "承诺面：旧的跨度下界判据（lda < cols）已不在承诺里");
+        c.Check(doc.find("(cols - 1) * lda + rows") != std::string::npos,
+                "承诺面：容量口径为 (cols - 1) * lda + rows 个元素");
+    }
+#endif
 
     return c.Report("CoreLayout");
 }

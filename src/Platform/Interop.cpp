@@ -15,7 +15,10 @@
  *      `release` 三元组**皆空** ⇒ 本层既不代管，也不假装能检测它是否已失效
  *      （15 篇 §4.3）。视图存活期间调用方不得释放或重分配那块内存。
  *
- *      **R3 `lda` 必须校验**：`lda < cols` ⇒ 越界读 ⇒ 一律 `XM_BAD_PARAM`。
+ *      **R3 `lda` 必须校验，且下界随所声明的存储序而异**：列主序 ⇒ `lda` 是相邻
+ *      两列首元素的元素间隔 ⇒ 不小于 `rows`（否则相邻列重叠 ⇒ 越界读 ⇒ 静默算错）；
+ *      行主序 ⇒ `lda` 不小于 `cols`（行跨度须容纳一行）⇒ ⇒ 两侧的判据是同一条
+ *      「**跨度 ≥ 该跨度方向上块的自身长度**」⇒ 一律 `XM_BAD_PARAM`（26 篇 A-199）。
  *
  *      **R4 重排原语的归属（诚实登记）**：按 15 篇 §1.3 的裁定，行 ↔ 列主序
  *      的**转换原语**应归 `Core/Layout.h`（L0-Core），以免 L3 的 LAPACK 后端
@@ -29,14 +32,24 @@
  *  依赖:   platform/interop（公共面）、platform/internal（层内基元）、
  *          core/layout（行 ↔ 列主序重排原语，唯一的重排实现点）
  *  导出:   XmPlatform_ViewFromRowMajor、XmPlatform_ViewFromColumnMajor
- *  不变量: 交入的视图 owner / retain / release 恒为 NULL；lda < cols 一律判
- *          XM_BAD_PARAM；失败路径一律不写出参
+ *  不变量: 交入的视图 owner / retain / release 恒为 NULL；列主序语义下
+ *          lda < rows、行主序语义下 lda < cols 一律判 XM_BAD_PARAM；
+ *          失败路径一律不写出参
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（L11-T1：L11 数值平台——外部缓冲区交入）
  *      2026-10-23  rev2  重排原语改为**向下调用** `Core/Layout.h` 的宽度泛型
  *                        原语 ⇒ 删除本层内的那份重排实现（全仓只留一份）
+ *      2026-10-25  rev3  **跨度下界按存储序分口径 + 容量口径对齐**
+ *                        （26 篇 A-198 / A-199，W-N7i）：① 列主序路径的校验由
+ *                        「`lda` 不小于 `cols`」改为「`lda` 不小于 `rows`」⇒ 与行主序
+ *                        侧的 `ldc` 下界**对称**（统一为「跨度 ≥ 该跨度方向上块的
+ *                        自身长度」）⇒ **可接受的输入集合收紧（行为变更）**：落在
+ *                        「`cols` ≤ `lda` < `rows`」的调用方现在判 XM_BAD_PARAM；
+ *                        ② 行主序路径的下界**保持**「`lda` 不小于 `cols`」不变
+ *                        （该路径 `lda` 不参与地址计算，收紧它只会误拒合法的行主序
+ *                        调用点 ⇒ 无收益）⇒ 公共 API 签名与 ABI 零漂移
  *============================================================================*/
 #include "XMath/Platform/Interop.h"
 
@@ -46,7 +59,10 @@
 
 namespace {
 
-/// 校验外部缓冲区描述的公共部分（行数 / 列数 / lda / 元素宽度）
+/// 校验外部缓冲区描述的公共部分（行数 / 列数 / 元素宽度）
+/// @note **跨度下界不在此校验**：下界依**所声明的存储序**而异（列主序 ⇒ `lda`
+///       不小于 `rows`；行主序 ⇒ 不小于 `cols`）⇒ 由两条入口各自校验 ⇒
+///       **一条判据一处实现**，不把两种语义揉进公共判据里（26 篇 A-199）。
 XmStatus CheckForeign(const XmForeignView* foreign, int64_t* count)
 {
     if (foreign == nullptr) {
@@ -60,9 +76,6 @@ XmStatus CheckForeign(const XmForeignView* foreign, int64_t* count)
     }
     if ((foreign->rows < 0) || (foreign->cols < 0)) {
         return XM_BAD_PARAM;
-    }
-    if (foreign->lda < foreign->cols) {
-        return XM_BAD_PARAM;                       // 行跨度不足 ⇒ 越界读
     }
     if ((foreign->rows != 0) && (foreign->cols != 0) && (foreign->data == nullptr)) {
         return XM_BAD_PARAM;
@@ -91,6 +104,9 @@ extern "C" XmStatus XmPlatform_ViewFromRowMajor(const XmForeignView* foreign, Xm
     }
     if (foreign->columnMajor != 0U) {
         return XM_BAD_PARAM;                       // 本接口只接受行主序
+    }
+    if (foreign->lda < foreign->cols) {
+        return XM_BAD_PARAM;                       // 行主序：行跨度须容纳一行
     }
     XmArrayView view{};
     view.structSize = static_cast<uint32_t>(sizeof(XmArrayView));
@@ -125,6 +141,9 @@ extern "C" XmStatus XmPlatform_ViewFromColumnMajor(const XmForeignView* foreign,
     if (foreign->columnMajor == 0U) {
         return XM_BAD_PARAM;                       // 本接口只接受列主序
     }
+    if (foreign->lda < foreign->rows) {
+        return XM_BAD_PARAM;                       // 列主序：行跨度须容纳一列
+    }                                           //   （否则相邻列重叠 ⇒ 越界读）
     const int64_t width = static_cast<int64_t>(xm::platform::DTypeWidth(foreign->dtype));
     if ((count > 0) && (count > (INT64_MAX / width))) {
         return XM_BAD_PARAM;

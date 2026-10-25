@@ -21,6 +21,11 @@
  *      **公共面不得泄漏 C++ 库类型**（24 篇 §4）：本套件扫描本层六个公共头，
  *      断言其中不出现 `std::optional` / `std::variant` / `std::string` /
  *      `std::vector` ⇒ 这条约束是**可执行**的，不靠 review 口头保证。
+ *
+ *      **公共头的容量承诺必须被机械核对**（26 篇 A-196 的病根）：A-196 抓到的
+ *      是「公共头的布局注释撒谎」，其根因是**这类注释从来没有被机械核对过**⇒ ⇒
+ *      本套件除断言**行为**（区间被拒 / 没有越界读）外，另**扫描公共头源码
+ *      文本**、断言容量口径逐字为 `(cols - 1) * lda + rows` ⇒ ⇒ 承诺面也进断言。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Core/Class.h、XMath/Platform/Binding.h、
  *          XMath/Platform/Capability.h、XMath/Platform/Interop.h
@@ -32,6 +37,15 @@
  *  变更:
  *      2026-10-22  rev1  预留骨架（层负责人预登记；组员待填充）
  *      2026-10-22  rev2  填充真实断言（L11-T1：能力探测 / 绑定语义 / 互操作 / 公共面卫生）
+ *      2026-10-25  rev3  **补 `cols <= lda < rows` 区间的负例 + 承诺面机械核对**
+ *                      （26 篇 A-198 / A-199，W-N7i）：该区间在旧口径下**合法**
+ *                      ⇒ 是 A-198 的**测试盲区** ⇒ 新增：① 区间必须被拒（状态码
+ *                      断言）；② **没有发生搬运**（目标缓冲 / 需求字节数 / 视图
+ *                      三个出参都未被改写 ⇒ 22 篇 §3.1）；③ 源缓冲**恰好**只有
+ *                      实现若不校验就会读到的长度（越界读会被消毒器抓到）；
+ *                      ④ 边界 `lda == rows` 必须被接受且重排逐位正确；
+ *                      ⑤ **扫描公共头源码文本**断言容量口径逐字为
+ *                      `(cols - 1) * lda + rows`（A-196 病根的正面封堵）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -95,6 +109,24 @@ const char* const kPublicHeaders[6] = {
     "include/XMath/Platform/Serialize.h", "include/XMath/Platform/Capability.h",
     "include/XMath/Platform/Binding.h", "include/XMath/Platform/Interop.h",
 };
+
+/// 取公共头里某个 API 的 Doxygen 块（从 "/**" 到 "*/"）
+/// @param text 头文件全文；@param decl 该 API 的**声明片段**（须带参数表开头，
+///              以免命中 @see 里的「名字()」写法）
+/// @note 定位失败时返回空串 ⇒ 调用方的「块内必须含…」断言**必红**（不静默放过）
+std::string DocBlock(const std::string& text, const char* decl)
+{
+    const size_t at = text.find(decl);
+    if (at == std::string::npos) {
+        return std::string();
+    }
+    const size_t begin = text.rfind("/**", at);
+    const size_t end   = text.find("*/", at);
+    if ((begin == std::string::npos) || (end == std::string::npos)) {
+        return std::string();
+    }
+    return text.substr(begin, (end + 2) - begin);
+}
 
 } /* namespace */
 
@@ -271,11 +303,11 @@ extern "C" int XmTest_PlatformProbe_Run(void)
         c.Check(view.owner == nullptr && view.retain == nullptr && view.release == nullptr,
                 "互操作：外部缓冲的视图不接管寿命（owner/retain/release 皆空）");
 
-        /* lda < cols ⇒ 越界读 ⇒ 判坏参数（15 篇 §6 锚点 15） */
+        /* 行主序语义下 `lda` 不小于 `cols` ⇒ 判坏参数（描述符自洽） */
         XmForeignView bad = foreign;
         bad.lda = 2;
         c.Status(XmPlatform_ViewFromRowMajor(&bad, &view), XM_BAD_PARAM,
-                 "互操作：lda < cols 判坏参数（防越界读）");
+                 "互操作：行主序路径 lda < cols 判坏参数（行跨度须容纳一行）");
         c.Status(XmPlatform_ViewFromRowMajor(nullptr, &view), XM_BAD_PARAM,
                  "互操作：空描述判坏参数");
         c.Status(XmPlatform_ViewFromRowMajor(&foreign, nullptr), XM_BAD_PARAM,
@@ -342,9 +374,131 @@ extern "C" int XmTest_PlatformProbe_Run(void)
             int64_t need4 = 0;
             c.Status(XmPlatform_ViewFromColumnMajor(&bad, dst, static_cast<int64_t>(sizeof dst),
                                                      &view, &need4),
-                     XM_BAD_PARAM, "互操作：列主序路径同样校验 lda < cols");
+                     XM_BAD_PARAM, "互操作：列主序路径同样校验 lda < rows（行跨度须容纳一列）");
         }
     }
+
+    /* ── 负路径：`cols <= lda < rows` 区间必须被拒（26 篇 A-198 的测试盲区）──
+     * 机制（数值反例）：列主序的读区间是 `(cols-1)*lda + rows` 个元素 ⇒ 当
+     * `cols <= lda < rows` 时，「旧容量口径承诺的 `lda` 与 `cols` 的乘积」比
+     * 「实现实读的 `(cols-1)*lda+rows`」**少 `rows-lda` 个** ⇒ 承诺面撒谎 ⇒
+     * 越界读 ⇒ 而旧口径下这一区间**合法**（`lda` 不小于 `cols` 成立）⇒ ⇒ 本块
+     * 断言该区间**必须被拒**（`XM_BAD_PARAM`）。
+     * ★ 源缓冲**恰好**只有「实现若不校验就会读到」的长度 ⇒ 任何越界读都会越出
+     *   该数组（消毒器可直接抓到）；断言同时证明**没有发生搬运**（目标缓冲一个
+     *   字节都没被改写、需求字节数没被改写、视图没被写）⇒ ⇒ ★ **能咬**：把校验
+     *   改回「`lda` 不小于 `cols`」⇒ 下面的状态码断言与搬运断言**同时必红**。
+     */
+    {
+        const int64_t rows = 5;
+        const int64_t cols = 2;
+        const int64_t lda  = 2;                 /* cols <= lda < rows（2 <= 2 < 5）*/
+        /* 读区间长度 = (cols-1)*lda + rows = 7 ⇒ 源缓冲恰好 7 个元素 */
+        double src[7] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0};
+        uint8_t dst[80] = {};                    /* 目标缓冲：rows*cols*8 = 80 字节 */
+        int64_t needed = 12345;                 /* 预置：失败路径不得改写 */
+        XmArrayView view{};
+
+        XmForeignView foreign{};
+        foreign.structSize  = static_cast<uint32_t>(sizeof(XmForeignView));
+        foreign.dtype       = XM_DTYPE_F64;
+        foreign.rows        = rows;
+        foreign.cols        = cols;
+        foreign.lda         = lda;
+        foreign.data        = src;
+        foreign.columnMajor = 1U;
+
+        std::memset(dst, 0xA5, sizeof dst);     /* 哨兵：失败路径一个字节都不许改 */
+        c.Status(XmPlatform_ViewFromColumnMajor(&foreign, dst, static_cast<int64_t>(sizeof dst),
+                                                 &view, &needed),
+                 XM_BAD_PARAM,
+                 "互操作：cols <= lda < rows 判坏参数（相邻列重叠 ⇒ 越界读）");
+        c.Check(needed == 12345, "互操作：负路径不写需求字节数（22 篇 §3.1）");
+        {
+            bool untouched = true;
+            for (size_t i = 0; i < sizeof dst; ++i) {
+                untouched = untouched && (dst[i] == 0xA5U);
+            }
+            c.Check(untouched, "互操作：负路径不写目标缓冲 ⇒ 没有搬运、没有越界读");
+        }
+        c.Check((view.structSize == 0U) && (view.ndim == 0) && (view.data == nullptr),
+                "互操作：负路径不写产出视图（22 篇 §3.1）");
+
+        /* 下界下方一格：`lda == rows - 1` 同样必须被拒 */
+        {
+            XmForeignView below = foreign;
+            below.rows = 3;
+            below.lda  = 2;                      /* 2 < 3 = rows ⇒ 落在同一区间 */
+            double srcBelow[5] = {1.0, 2.0, 3.0, 4.0, 5.0};
+            below.data = srcBelow;
+            uint8_t dstBelow[48] = {};
+            int64_t needBelow = 999;
+            std::memset(dstBelow, 0xA5, sizeof dstBelow);
+            c.Status(XmPlatform_ViewFromColumnMajor(&below, dstBelow,
+                                                     static_cast<int64_t>(sizeof dstBelow),
+                                                     &view, &needBelow),
+                     XM_BAD_PARAM, "互操作：lda == rows - 1（下界下方一格）判坏参数");
+            c.Check(needBelow == 999, "互操作：下界下方一格同样不写需求字节数");
+        }
+    }
+
+    /* ── 边界：新下界的边界本身（`lda == rows`）必须被接受 ─────────────── */
+    {
+        const int64_t rows = 3;
+        const int64_t cols = 2;
+        const int64_t lda  = 3;                 /* 恰在下界上 */
+        /* 读区间长度 = (cols-1)*lda + rows = 6 ⇒ 源缓冲恰好 6 个元素 */
+        double src[6] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+        double dst[6] = {};
+        int64_t needed = 0;
+        XmArrayView view{};
+
+        XmForeignView foreign{};
+        foreign.structSize  = static_cast<uint32_t>(sizeof(XmForeignView));
+        foreign.dtype       = XM_DTYPE_F64;
+        foreign.rows        = rows;
+        foreign.cols        = cols;
+        foreign.lda         = lda;
+        foreign.data        = src;
+        foreign.columnMajor = 1U;
+
+        c.Status(XmPlatform_ViewFromColumnMajor(&foreign, dst, static_cast<int64_t>(sizeof dst),
+                                                 &view, &needed),
+                 XM_OK, "互操作：lda == rows（下界本身）判成功");
+        c.Check(needed == static_cast<int64_t>(rows * cols * 8),
+                "互操作：下界边界的需求字节数正确");
+        {
+            /* 列主序 (r,c) 在 src[c*lda+r] ⇒ 行主序 dst[r*cols+c] */
+            const double expected[6] = {1.0, 4.0, 2.0, 5.0, 3.0, 6.0};
+            c.Check(std::memcmp(dst, expected, sizeof expected) == 0,
+                    "互操作：下界边界的重排结果逐位正确");
+        }
+    }
+
+    /* ── 承诺面机械核对：外部缓冲区的容量口径（26 篇 A-196 的病根）─────────
+     * A-196 的根因是「公共头的布局注释**从未被机械核对过**」⇒ ⇒ 本块把
+     * 「公共头承诺的容量口径」变成**可执行断言**：扫描公共头源码文本，断言
+     * ① 列主序路径的容量承诺是 `(cols - 1) * lda + rows` 个元素（与
+     * `Core/Layout.h` 的同一口径**逐字一致**）；② 旧容量口径**已不在**该入口的
+     * Doxygen 块里。
+     * ★ **能咬**：把 `@warning` 改回旧口径 ⇒ 两条断言**同时必红**。
+     */
+#ifdef XM_TEST_SOURCE_ROOT
+    {
+        const std::string root = XM_TEST_SOURCE_ROOT;
+        std::string text;
+        const bool ok = ReadWholeFile((root + "/include/XMath/Platform/Interop.h").c_str(), &text);
+        c.Check(ok, "承诺面：能读到 Interop.h（源码扫描的前置条件）");
+        const std::string doc = DocBlock(text, "XmPlatform_ViewFromColumnMajor(const");
+        c.Check(!doc.empty(), "承诺面：能定位到列主序入口的 Doxygen 块");
+        c.Check(doc.find("(cols - 1) * lda + rows") != std::string::npos,
+                "承诺面：容量口径为 (cols - 1) * lda + rows 个元素");
+        c.Check(doc.find("lda * cols") == std::string::npos,
+                "承诺面：旧容量口径（lda 与 cols 的乘积）已不在列主序入口的承诺里");
+        c.Check(doc.find("lda < rows") != std::string::npos,
+                "承诺面：跨度下界写为 rows（与 Core/Layout.h 对称）");
+    }
+#endif
 
     return c.Report("PlatformProbe");
 }
