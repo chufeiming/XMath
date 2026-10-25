@@ -50,6 +50,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 上下文的**私有布局**（只在层内可见；公共面只见**不透明句柄**）
@@ -146,8 +147,8 @@ struct BackendCaps {
 };
 
 /// 探测本构建的后端能力（**单一真值源**；Device / Reduce / Oracle 共用）
-/// @note ★ **本版恒报「无 GPU 后端」**：`XM_WITH_CUDA` 只是**构建开关**，**不等于**
-///       「后端已实现」⇒ 这里**不得**因开关打开就报 true（假阳性）。
+/// @note ★ **本版恒报「无 GPU 后端」**：编译期能力宏 `XM_HAVE_CUDA` 只是**构建开关**，
+///       **不等于**「后端已实现」⇒ 这里**不得**因开关打开就报 true（假阳性）。
 BackendCaps ProbeBackend();
 
 /// 输入分类（异常值判定走**位型**，不用比较，03 篇 §5.2）
@@ -180,6 +181,7 @@ inline InputClass ClassifyInput(const double* values, int64_t count)
 inline XmGpuPolicy DefaultPolicy()
 {
     XmGpuPolicy p;
+    std::memset(&p, 0, sizeof p);
     p.structSize = static_cast<uint32_t>(sizeof(XmGpuPolicy));
     p.deviceIndex = -1;
     p.batchSize = 0;
@@ -424,18 +426,39 @@ inline double SqSumBound(const double* values, int64_t count)
 /// @return XmStatus 成功返回 XM_OK；策略非法返回 XM_BAD_PARAM。
 XmStatus ResolvePolicy(const XmGpuPolicy* policy, XmGpuPolicy* out);
 
-/// 归约核（**层内唯一实现**在 `src/Gpu/Reduce.cpp`；Reduce / Batch / Oracle 共用）
-/// @param[in]  kind   归约族
+/// 归约核（**算术族**：sum / norm2 / mean；层内唯一实现**在** `src/Gpu/Reduce.cpp`）
+/// @param[in]  kind   归约族（**只接受** SUM / NORM2 / MEAN；其余 ⇒ `XM_BAD_PARAM`）
 /// @param[in]  policy 执行策略（NULL ⇒ 默认策略）
 /// @param[in]  values 输入缓冲
 /// @param[in]  count  元素个数
 /// @param[out] result 归约结果；失败时不写
 /// @param[out] err    误差上界；失败时不写
 /// @param[out] info   结果信息；失败时不写
-/// @return XmStatus 成功返回 XM_OK。
+/// @return XmStatus 成功返回 XM_OK；运算中产生 ±Inf（上溢）返回 XM_NUMERIC。
+/// @note ★ **为什么算术族与极值族分成两个核**：min / max **只挑一个已有的输入值**
+///       （不做任何算术）⇒ 它们**永远不可能**上溢 ⇒ 公共头里**不该**为它们登记
+///       `XM_NUMERIC`（登记一个到不了的码 = 谎报可达性，retvallist 反向判据）。
+///       共用一个核会让静态分析把核内所有码传播给每个公共入口（retvallist 按**函数名**
+///       解析被调函数并取码集并集）⇒ 拆分是让「登记的码集 == 实现的可达码集」成立
+///       的**唯一**办法。
 XmStatus XmGpu_ReduceCore(XmGpuReduceKind kind, const XmGpuPolicy* policy,
                            const double* values, int64_t count, double* result,
                            XmErrBound* err, XmGpuResultInfo* info);
+
+/// 归约核（**极值族**：min / max —— **不做任何算术**；实现**在** `src/Gpu/Reduce.cpp`）
+/// @param[in]  kind   归约族（**只接受** MIN / MAX；其余 ⇒ `XM_BAD_PARAM`）
+/// @param[in]  policy 执行策略（NULL ⇒ 默认策略）
+/// @param[in]  values 输入缓冲
+/// @param[in]  count  元素个数
+/// @param[out] result 归约结果；失败时不写
+/// @param[out] err    误差上界；失败时不写（本族恒为 `{0, 0}`）
+/// @param[out] info   结果信息；失败时不写
+/// @return XmStatus 成功返回 XM_OK。
+/// @note 本核**只返回** XM_OK / XM_BAD_PARAM / XM_DOMAIN / XM_UNSUPPORTED ——
+///       **不返回 XM_NUMERIC**（见 `XmGpu_ReduceCore` 的说明）。
+XmStatus XmGpu_ReduceExtremumCore(XmGpuReduceKind kind, const XmGpuPolicy* policy,
+                                   const double* values, int64_t count, double* result,
+                                   XmErrBound* err, XmGpuResultInfo* info);
 
 } /* namespace gpu */
 } /* namespace xm */

@@ -189,6 +189,7 @@ XmStatus XmGpu_OracleCheck(const XmGpuPolicy* policy, const XmGpuOracleInput* in
     }
 
     XmGpuPolicy pol;
+    std::memset(&pol, 0, sizeof pol);
     if (xm::gpu::ResolvePolicy(policy, &pol) != XM_OK) {
         return XM_BAD_PARAM;
     }
@@ -213,6 +214,7 @@ XmStatus XmGpu_OracleCheck(const XmGpuPolicy* policy, const XmGpuOracleInput* in
     observedBound.abs = 0.0;
     observedBound.rel = 0.0;
     XmGpuResultInfo observedInfo;
+    std::memset(&observedInfo, 0, sizeof observedInfo);
     observedInfo.structSize = static_cast<uint32_t>(sizeof(XmGpuResultInfo));
     XmStatus st = XM_OK;
     if (in->kind == XM_GPU_REDUCE_KIND_MIN) {
@@ -309,6 +311,7 @@ XmStatus XmGpu_OracleCheck(const XmGpuPolicy* policy, const XmGpuOracleInput* in
                 bb.abs = 0.0;
                 bb.rel = 0.0;
                 XmGpuResultInfo tmp;
+                std::memset(&tmp, 0, sizeof tmp);
                 tmp.structSize = static_cast<uint32_t>(sizeof(XmGpuResultInfo));
                 const XmStatus bst =
                     XmGpu_ReduceSum(&pol, in->values + offset, len, &obs, &bb, &tmp);
@@ -327,6 +330,7 @@ XmStatus XmGpu_OracleCheck(const XmGpuPolicy* policy, const XmGpuOracleInput* in
                 bb.abs = 0.0;
                 bb.rel = 0.0;
                 XmGpuResultInfo tmp;
+                std::memset(&tmp, 0, sizeof tmp);
                 tmp.structSize = static_cast<uint32_t>(sizeof(XmGpuResultInfo));
                 const XmStatus bst =
                     XmGpu_ReduceSum(&pol, in->values + offset, len, &obs, &bb, &tmp);

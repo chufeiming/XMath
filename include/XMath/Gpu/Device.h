@@ -14,7 +14,7 @@
  *      `flags` 三者放进结果结构，**任何**归约入口都返回它们。
  *
  *      **R2 能力探测不得假阳性**（17 篇 §4.4 第 3 条 + ADR-3 零强制外部依赖）：
- *      `XM_WITH_CUDA` 只是**构建开关**，**不等于**「本构建有可用的 GPU 后端」
+ *      编译期能力宏 `XM_HAVE_CUDA` 只是**构建开关**，**不等于**「本构建有可用的 GPU 后端」
  *      ⇒ `XmGpu_Capabilities().hasGpuBackend` 回答的是**运行期**事实
  *      （03 篇 §3.5）⇒ 在没有实现 GPU 后端的构型里它**必须**是 0。
  *      ⇒ 这条是本层的诚实性底座：**能力探测为 1 而实际没有设备** = 假阳性 = 不可接受。
@@ -296,8 +296,9 @@ typedef struct XmGpuContext XmGpuContext;
  * @retval XM_BAD_PARAM  `out` 为空，或 `out->structSize` 不等于 `sizeof(XmGpuCapabilities)`。
  * @note **这是「本构建有没有 GPU 后端」的唯一权威入口**：`out->hasGpuBackend`
  *       为 1 ⇒ 本构建**确实**含可用的 GPU 后端；为 0 ⇒ 没有（**本版恒为 0**）。
- * @note **`XM_WITH_CUDA` 不等于「有 GPU 后端」**：前者是**构建开关**，后者是**运行期
- *       事实**（03 篇 §3.5：编译期宏只表达「本 TU 具备何种能力」）⇒ **假阳性 = 不可接受**。
+ * @note **编译期能力宏 `XM_HAVE_CUDA` 不等于「有 GPU 后端」**：前者是**构建开关**，
+ *       后者是**运行期事实**（03 篇 §3.5：编译期宏只表达「本 TU 具备何种能力」）
+ *       ⇒ **假阳性 = 不可接受**。
  * @note **稳定级取 `[EVOLVING]` 的理由**（23 篇 §3 五件套第 2 件「稳定级」）：
  *       ① **当前为何不能冻结**——本入口是**能力面**的公开契约，其字段集合与「后端存在
  *       的判定口径」尚未随 GPU 后端落地而定稿；
@@ -358,6 +359,9 @@ XmStatus XmGpu_DeviceInfo(int32_t deviceIndex, XmGpuDeviceInfo* out);
  * @retval XM_OK         上下文已创建（**本版创建的是 CPU 参考后端上下文**）。
  * @retval XM_BAD_PARAM  `out` 为空，或 `deviceIndex < -1`。
  * @retval XM_UNSUPPORTED 指定了某个设备，但本构型**没有**该设备。
+ * @retval XM_OOM       无法分配上下文句柄（内存不足；03 篇 §5.1.1：内存不足是 FATAL 级，
+ *                       与「算不动了」严格分开）⇒ **不写** `out`（句柄保持调用方的原值，
+ *                       22 篇 §3.1；分配发生在写 `out` **之前**）。
  * @note **本版的行为**：`deviceIndex == -1` ⇒ 创建 **CPU 参考后端**上下文（成功）；
  *       `deviceIndex >= 0` ⇒ 本构型无设备 ⇒ `XM_UNSUPPORTED`（**不静默改成 CPU**：
  *       调用方明确点了某块卡，回退到别的后端会让「用了哪块卡」这件事不可查）。

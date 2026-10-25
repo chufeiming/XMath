@@ -115,6 +115,53 @@ void WriteResultInfo(XmGpuResultInfo* info, int64_t batchCount, int64_t elementC
     info->cert = cert;
 }
 
+/// 归约前的**共同准备**（参数校验 / 策略解析 / 设备要求 / 异常值分类）
+/// @param[in]  kind   归约族
+/// @param[in]  policy 执行策略（可能为 NULL ⇒ 默认策略）
+/// @param[in]  values 输入缓冲
+/// @param[in]  count  元素个数
+/// @param[out] pol    已解析的策略（调用方须先零初始化）
+/// @return XmStatus 成功返回 XM_OK；参数非法返回 XM_BAD_PARAM；本构型无设备且调用方
+///         要求设备返回 XM_UNSUPPORTED；输入含 ±Inf 返回 XM_DOMAIN。
+/// @note ★ **本函数不做任何算术** ⇒ 它**不可能**返回 `XM_NUMERIC`（上溢）。
+///       「只挑一个已有输入值」的 min/max 路径因此可以复用它，而**不必**在公共头里
+///       登记一个它永远到不了的 `XM_NUMERIC`（retvallist 反向判据：登记的码集必须
+///       与实现可达集一致，多登记即谎报可达性）。
+XmStatus PrepareReduce(XmGpuReduceKind kind, const XmGpuPolicy* policy, const double* values,
+                       int64_t count, XmGpuPolicy* pol)
+{
+    if ((kind != XM_GPU_REDUCE_KIND_SUM) && (kind != XM_GPU_REDUCE_KIND_MIN) &&
+        (kind != XM_GPU_REDUCE_KIND_MAX) && (kind != XM_GPU_REDUCE_KIND_NORM2) &&
+        (kind != XM_GPU_REDUCE_KIND_MEAN)) {
+        return XM_BAD_PARAM;
+    }
+    if (xm::gpu::ResolvePolicy(policy, pol) != XM_OK) {
+        return XM_BAD_PARAM;
+    }
+    if (count < 0) {
+        return XM_BAD_PARAM;
+    }
+    if ((count > 0) && (values == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    // 「必须在 GPU 上」⇒ 本构型无设备 ⇒ **不回退**（17 篇 §4.4）。
+    if (pol->requireDevice != 0u) {
+        const xm::gpu::BackendCaps caps = xm::gpu::ProbeBackend();
+        if ((!caps.hasGpuBackend) || (caps.deviceCount <= 0)) {
+            return XM_UNSUPPORTED;
+        }
+    }
+    // 异常值分类（NaN ⇒ 坏参数；±Inf ⇒ 定义域外；03 篇 §5.1）。
+    const xm::gpu::InputClass cls = xm::gpu::ClassifyInput(values, count);
+    if (cls == xm::gpu::InputClass::HasNaN) {
+        return XM_BAD_PARAM;
+    }
+    if (cls == xm::gpu::InputClass::HasInf) {
+        return XM_DOMAIN;
+    }
+    return XM_OK;
+}
+
 /// 归约的计算（**工作区**；不提交任何出参）
 /// @param[in]  kind   归约族
 /// @param[in]  pol    已解析的策略
@@ -131,20 +178,9 @@ XmStatus ComputeValue(XmGpuReduceKind kind, const XmGpuPolicy& pol, const double
     // 解析误差界的推导前提不成立 ⇒ 界只能给「未知」（03 篇 §3.3）+ 不可宣称 BOUNDED。
     const bool allowBounded = (XM_CERT_ALLOW_BOUNDED != 0);
 
-    if (kind == XM_GPU_REDUCE_KIND_MIN) {
-        *value = xm::gpu::MinOf(values, count);
-        bound->abs = 0.0;
-        bound->rel = 0.0;
-        *cert = XM_CERT_EXACT;
-        return XM_OK;
-    }
-    if (kind == XM_GPU_REDUCE_KIND_MAX) {
-        *value = xm::gpu::MaxOf(values, count);
-        bound->abs = 0.0;
-        bound->rel = 0.0;
-        *cert = XM_CERT_EXACT;
-        return XM_OK;
-    }
+    // NOTE: **min / max 不在本函数里**——它们不做任何算术，由独立的极值核
+    //   `XmGpu_ReduceExtremumCore` 处理（见该函数说明：分开是为了让「算术溢出」
+    //   这个码**只**出现在真正会算术的路径上）。
 
     if (kind == XM_GPU_REDUCE_KIND_NORM2) {
         const double sq = SqSumByOrder(pol.reduceOrder, values, count);
@@ -243,35 +279,16 @@ XmStatus XmGpu_ReduceCore(XmGpuReduceKind kind, const XmGpuPolicy* policy,
     if ((result == nullptr) || (err == nullptr) || (info == nullptr)) {
         return XM_BAD_PARAM;
     }
-    if ((kind != XM_GPU_REDUCE_KIND_SUM) && (kind != XM_GPU_REDUCE_KIND_MIN) &&
-        (kind != XM_GPU_REDUCE_KIND_MAX) && (kind != XM_GPU_REDUCE_KIND_NORM2) &&
+    // 本核只管**算术族**（sum / norm2 / mean）；min / max 走极值核（见下）。
+    if ((kind != XM_GPU_REDUCE_KIND_SUM) && (kind != XM_GPU_REDUCE_KIND_NORM2) &&
         (kind != XM_GPU_REDUCE_KIND_MEAN)) {
         return XM_BAD_PARAM;
     }
     XmGpuPolicy pol;
-    if (ResolvePolicy(policy, &pol) != XM_OK) {
-        return XM_BAD_PARAM;
-    }
-    if (count < 0) {
-        return XM_BAD_PARAM;
-    }
-    if ((count > 0) && (values == nullptr)) {
-        return XM_BAD_PARAM;
-    }
-    // 「必须在 GPU 上」⇒ 本构型无设备 ⇒ **不回退**（17 篇 §4.4）。
-    if (pol.requireDevice != 0u) {
-        const BackendCaps caps = ProbeBackend();
-        if ((!caps.hasGpuBackend) || (caps.deviceCount <= 0)) {
-            return XM_UNSUPPORTED;
-        }
-    }
-    // 异常值分类（NaN ⇒ 坏参数；±Inf ⇒ 定义域外；03 篇 §5.1）。
-    const InputClass cls = ClassifyInput(values, count);
-    if (cls == InputClass::HasNaN) {
-        return XM_BAD_PARAM;
-    }
-    if (cls == InputClass::HasInf) {
-        return XM_DOMAIN;
+    std::memset(&pol, 0, sizeof pol);
+    const XmStatus prep = PrepareReduce(kind, policy, values, count, &pol);
+    if (prep != XM_OK) {
+        return prep;
     }
 
     // ── 工作区：算完再一次性提交（22 篇 §3.1）───────────────────────────────
@@ -286,13 +303,7 @@ XmStatus XmGpu_ReduceCore(XmGpuReduceKind kind, const XmGpuPolicy* policy,
         if (kind == XM_GPU_REDUCE_KIND_MEAN) {
             return XM_DOMAIN;
         }
-        if (kind == XM_GPU_REDUCE_KIND_MIN) {
-            value = HUGE_VAL;
-        } else if (kind == XM_GPU_REDUCE_KIND_MAX) {
-            value = -HUGE_VAL;
-        } else {
-            value = 0.0;  // sum / norm2
-        }
+        value = 0.0;  // sum / norm2
         cert = XM_CERT_EXACT;
     } else {
         const XmStatus cst =
@@ -300,6 +311,47 @@ XmStatus XmGpu_ReduceCore(XmGpuReduceKind kind, const XmGpuPolicy* policy,
         if (cst != XM_OK) {
             return cst;
         }
+    }
+
+    // ── 提交：三者一起写（要么全写、要么全不写，17 篇 §5.1 第 2 条）──────────
+    *result = value;
+    *err = bound;
+    WriteResultInfo(info, 1, count, cert);
+    return XM_OK;
+}
+
+XmStatus XmGpu_ReduceExtremumCore(XmGpuReduceKind kind, const XmGpuPolicy* policy,
+                                   const double* values, int64_t count, double* result,
+                                   XmErrBound* err, XmGpuResultInfo* info)
+{
+    if ((result == nullptr) || (err == nullptr) || (info == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    // 本核只管**极值族**（min / max）。
+    if ((kind != XM_GPU_REDUCE_KIND_MIN) && (kind != XM_GPU_REDUCE_KIND_MAX)) {
+        return XM_BAD_PARAM;
+    }
+    XmGpuPolicy pol;
+    std::memset(&pol, 0, sizeof pol);
+    const XmStatus prep = PrepareReduce(kind, policy, values, count, &pol);
+    if (prep != XM_OK) {
+        return prep;
+    }
+
+    // ── 工作区：算完再一次性提交（22 篇 §3.1）───────────────────────────────
+    double value = 0.0;
+    XmErrBound bound;
+    bound.abs = 0.0;
+    bound.rel = 0.0;
+    const XmCert cert = XM_CERT_EXACT;  // 只挑一个已有输入值 ⇒ 精确
+
+    if (count == 0) {
+        // 空归约：写**单位元**（17 篇 §5）：min = +inf、max = −inf。
+        value = (kind == XM_GPU_REDUCE_KIND_MIN) ? HUGE_VAL : -HUGE_VAL;
+    } else if (kind == XM_GPU_REDUCE_KIND_MIN) {
+        value = xm::gpu::MinOf(values, count);
+    } else {
+        value = xm::gpu::MaxOf(values, count);
     }
 
     // ── 提交：三者一起写（要么全写、要么全不写，17 篇 §5.1 第 2 条）──────────
@@ -342,8 +394,8 @@ XmStatus XmGpu_ReduceMin(const XmGpuPolicy* policy, const double* values, int64_
     if ((count > 0) && (values == nullptr)) {
         return XM_BAD_PARAM;
     }
-    return xm::gpu::XmGpu_ReduceCore(XM_GPU_REDUCE_KIND_MIN, policy, values, count, result,
-                                      err, info);
+    return xm::gpu::XmGpu_ReduceExtremumCore(XM_GPU_REDUCE_KIND_MIN, policy, values, count,
+                                              result, err, info);
 }
 
 XmStatus XmGpu_ReduceMax(const XmGpuPolicy* policy, const double* values, int64_t count,
@@ -358,8 +410,8 @@ XmStatus XmGpu_ReduceMax(const XmGpuPolicy* policy, const double* values, int64_
     if ((count > 0) && (values == nullptr)) {
         return XM_BAD_PARAM;
     }
-    return xm::gpu::XmGpu_ReduceCore(XM_GPU_REDUCE_KIND_MAX, policy, values, count, result,
-                                      err, info);
+    return xm::gpu::XmGpu_ReduceExtremumCore(XM_GPU_REDUCE_KIND_MAX, policy, values, count,
+                                              result, err, info);
 }
 
 XmStatus XmGpu_ReduceNorm2(const XmGpuPolicy* policy, const double* values, int64_t count,

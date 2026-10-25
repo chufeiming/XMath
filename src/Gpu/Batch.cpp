@@ -70,6 +70,7 @@ XmStatus XmGpu_BatchAskCapacity(const XmGpuPolicy* policy, int64_t count, int64_
         return XM_BAD_PARAM;
     }
     XmGpuPolicy pol;
+    std::memset(&pol, 0, sizeof pol);
     if (xm::gpu::ResolvePolicy(policy, &pol) != XM_OK) {
         return XM_BAD_PARAM;
     }
@@ -95,6 +96,7 @@ XmStatus XmGpu_BatchApply(const XmGpuPolicy* policy, const double* in, int64_t c
         return XM_BAD_PARAM;
     }
     XmGpuPolicy pol;
+    std::memset(&pol, 0, sizeof pol);
     if (xm::gpu::ResolvePolicy(policy, &pol) != XM_OK) {
         return XM_BAD_PARAM;
     }
@@ -143,6 +145,7 @@ XmStatus XmGpu_BatchApply(const XmGpuPolicy* policy, const double* in, int64_t c
         bound.abs = 0.0;
         bound.rel = 0.0;
         XmGpuResultInfo tmp;
+        std::memset(&tmp, 0, sizeof tmp);
         tmp.structSize = static_cast<uint32_t>(sizeof(XmGpuResultInfo));
         const XmStatus st = xm::gpu::XmGpu_ReduceCore(XM_GPU_REDUCE_KIND_SUM, &pol, in + offset,
                                                       len, &value, &bound, &tmp);
