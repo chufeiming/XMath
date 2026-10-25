@@ -44,6 +44,18 @@
  *      出参 ⇒ 与公共头的承诺相悖（**既有缺陷**，本波由 W-N5h 全层扫描发现、
  *      负责人订正）。行指针字节数只依赖行数与索引宽度 ⇒ **提前判定**，把"先跑完
  *      `BandNnz` / `BsrNnz` 再判溢出"变成"先判溢出"（状态码不变，只是快判）。
+ *
+ *      **R8 转换段的需求数按「对角线闭式」求和（不是按行累加）**：带状的**行数
+ *      是自由参数**（不被任何缓冲长度钉死）⇒ 按行累加的工作量 = `rows` ⇒ 极端
+ *      行数下**判定点不可达**（挂起数十分钟至数小时；26 篇 A-192）。而"带内
+ *      位置数"按对角线 `d = i - j ∈ [-upper, lower]` 分组后求和 ⇒ 工作量 =
+ *      **对角线条数**，它被**源结构已提交的带缓冲长度**钉死（`ld >= max(cols,
+ *      diags)` ⇒ `缓冲长度 = diags * ld >= diags²` ⇒ `diags <= sqrt(缓冲长度)`）
+ *      ⇒ 判定点**恒可达**。★ 两个算法数的是**同一个位置集合**（只差分组方式）
+ *      ⇒ 总和逐值相等；所有项非负 ⇒ 溢出条件相同 ⇒ **状态码集合与写入语义零
+ *      变更**（22 篇 §3.1：容量不足仍报 `XM_OVERFLOW` 并写需求数，其余失败仍
+ *      一个出参都不写）。★ **本波只改转换段**：`_Ask` 段上一波刚收口（读数要可
+ *      归因）⇒ 其代码路径一个字未动 ⇒ 两段的需求数**逐值相等**由断言锚 49 钉死。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、core/precision、sparse/formats
  *  导出:   XmSparse_BandToCsrAsk、XmSparse_BandToCsr、XmSparse_BsrToCsrAsk、
@@ -51,10 +63,19 @@
  *  不变量: ① 成功时目标 CSR 的元素与源元素逐元素位模式相等；② 失败路径不写任何
  *          出参（`XM_OVERFLOW` 写需求数除外）；③ 带状 → CSR 的 nnz == 带内位置数；
  *          ④ 块稀疏 → CSR 的 nnz == 已存块覆盖的逻辑位置数；⑤ 目标每行列索引升序；
- *          ⑥ 查询入口失败时两个需求数出参都不写
+ *          ⑥ 查询入口失败时两个需求数出参都不写；⑦ 转换段的需求数与 `_Ask` 段
+ *          **逐值相等**（闭式 vs 行主序 ⇒ 两段式契约成立）
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  **转换段（第二段）的需求数改为按对角线闭式求和**
+ *                        （`BandAreaByDiagonal`）⇒ 判定点的**到达代价**从
+ *                        `O(rows)` 降到 `O(diags)`（`diags` = 对角线条数，被源
+ *                        结构已提交的带缓冲长度钉死）⇒ 极端行数（`INT64_MAX/8`）
+ *                        不再挂起（26 篇 A-192）。★ **状态码集合、写入语义、
+ *                        公共头一字未改** ⇒ ABI 零漂移；★ `_Ask` 段代码路径未动
+ *                        （W-N6d 读数仍可归因）⇒ 两段需求数的逐值相等性由断言
+ *                        锚 49（`SparseBandBsrConvert` 套件）钉死。
  *      2026-10-25  rev2  两个 `Ask` 入口失败路径订正：把**可能失败**的字节数估算
  *                        （`TargetBytes` → `CheckedBytes` 乘积溢出判 `XM_BAD_PARAM`）
  *                        提到写调用方出参**之前** ⇒ 失败时 `requiredNnz` /
@@ -182,6 +203,57 @@ XmStatus BandNnz(int64_t rows, int64_t cols, int64_t lower, int64_t upper, int64
         const XmStatus ast = CheckedAdd(total, cnt, &total);
         if (!XM_SUCCEEDED(ast)) {
             return ast;
+        }
+    }
+    *nnz = total;
+    return XM_OK;
+}
+
+/// 带状矩阵的**带内位置数**（= 转 CSR 后的非零元个数）—— **按对角线闭式求和**
+/// @note 与 `BandNnz`（行主序逐行累加）**逐值相等**：两者数的是**同一个位置
+///       集合**（带内 = `-upper <= i - j <= lower`），只差**分组方式**（按行 vs
+///       按对角线）⇒ 总和相等；且所有项非负 ⇒ **累加溢出条件相同**（总和超
+///       `INT64_MAX`）⇒ 失败码与"失败不写出参"的语义**逐项相同**。
+/// @note **轮数 = 对角线条数**（`lower + upper + 1`），**不是行数** ⇒ 行数（自由
+///       参数，不被任何缓冲长度钉死）**不再进入工作量**；对角线条数则被**源结构
+///       已提交的带缓冲长度**钉死（`ld >= max(cols, diags)` ⇒ `缓冲长度 =
+///       diags * ld >= diags * diags` ⇒ `diags <= sqrt(缓冲长度)`）⇒ 工作量被
+///       已提交内存钉死 ⇒ 极端行数下**判定点恒可达**（26 篇 A-192）。
+/// @note 第 `d` 条对角线（`d = i - j`）上的位置数 = `max(0, min(rows, cols + d)
+///       - max(0, d))`：`i` 取遍 `[max(0, d), min(rows - 1, cols - 1 + d)]`。
+/// @note 成功写 *nnz；`cols + d` 或累加溢出 ⇒ XM_BAD_PARAM
+XmStatus BandAreaByDiagonal(int64_t rows, int64_t cols, int64_t lower, int64_t upper, int64_t* nnz)
+{
+    if ((rows < 0) || (cols < 0) || (lower < 0) || (upper < 0)) {
+        return XM_BAD_PARAM;
+    }
+    int64_t span = 0;
+    int64_t diags = 0;
+    XmStatus st = CheckedAdd(lower, upper, &span);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    st = CheckedAdd(span, 1, &diags);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    int64_t total = 0;
+    for (int64_t k = 0; k < diags; ++k) {
+        const int64_t d = k - upper;   // d ∈ [-upper, lower]（k <= lower + upper ⇒ 不溢出）
+        int64_t cd = 0;
+        if (d < 0) {
+            cd = cols + d;             // `cols >= 0` 且 `d >= -upper` ⇒ 不下溢
+        } else if (d > (INT64_MAX - cols)) {
+            return XM_BAD_PARAM;       // `cols + d` 溢出（结构合法时不可达 ⇒ 仍护住）
+        } else {
+            cd = cols + d;
+        }
+        const int64_t lim  = (rows < cd) ? rows : cd;   // min(rows, cols + d)
+        const int64_t base = (d > 0) ? d : 0;            // max(0, d)
+        const int64_t cnt  = (lim > base) ? (lim - base) : 0;
+        st = CheckedAdd(total, cnt, &total);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
         }
     }
     *nnz = total;
@@ -329,8 +401,20 @@ XmStatus XmSparse_BandToCsr(const XmSparseBand* b, XmSparseMatrix* dst, int64_t*
     if (b->rows == INT64_MAX) {
         return XM_BAD_PARAM;      // 行指针长度 rows + 1 会溢出
     }
+    // ── **判定点**：需求量（本入口在**任何写入之前**必须先确定的量）────────
+    // 需求量决定 ① 容量判据（`dst->nnz < required` ⇒ `XM_OVERFLOW` + 写需求数，
+    // 22 篇 §3.1 例外 E1）② 目标列索引缓冲的判据 ③ 成功时 `*written` 的值。
+    // ⇒ 判定点**必须在写入之前**（此时目标与 `written` 一个字节都没写 ⇒ 可安全
+    //    提前，且不留半写状态）。
+    // ★ **按对角线闭式求和**（不是按行累加）：行数是自由参数 ⇒ 按行累加要跑
+    //   `rows` 轮（`INT64_MAX/8` ⇒ 1.15e18 轮）⇒ 极端行数下判定点**不可达**
+    //   （挂起数十分钟至数小时；26 篇 A-192）⇒ 闭式把到达代价降到 `O(diags)`
+    //   （`diags` 被源结构已提交的带缓冲长度钉死）⇒ 判定点恒可达。
+    // ★ **状态码与写入语义零变更**：闭式与行主序数的是同一个位置集合 ⇒ 需求数
+    //   逐值相等 ⇒ 容量判据、缓冲判据、`written` 的取值**与修前逐位相同**
+    //   （`XM_OVERFLOW` 仍写需求数；其余失败仍一个出参都不写）。
     int64_t required = 0;
-    const XmStatus nst = BandNnz(b->rows, b->cols, b->lower, b->upper, &required);
+    const XmStatus nst = BandAreaByDiagonal(b->rows, b->cols, b->lower, b->upper, &required);
     if (!XM_SUCCEEDED(nst)) {
         return nst;
     }
@@ -346,6 +430,8 @@ XmStatus XmSparse_BandToCsr(const XmSparseBand* b, XmSparseMatrix* dst, int64_t*
     const bool hasValues = (dst->values != nullptr);
 
     // ── 行指针（逐行累加；行内元素数 = 列区间长度）────────────────────────
+    // ★ `rows` 已被 `CheckCsrTarget` 钉死（`dst->rowPtr.count >= rows + 1` ⇒
+    //   行数被**目标已提交的行指针缓冲**钉死）⇒ 本循环被已提交内存钉死。
     int64_t pos = 0;
     xm::sparse::IndexSet(dst->rowPtr, 0, 0);
     for (int64_t i = 0; i < b->rows; ++i) {
@@ -450,6 +536,13 @@ XmStatus XmSparse_BsrToCsr(const XmSparseBsr* b, XmSparseMatrix* dst, int64_t* w
     if (b->logicalRows == INT64_MAX) {
         return XM_BAD_PARAM;      // 行指针长度 logicalRows + 1 会溢出
     }
+    // ── **判定点**（同带状段）：需求量在任何写入之前确定 ───────────────────
+    // ★ **块稀疏侧不需要闭式**（与带状的**根本差别**）：`XmSparse_ValidateBsr`
+    //   要求 `rowPtr.count == ceil(logicalRows / blockRows) + 1` ⇒ **块行数被源
+    //   结构的已提交缓冲长度钉死** ⇒ `BsrNnz` 的外层轮数 ≤ `rowPtr.count`、内层
+    //   轮数 = 已存块数 ≤ `colIdx.count` ⇒ 工作量被**已提交内存**钉死 ⇒ 逻辑
+    //   行数这一维度**不可**触发 A-192 的挂起（带状的 `rows` 才是自由参数）。
+    //   ⇒ 本段代码路径**未改**（阴性结论：查过了，确认干净）。
     int64_t required = 0;
     const XmStatus nst = BsrNnz(*b, &required);
     if (!XM_SUCCEEDED(nst)) {

@@ -27,16 +27,30 @@
  *
  *      **R4 确定性**：同一源连续转换两次 ⇒ 目标的行指针 / 列索引 / 值**逐字节相同**
  *      ⇒ 位级可复现（03 篇 §6）。
+ *
+ *      **R5 极端维度的判据是「逻辑判据」而不是墙钟**：行数 = `INT64_MAX/8` 时，
+ *      若实现仍按行累加需求数，它**根本不会返回** ⇒ 断言能完成即证明**判定点
+ *      已被触达**（挂起 ⇒ 断言不完成 ⇒ 以超时保护判红）⇒ 墙钟只作辅助读数。
+ *      ⇒ 另用「容量边界」把转换段**内部**的需求数逼出来（容量 = 需求数 − 1 ⇒
+ *      必报 `XM_OVERFLOW` 且 `written` == 需求数）⇒ 闭式与行主序的**逐值相等**
+ *      是**确定性**判据（不依赖任何计时）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Core/Mem.h、XMath/Core/Precision.h、
  *           XMath/Core/Status.h、XMath/Sparse/Formats.h
  *  导出:   XmTest_SparseBandBsrConvert_Run
  *  不变量: ① 失败路径不写任何出参（`XM_OVERFLOW` 写需求数除外）；② 带状 → CSR 的
  *          `nnz` == 带内位置数（含值为 0 的位置）；③ 块稀疏 → CSR 的 `nnz` ==
- *          已存块覆盖的逻辑位置数；④ 目标每行的列索引严格升序
+ *          已存块覆盖的逻辑位置数；④ 目标每行的列索引严格升序；⑤ 极端行数下
+ *          转换段**立即**给出判定（需求数与 `_Ask` 段逐值相等）
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  新增**极端维度判定点**用例组（26 篇 A-192）：行数 =
+ *                        `INT64_MAX/8` 的带上，转换段必须立即给出
+ *                        `XM_OVERFLOW` + 需求数（8，手算可核）、失败路径不写
+ *                        出参、块稀疏侧的结构校验即拒（阴性结论）、以及
+ *                        **闭式 vs 行主序**的逐值相等性（15 个形状族 × 三路
+ *                        对账：测试侧双循环 / `_Ask` 段 / 转换段内部）。
  *      2026-10-24  rev1  初版（L4 第三波：带状 / 块稀疏 → CSR 格式转换套件）
  *============================================================================*/
 #include "Framework/Case.h"
@@ -1351,6 +1365,201 @@ void RunDeterminism(xmt::Case& c)
     XmSparse_BandFree(&b);
 }
 
+/// 触发 A-192 的**极端行数**（`INT64_MAX / 8`；与 W-N6d 的 `kHugeDim` 同值）
+/// @note `(rows + 1) * 8 = INT64_MAX + 1` ⇒ 目标行指针的字节数溢出 ⇒ `_Ask`
+///       段的提前判定（上一波）恰在此维度触发 ⇒ 本波关注的**转换段**在同一维度
+///       上必须同样**立即**给出判定。
+/// @note 这是**纯 `int64_t` 参数** ⇒ 夹具零成本（带缓冲只有 9 个元素；行数不
+///       进入带缓冲的长度）⇒ 不必注入分配器、也不必真造天文数字内存。
+constexpr int64_t kExtremeDim = 1152921504606846975LL;   // = INT64_MAX / 8
+
+/// 极端维度的**判定点可达性**（26 篇 A-192）：转换段在「行数 = `INT64_MAX/8`」
+/// 上必须**立即**给出判定（不得先跑完 `rows` 轮）
+/// @note **主判据是逻辑判据**（R5）：按行累加的实现在此维度**不会返回** ⇒
+///       断言能完成即证明判定点已被触达；需求数 8 是**手算可核**的常量 ⇒ 值的
+///       判据也是确定性的（不依赖任何计时）。
+void RunExtremeDimension(xmt::Case& c)
+{
+    // ── ① 带状：极端行数 ⇒ 判定立即到达（需求数 = 8，手算可核）────────────
+    // 源：3 列、下带 1 / 上带 1 的带；带内共 **8** 个位置：
+    //   (0,0) (0,1) (1,0) (1,1) (1,2) (2,1) (2,2) (3,2)
+    // （i ≥ 4 起带内为空 ⇒ 行数再大也不加位置 ⇒ 需求数与行数无关）
+    // ⚠ 带缓冲只有 `diags * ld = 3 * 3 = 9` 个元素 ⇒ 极端维度是**零成本**的。
+    XmSparseBand band = {};
+    if (!XM_SUCCEEDED(XmSparse_BandAlloc(&band, kExtremeDim, 3, 1, 1))) {
+        c.Check(false, "极端维度用例的带状分配成功");
+        return;
+    }
+    {
+        const std::vector<unsigned char> srcBefore =
+            DoubleBytes(band.data, band.ld * (band.lower + band.upper + 1));
+        // 目标：行数 / 列数与源一致（维度判据要过），行指针与列索引缓冲**故意
+        // 不足**，容量 1 < 需求数 8 ⇒ 应报 `XM_OVERFLOW` 并写需求数。
+        XmSparseMatrix m = {};
+        if (!MakeRawCsr(&m, kExtremeDim, 3, 1, 1, 1, true, XM_INDEX_I64)) {
+            c.Check(false, "极端维度用例的目标 CSR 构造成功");
+            XmSparse_BandFree(&band);
+            return;
+        }
+        const CsrSnapshot before = SnapshotCsr(m);
+        int64_t written = 0;
+        int64_t sentinel = 0;
+        FillSentinelI64(&sentinel);
+        FillSentinelI64(&written);
+        c.Status(XmSparse_BandToCsr(&band, &m, &written), XM_OVERFLOW,
+                 "极端行数：目标容量不足 ⇒ 立即报 XM_OVERFLOW（不再跑 rows 轮）");
+        c.Check(written == 8, "极端行数：XM_OVERFLOW 时 written 写需求数 8（带内位置数）");
+        c.Check(before.SameAs(SnapshotCsr(m)), "极端行数：XM_OVERFLOW 时目标 CSR 逐字节未动");
+        c.Check(srcBefore == DoubleBytes(band.data, band.ld * (band.lower + band.upper + 1)),
+                "极端行数：XM_OVERFLOW 时源带缓冲逐字节未动");
+        XmSparse_MatrixFree(&m);
+    }
+    {
+        // ② 同一极端源 + 目标行指针缓冲不足 ⇒ 落到形状 / 缓冲判据 ⇒
+        //    判坏参数，且**一个出参都不写**（22 篇 §3.1）。
+        XmSparseMatrix m = {};
+        if (MakeRawCsr(&m, kExtremeDim, 3, 1, 1, 8, true, XM_INDEX_I64)) {
+            const CsrSnapshot before = SnapshotCsr(m);
+            int64_t written = 0;
+            int64_t sentinel = 0;
+            FillSentinelI64(&sentinel);
+            FillSentinelI64(&written);
+            c.Status(XmSparse_BandToCsr(&band, &m, &written), XM_BAD_PARAM,
+                     "极端行数：目标行指针缓冲不足 ⇒ 判坏参数");
+            c.Check(std::memcmp(&written, &sentinel, sizeof(int64_t)) == 0,
+                    "极端行数：失败时 written 出参逐字节未动");
+            c.Check(before.SameAs(SnapshotCsr(m)), "极端行数：失败时目标 CSR 逐字节未动");
+            XmSparse_MatrixFree(&m);
+        }
+    }
+    {
+        // ③ `_Ask` 段的**阴性对照**：上一波的提前判定在本维度仍**立即**生效
+        //    （`XM_BAD_PARAM` + 两个需求数出参逐字节未动）⇒ 本波**未改**
+        //    `_Ask` 段 ⇒ 上一波的读数仍可归因。
+        int64_t reqNnz  = 0;
+        int64_t reqByte = 0;
+        int64_t sentinel = 0;
+        FillSentinelI64(&sentinel);
+        FillSentinelI64(&reqNnz);
+        FillSentinelI64(&reqByte);
+        c.Status(XmSparse_BandToCsrAsk(&band, XM_INDEX_I64, &reqNnz, &reqByte), XM_BAD_PARAM,
+                 "阴性对照：Ask 段在极端行数上仍立即判坏参数（提前判定未被本波改动）");
+        c.Check(std::memcmp(&reqNnz, &sentinel, sizeof(int64_t)) == 0,
+                "阴性对照：Ask 段失败时需求数出参逐字节未动");
+        c.Check(std::memcmp(&reqByte, &sentinel, sizeof(int64_t)) == 0,
+                "阴性对照：Ask 段失败时字节数出参逐字节未动");
+    }
+    XmSparse_BandFree(&band);
+
+    // ── ④ 块稀疏：极端逻辑行数 ⇒ **结构校验阶段**即被拒（阴性结论）────────
+    // ★ 与带状的**根本差别**：`XmSparse_ValidateBsr` 要求
+    //   `rowPtr.count == ceil(logicalRows / blockRows) + 1` ⇒ 块行数被**源结构
+    //   已提交的行指针缓冲**钉死 ⇒ 逻辑行数这一维度**不可**触发 A-192 的挂起
+    //   （带状的 `rows` 是自由参数 ⇒ 才是缺口）。
+    {
+        XmSparseBsr s = {};
+        s.structSize  = sizeof(XmSparseBsr);
+        s.blockRows   = 1;
+        s.blockCols   = 1;
+        s.logicalRows = kExtremeDim;
+        s.logicalCols = 1;
+        s.nnzBlocks   = 0;
+        int64_t rowPtrBuf[2] = {0, 0};
+        int64_t colIdxBuf[1] = {0};
+        s.rowPtr.data     = rowPtrBuf;
+        s.rowPtr.count    = 2;
+        s.rowPtr.indexType = XM_INDEX_I64;
+        s.rowPtr.owned    = 0;
+        s.colIdx.data     = colIdxBuf;
+        s.colIdx.count    = 1;
+        s.colIdx.indexType = XM_INDEX_I64;
+        s.colIdx.owned    = 0;
+        s.blockValues     = nullptr;
+        s.blockValuesOwned = 0;
+
+        XmSparseMatrix m = {};
+        if (MakeRawCsr(&m, kExtremeDim, 1, 1, 1, 1, true, XM_INDEX_I64)) {
+            int64_t written = 0;
+            int64_t sentinel = 0;
+            FillSentinelI64(&sentinel);
+            FillSentinelI64(&written);
+            c.Status(XmSparse_BsrToCsr(&s, &m, &written), XM_BAD_PARAM,
+                     "块稀疏：极端逻辑行数在结构校验阶段即被拒（块行指针长度不匹配）");
+            c.Check(std::memcmp(&written, &sentinel, sizeof(int64_t)) == 0,
+                    "块稀疏：极端逻辑行数失败时 written 出参逐字节未动");
+            XmSparse_MatrixFree(&m);
+        }
+    }
+
+    // ── ⑤ 闭式（转换段内部）与行主序（`_Ask` 段）**逐值相等** ────────────────
+    // 两段式契约：调用方按 `_Ask` 段的需求数预分配 ⇒ 两者必须给同一个数。
+    // 判据：① 测试侧**双循环**参照；② `_Ask` 段（行主序）；③ 转换段内部
+    //      （用**容量边界**逼出来：容量 = 需求数 − 1 ⇒ 必报 `XM_OVERFLOW`
+    //      且 `written` == 需求数 ⇒ 内部需求数被**精确**钉死）。
+    {
+        struct Shape {
+            int64_t rows;
+            int64_t cols;
+            int64_t lower;
+            int64_t upper;
+        };
+        const Shape shapes[] = {
+            {1, 1, 0, 0},  {2, 3, 0, 0},  {3, 3, 1, 1},  {5, 8, 2, 3}, {6, 8, 2, 3},
+            {4, 2, 1, 0},  {4, 2, 0, 1},  {10, 2, 3, 3}, {2, 10, 0, 0}, {7, 7, 6, 6},
+            {3, 3, 5, 5},  {1, 1, 3, 3},  {1, 4, 0, 2},  {2, 2, 0, 5}, {4, 1, 2, 0},
+        };
+        const size_t nshape = sizeof(shapes) / sizeof(shapes[0]);
+        bool allEqual = true;
+        for (size_t s = 0; s < nshape; ++s) {
+            const Shape sh = shapes[s];
+            XmSparseBand b = {};
+            if (!XM_SUCCEEDED(XmSparse_BandAlloc(&b, sh.rows, sh.cols, sh.lower, sh.upper))) {
+                allEqual = false;
+                continue;
+            }
+            // 参照 ①：测试侧双循环（独立于被测的两条路径）
+            int64_t refArea = 0;
+            for (int64_t i = 0; i < sh.rows; ++i) {
+                for (int64_t j = 0; j < sh.cols; ++j) {
+                    if (RefInBand(i, j, sh.lower, sh.upper)) {
+                        ++refArea;
+                    }
+                }
+            }
+            // 参照 ②：`_Ask` 段（行主序逐行累加 —— 本波**未改**的路径）
+            int64_t askNnz = 0;
+            const XmStatus ast = XmSparse_BandToCsrAsk(&b, XM_INDEX_I64, &askNnz, nullptr);
+            if (!XM_SUCCEEDED(ast) || (askNnz != refArea)) {
+                allEqual = false;
+            }
+            // 被测：转换段内部的需求数（闭式）—— 用**容量 = `_Ask` 段的需求数**
+            // 的目标**逼出来：容量刚好够 ⇒ 转换**成功**且 `written` == 需求数 ⇒
+            // 转换段的需求数被**精确**钉死（偏大 ⇒ 报溢出；偏小 ⇒ `written` 偏小）。
+            // ★ 容量取 `askNnz`（而不是 `askNnz - 1`）⇒ 即使实现被改坏（需求数
+            //   偏小）也**不会写溢出**目标缓冲 ⇒ 变异体表现为**干净的 failed>0**，
+            //   而不是堆损坏（后者会把"判据失效"与"实现有 bug"混在一起）。
+            XmSparseMatrix m = {};
+            if (MakeCsr(&m, sh.rows, sh.cols, askNnz, XM_INDEX_I64)) {
+                int64_t written = 0;
+                FillSentinelI64(&written);
+                const XmStatus cst = XmSparse_BandToCsr(&b, &m, &written);
+                // ⚠ `XM_OVERFLOW` **不是** `XM_SUCCEEDED`（只有 `XM_OK` 才是）⇒
+                //   这里判**具体状态码**，不能判"成功"。
+                if ((cst != XM_OK) || (written != askNnz)) {
+                    allEqual = false;
+                }
+                XmSparse_MatrixFree(&m);
+            } else {
+                allEqual = false;
+            }
+            XmSparse_BandFree(&b);
+        }
+        c.Check(allEqual,
+                "等价族（15 个形状）：转换段需求数（闭式）== `_Ask` 段需求数（行主序）"
+                " == 测试侧双循环参照");
+    }
+}
+
 /// **既有契约未被本波改动**：`XM_SPARSE_BAND` / `XM_SPARSE_BSR` 在 `XmSparseMatrix`
 /// 中**仍**返回 `XM_UNSUPPORTED`（本波只加"独立结构 → CSR"的转换入口）
 void RunUnchangedContract(xmt::Case& c)
@@ -1380,6 +1589,7 @@ extern "C" int XmTest_SparseBandBsrConvert_Run(void)
     RunZeroInfNaN(c);
     RunFailurePaths(c);
     RunDeterminism(c);
+    RunExtremeDimension(c);
     RunUnchangedContract(c);
     return c.Report("SparseBandBsrConvert");
 }
