@@ -21,6 +21,12 @@
  *
  *      **R3 截断估计用两个步长做**：h 与 2h 的结果之差 ≈ 3·(h²·f'''/6)
  *      ⇒ 差的三分之一即 h 步长的截断误差**估计**。
+ *
+ *      **R4 失败路径不写调用方出参（22 篇 §3.1；P2 型整改）**：逐点取虚部在循环里
+ *      推进，一旦某点的导数非有限就返回 `XM_NUMERIC` ⇒ 若在循环里就写调用方的
+ *      `deriv`，失败时调用方读到的是**半成品**（前若干点是新值、其余是旧值）⇒
+ *      调用方分不清「读到半成品」与「读到旧值」⇒ 故循环里写**层内工作区**，
+ *      **全部算完、确认不会再失败后一次性提交**到 `deriv`。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/differentiate、numeric/internal/XmI_Numeric.h
  *  导出:   xm::numeric::ComplexStepDeriv
@@ -35,6 +41,9 @@
  *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
  *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞
  *                      （① **不承诺**字面返回 XM_OOM）
+ *      2026-10-25  rev4  W-N6a（22 篇 §3.1 P2 型整改）：导数值先写层内工作区、
+ *                      全部算完才一次性提交到调用方的 `deriv` ⇒ 失败（XM_NUMERIC）
+ *                      时 `deriv` 保持调用方原值（不再留半成品）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -99,13 +108,18 @@ XmStatus ComplexStepDeriv(const XmDiffOptions* opt, XmNumericEvalC fc, void* ud,
 
     double absSum = 0.0;
     double estSum = 0.0;
+    /* 22 篇 §3.1（盒式头 R4）：**循环内不写调用方缓冲** —— 先写层内工作区，
+     * 全部算完、确认不会再失败后才一次性提交（P2 型：中途失败 ⇒ 半成品）。 */
+    std::vector<double> derivOut(static_cast<size_t>(n), 0.0);
     for (int64_t i = 0; i < n; ++i) {
         const double d = fi[static_cast<size_t>(i)] / h;
         const double d2 = fi2[static_cast<size_t>(i)] / h2;
         if (!Xm_IsFinite(d) || !Xm_IsFinite(d2)) {
+            /* 失败点：此时 `deriv` 一个元素都没写 ⇒ 调用方的 `deriv` 保持调用方
+             * 原值（22 篇 §3.1；D-105 ④：XM_NUMERIC 下写出 NaN/Inf **不豁免**）。 */
             return XM_NUMERIC;
         }
-        deriv[i] = d;
+        derivOut[static_cast<size_t>(i)] = d;
         /* 舍入：虚部的相对舍入传递到导数（γ₈ 量级） */
         absSum += GammaK(8) * std::fabs(d);
         /* 截断估计：给了 |f'''| 界 ⇒ 用渐近领头项 h²·|f'''|/6；
@@ -126,6 +140,10 @@ XmStatus ComplexStepDeriv(const XmDiffOptions* opt, XmNumericEvalC fc, void* ud,
         *cert = XM_CERT_BOUNDED;
     } else {
         *cert = XM_CERT_UNVERIFIED;
+    }
+    /* ── 提交点：此处之后没有任何可失败的调用 ⇒ 一次性写入调用方出参 ── */
+    for (int64_t i = 0; i < n; ++i) {
+        deriv[i] = derivOut[static_cast<size_t>(i)];
     }
     *errAbs = absSum;
     *errEst = estSum;

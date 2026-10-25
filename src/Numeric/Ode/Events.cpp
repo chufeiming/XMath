@@ -32,6 +32,11 @@
  *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
  *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞
  *                      （① **不承诺**字面返回 XM_OOM）
+ *      2026-10-25  rev4  W-N6a（22 篇 §3.1 P2 型整改）：稠密输出状态新增求值工作区
+ *                      ⇒ `OdeDenseEval` 的状态入参由 `const void*` 改为 `void*`，
+ *                      本文件的 `EventCtx::dense` / `LocateEvent` 同步改为 `void*`
+ *                      （**只放宽 const，未改签名形态**；22 篇 §3.1 要求「写调用方
+ *                      出参」排在最后一个可能失败点之后 ⇒ 工作区必须可写）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -49,7 +54,7 @@ namespace {
 
 /// 事件定位的上下文
 struct EventCtx {
-    const void* dense;   ///< 稠密输出状态
+    void* dense;        ///< 稠密输出状态（**可写**：求值会用到状态自带的工作区）
     XmOdeEventFn event;  ///< 事件函数
     void* ud;            ///< 事件函数上下文
     int64_t n;           ///< 分量数
@@ -69,7 +74,7 @@ XmStatus EventScalar(double t, void* ud, double* g)
 
 } /* namespace */
 
-XmStatus LocateEvent(const void* dense, XmOdeEventFn event, void* ud, int64_t n, double* time)
+XmStatus LocateEvent(void* dense, XmOdeEventFn event, void* ud, int64_t n, double* time)
 {
     if ((dense == nullptr) || (event == nullptr) || (time == nullptr) || (n < 1)) {
         return XM_BAD_PARAM;

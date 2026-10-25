@@ -34,6 +34,7 @@
  *  不变量: 成功时 result->steps > 0 且 result->rhsEvals >= 7·result->steps
  *          （**DOP853 路径更强**：>= 12·result->steps，每接受步 12 次 RHS）；
  *          result->cert 恒为 XM_CERT_UNVERIFIED；失败时 result 不被改写
+ *          （唯一例外：XM_OVERFLOW 按 22 篇 §3.1 的 E1 写 result->n 的需求数）
  *  线程:   confined（一次求解内的状态在求解器对象里；不同求解互不共享）
  *------------------------------------------------------------------------------
  *  变更:
@@ -51,6 +52,22 @@
  *                             声明面（导出符号名 / 结构体字段序列 / 枚举值 /
  *                             函数签名）**逐字节未变** ⇒ 零 ABI 漂移；本次只改注释
  *                             与措辞：LSODA / ARK-IMEX 仍诚实标「本版未实现」
+ *      2026-10-25  rev5  W-N6a（22 篇 §3.1 出参失败契约；28 篇 D-105）：补登记
+ *                             `XmNumeric_OdeDense` 的失败路径出参口径——本入口
+ *                             **无独立诊断出参** ⇒ 任何失败码都不写 `y` 与 `err`
+ *                             （`y` 不留半成品）。**签名与结构体布局逐字节未变**
+ *                             ⇒ 零 ABI 漂移
+ *      2026-10-25  rev6  W-N6e（负责人裁定「`reason` 的失败路径口径」）：把
+ *                             `XmNumeric_SolveOde` 的 `@note`「失败路径也写
+ *                             `reason`」**精确化**为**两类失败**——① **求解阶段
+ *                             失败** ⇒ 写 `reason`；② **求解尚未开始的校验阶段
+ *                             失败**（`XM_BAD_PARAM` / `XM_UNSUPPORTED` /
+ *                             `XM_OVERFLOW`）⇒ **不写** `reason`（保持调用方
+ *                             原值）。**不改实现**（`reason` 的写点保持现状）。
+ *                             同族订正：`@param[out] result` 与盒式头「不变量」
+ *                             里「失败时不写任何字段」的**过宽措辞**——`XM_OVERFLOW`
+ *                             按 22 篇 §3.1 的 **E1** **必**写 `result->n` 的需求数。
+ *                             **签名 / 枚举值 / 结构体布局逐字节未变** ⇒ 零 ABI 漂移
  *============================================================================*/
 #ifndef XMATH_NUMERIC_ODE_H
 #define XMATH_NUMERIC_ODE_H
@@ -156,8 +173,11 @@ typedef struct XmOdeResult {
 /**
  * @brief 求解常微分方程初值问题。[STABLE]
  * @param[in]  opt    选项与问题描述；不可为 NULL。
- * @param[out] result 结果；失败时**不写任何字段**。
- * @param[out] reason 停止原因（**诊断出参**：成功与失败**都**写）。
+ * @param[out] result 结果；失败时**不写任何字段**（唯一例外：`XM_OVERFLOW`
+ *                按 22 篇 §3.1 的 **E1** 写入 `result->n` 的需求数）。
+ * @param[out] reason 停止原因（**诊断出参**：成功与**求解阶段失败**都写；
+ *                  **求解未开始的校验阶段失败不写**，保持调用方原值——
+ *                  判定口径见下 `@note`）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt / result 为空；structSize 不匹配；n <= 0；
  *                容差非正；maxSteps <= 0；minStep <= 0；t0 == tEnd；y0 为空；
@@ -178,9 +198,11 @@ typedef struct XmOdeResult {
  *       ⇒ 宏一改，注释不会静默变陈旧）。
  * @note ⚠ **两条路径的层内工作区不同**（本上限是**共用的判红门槛**）：RK45 路径
  *       是 **7n** 个阶段导数槽（加 6 块 n 元缓冲）；DOP853 路径是 **12n** 个阶段
- *       导数槽（加 13n 的状态/导数/稠密输出系数块，另有稠密输出状态自身的 8n
+ *       导数槽（加 13n 的状态/导数/稠密输出系数块，另有稠密输出状态自身的 9n
  *       与构造时的 4n 暂存）⇒ DOP853 路径的实际分配量是该门槛的**有界倍数**
  *       （仍为可证上界 ⇒ 分配失败仍被限制在有界申请上）。
+ *       ⚠ 稠密输出状态的 9n = 8 个连续延拓系数块 + **1 块求值工作区**
+ *       （22 篇 §3.1：求值先写工作区、全部算完才提交 ⇒ 失败不写调用方出参）。
  * @note **DOP853 的误差估计口径**（03 篇 §8 范式 7：归约类算法必须声明口径）：
  *       逐分量混合容差 `sc_i = atol + rtol·max(|y_i^起点|, |y_i^终点|)`；
  *       误差估计 `Δ_i = y₈,i − y₅,i`（5 阶嵌入对；**估计**，**非上界**）；
@@ -195,9 +217,30 @@ typedef struct XmOdeResult {
  * @note **有效上界取宽松者**：按 03 篇 §3.1 的 D-22 裁定，用
  *       `max(err.abs, err.rel·|value|)` 判「误差是否落在界内」。
  * @note 事件按**符号变化**判定 ⇒ 切向零点不被检出（盒式头 R3）。
- * @note **失败路径也写 `reason`**：失败时 `result` 一个字段都不写（22 篇
- *       §3.1），但停止原因（步数上限 / 步长下限 / 非有限值）需要可观测 ⇒
- *       走**独立诊断出参**，成功与失败都写（10 篇 §2.4「停止原因走独立出参」）。
+ * @note **`reason` 的失败路径口径（22 篇 §3.1 的 E2 具名例外）**：本出参的语义
+ *       是「**ODE 停止原因**」⇒ 判据是**阶段**，不是状态码本身：
+ *       ① **求解阶段失败 ⇒ 写 `reason`**：ODE **已经开跑**、因而存在「停止原因」
+ *          ⇒ 写入对应的 `XmOdeStopReason`——步数上限 `XM_ODE_MAX_STEPS`、
+ *          步长下限 `XM_ODE_MIN_STEP`（二者对应 `XM_CONVERGENCE`）、非有限值
+ *          `XM_ODE_NONFINITE`（对应 `XM_NUMERIC`）、求解器内部失败
+ *          `XM_ODE_SOLVER_FAIL`（含右端项 / 事件回调返回非 `XM_OK`——该状态码
+ *          **原样传播**，但停止原因记 `XM_ODE_SOLVER_FAIL`）。
+ *       ② **求解尚未开始的校验阶段失败 ⇒ 不写 `reason`**（保持调用方原值）：
+ *          `XM_BAD_PARAM`（空指针 / `structSize` 不匹配 / `n <= 0` / 容差非正 /
+ *          `maxSteps <= 0` / `minStep <= 0` / `t0 == tEnd` / `y0` 含 NaN /
+ *          `n` 超上限）与 `XM_UNSUPPORTED`（格式未实现 / `stiffHint != 0`）
+ *          ——此时 ODE **从未开始求解** ⇒ **不存在**「停止原因」⇒ 不写是
+ *          **语义正确**的，不是漏写。
+ *       ⚠ `XM_OVERFLOW`（`result->y` 为空或 `yCap < n`）同属第 ② 类：**只**写
+ *          `result->n` 的需求数（22 篇 §3.1 的 **E1**），**不写** `reason`。
+ *       ⚠ **同一个状态码可能落在两类里**：`XM_BAD_PARAM` 既可能是第 ② 类的
+ *          入参校验失败（**不写** `reason`），也可能是第 ① 类里右端项 / 事件
+ *          回调返回的失败码（**原样传播**、**写** `XM_ODE_SOLVER_FAIL`）
+ *          ⇒ 调用方判「`reason` 是否被写」必须**先看阶段**，不能只看状态码。
+ *       ⇒ 与 **E2** 的三条件一致：① `reason` 是本入口**唯一**的诊断出参；
+ *         ② 本 `@param[out]` 与本 `@note` **显式写明**何时写；③ 凡「存在停止
+ *         原因」的失败**必写**（不留空）——**没有**停止原因可写时按 22 篇 §3.1
+ *         的通则**不写**。
  * @note 复用同一个 result 结构前须先调 `XmNumeric_OdeResultFree`（释放稠密
  *       输出状态），否则旧状态泄漏。
  * @see XmNumeric_OdeDense, XmNumeric_OdeResultFree
@@ -208,13 +251,17 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
  * @brief 稠密输出：取步内任意时刻的解。[STABLE]
  * @param[in]  r    求解结果（须含稠密输出状态；即刚完成的求解）。
  * @param[in]  t    求值时刻（须落在**最后一步**的时间跨度内）。
- * @param[out] y    解输出（**调用方提供**；长度 r->n）。
+ * @param[out] y    解输出（**调用方提供**；长度 r->n）；**失败时不写**
+ *                  （22 篇 §3.1 的通则：失败后每个元素逐位等于调用方原值）。
  * @param[out] err  误差上界；成功时恒被写入，失败时不写。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM r / y / err 为空，或 r->n <= 0。
  * @retval XM_INVALID_STATE 结果对象的稠密输出状态（`dense`）为空，无可插值状态。
  * @retval XM_DOMAIN    t 不在最后一步的时间跨度内。
  * @retval XM_NUMERIC   插值过程中出现非有限值。
+ * @note **失败路径的出参口径（22 篇 §3.1）**：本入口**没有**独立诊断出参 ⇒
+ *       **任何失败码都不写任何出参**——`y` 与 `err` 都保持调用方原值（`y` 不留
+ *       半成品）。实现口径是「层内工作区算完 → 最后一次性提交」。
  * @note **稠密输出的形态由求解格式决定**：① `XM_ODE_RK45` ⇒ **三次 Hermite**
  *       插值（端点值 + 端点导数），插值误差 O(h⁴)；② `XM_ODE_DOP853` ⇒
  *       **7 阶连续延拓**（连续延拓系数表取自 Hairer & Wanner 的 `dop853.f`），

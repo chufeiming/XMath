@@ -29,6 +29,12 @@
  *      `table[0][0] = (f(x+h) − f(x))/h` ⇒ Taylor 余项界 `h·|f''|/2` 严格成立。
  *      实测口径差：未外推差商在 h = 1e-4、sin 上的相对误差 ~5e-5（= h·|f''|/(2|f'|)），
  *      而二阶外推值是 ~8e-10（= h²·|f'''|/(12|f'|)）——**两者不可混同**。
+ *
+ *      **R5 失败路径不写调用方出参（22 篇 §3.1；P2 型整改）**：逐点外推在循环里
+ *      推进，一旦某点的外推值非有限就返回 `XM_NUMERIC` ⇒ 若在循环里就写调用方的
+ *      `deriv`，失败时调用方读到的是**半成品**（前若干点是新值、其余是旧值）⇒
+ *      调用方分不清「读到半成品」与「读到旧值」⇒ 故循环里写**层内工作区**，
+ *      **全部算完、确认不会再失败后一次性提交**到 `deriv`。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/differentiate、numeric/internal/XmI_Numeric.h
  *  导出:   xm::numeric::RichardsonDeriv
@@ -44,6 +50,9 @@
  *                      XM_NUMERIC_MAX_WORK_ELEMS（唯一公共定义点 numeric/chebyshev）
  *                      ⇒ 只留一份数字；并按裁定二订正「分配失败不可达」措辞
  *                      （① **不承诺**字面返回 XM_OOM）
+ *      2026-10-25  rev4  W-N6a（22 篇 §3.1 P2 型整改）：求导值先写层内工作区、
+ *                      全部算完才一次性提交到调用方的 `deriv` ⇒ 失败（XM_NUMERIC）
+ *                      时 `deriv` 保持调用方原值（不再留半成品）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -182,6 +191,9 @@ XmStatus RichardsonDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, co
     double absSum = 0.0;
     double estSum = 0.0;
     double table[kMaxLevels + 1][kMaxLevels + 1];
+    /* 22 篇 §3.1（盒式头 R5）：**循环内不写调用方缓冲** —— 先写层内工作区，
+     * 全部算完、确认不会再失败后才一次性提交（P2 型：中途失败 ⇒ 半成品）。 */
+    std::vector<double> derivOut(static_cast<size_t>(n), 0.0);
     for (int64_t i = 0; i < n; ++i) {
         const double hi = h[static_cast<size_t>(i)];
         const double fxi = f0[static_cast<size_t>(i)];
@@ -200,9 +212,11 @@ XmStatus RichardsonDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, co
         }
         const double value = (levels == 1) ? table[0][0] : table[levels][levels];
         if (!Xm_IsFinite(value)) {
+            /* 失败点：此时 `deriv` 一个元素都没写（工作区里有半成品，但工作区不是
+             * 调用方的出参）⇒ 调用方的 `deriv` 保持调用方原值（22 篇 §3.1）。 */
             return XM_NUMERIC;
         }
-        deriv[i] = value;
+        derivOut[static_cast<size_t>(i)] = value;
         /* 舍入界：外推权重的绝对值和 × 各差商的差分舍入界（盒式头 R2） */
         double round = 0.0;
         double hk2 = hi;
@@ -229,6 +243,10 @@ XmStatus RichardsonDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, co
         *cert = XM_CERT_BOUNDED;
     } else {
         *cert = XM_CERT_UNVERIFIED;
+    }
+    /* ── 提交点：此处之后没有任何可失败的调用 ⇒ 一次性写入调用方出参 ── */
+    for (int64_t i = 0; i < n; ++i) {
+        deriv[i] = derivOut[static_cast<size_t>(i)];
     }
     *errAbs = absSum;
     *errEst = estSum;

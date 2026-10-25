@@ -49,6 +49,12 @@
  *                             公共宏名（XM_NUMERIC_MAX_WORK_ELEMS / _NODES，定义在
  *                             numeric/chebyshev）；并按裁定二订正 rev2 条目「分配失败
  *                             不可达」的措辞（① **不承诺**字面返回 `XM_OOM`）
+ *      2026-10-25  rev4  W-N6a（22 篇 §3.1 出参失败契约；28 篇 D-105）：补登记
+ *                             失败路径的出参口径——「E1 具名例外」只覆盖
+ *                             `XM_OVERFLOW` 写需求数；其余失败码**不写任何出参**
+ *                             （含 `result->deriv` 的**内容**）；`cert` 字段补
+ *                             「失败时不写」；`n` 补「仅在 XM_OK / XM_OVERFLOW
+ *                             时有意义」。**签名与结构体布局逐字节未变** ⇒ 零 ABI 漂移
  *============================================================================*/
 #ifndef XMATH_NUMERIC_DIFFERENTIATE_H
 #define XMATH_NUMERIC_DIFFERENTIATE_H
@@ -115,12 +121,12 @@ typedef struct XmDiffOptions {
  */
 typedef struct XmDiffResult {
     uint32_t   structSize;     ///< 调用方必须填 sizeof(XmDiffResult)
-    double*    deriv;           ///< 导数输出（**调用方提供**；长度 n）
+    double*    deriv;           ///< 导数输出（**调用方提供**；长度 n）；**失败时不写**
     int64_t    derivCap;        ///< deriv 的容量（元素个数）；< n ⇒ XM_BAD_PARAM
-    int64_t    n;               ///< 导数分量数
+    int64_t    n;               ///< 导数分量数（**仅**在 XM_OK 或 XM_OVERFLOW 时有意义）
     XmErrBound err;             ///< 误差**上界**；失败时不写
     double     errEstimateAbs;  ///< 截断误差**估计**（**非上界**）；失败时不写
-    XmCert     cert;            ///< BOUNDED（给了对应导数界）/ UNVERIFIED
+    XmCert     cert;            ///< BOUNDED（给了对应导数界）/ UNVERIFIED；失败时不写
     uint8_t    reserved[4];     ///< 保留；调用方必须置 0
 } XmDiffResult;
 
@@ -129,7 +135,7 @@ typedef struct XmDiffResult {
  * @param[in]  opt    选项与求导点；不可为 NULL。
  * @param[in]  f      实值函数回调；不可为 NULL。
  * @param[in]  userData 回调上下文（原样回传）。
- * @param[out] result 结果；失败时**不写任何字段**。
+ * @param[out] result 结果；失败时**不写任何字段**（22 篇 §3.1 的通则）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt / f / result 为空；structSize 不匹配；n <= 0；
  *                x 或 result->deriv 为空；**n > XM_NUMERIC_MAX_WORK_ELEMS；
@@ -139,6 +145,11 @@ typedef struct XmDiffResult {
  * @retval XM_UNSUPPORTED 请求复步长（该路径需复数求值能力，请用
  *                XmNumeric_DerivativeC）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf。
+ * @note **失败路径的出参口径（22 篇 §3.1）**：除 `XM_OVERFLOW` 写需求数
+ *       （E1 具名例外）外，**任何失败码都不写任何出参**——包括
+ *       `result->deriv` 的**内容**（不是只写 `result` 结构的字段）⇒ 失败后
+ *       `deriv` 的每个元素逐位等于调用方原值（不留下半成品）。实现口径是
+ *       「层内工作区算完 → 最后一次性提交」。
  * @note **两个上限是「分配失败必须被处理」的落点**：`n` 决定复步长的 4 块 n 元
  *       缓冲与 Richardson 的 n·(levels+1) 块取样点缓冲，`chebNodes` 决定 O(n²)
  *       的拟合节点生成 ⇒ 上界让分配量有**可证上界** ⇒ 超出上界在**分配之前**
@@ -160,7 +171,7 @@ XmStatus XmNumeric_Derivative(const XmDiffOptions* opt, XmNumericEval f, void* u
  * @param[in]  opt    选项与求导点；不可为 NULL。
  * @param[in]  fc     复数求值回调；不可为 NULL。
  * @param[in]  userData 回调上下文（原样回传）。
- * @param[out] result 结果；失败时**不写任何字段**。
+ * @param[out] result 结果；失败时**不写任何字段**（22 篇 §3.1 的通则）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM opt / fc / result 为空；structSize 不匹配；n <= 0；
  *                x 或 result->deriv 为空；**n > XM_NUMERIC_MAX_WORK_ELEMS；
@@ -171,6 +182,10 @@ XmStatus XmNumeric_Derivative(const XmDiffOptions* opt, XmNumericEval f, void* u
  *                或方法不是复步长（复值回调只服务复步长；其余后端请用
  *                XmNumeric_Derivative）。
  * @retval XM_NUMERIC 求值过程中出现 NaN / ±Inf。
+ * @note **失败路径的出参口径（22 篇 §3.1）**：除 `XM_OVERFLOW` 写需求数
+ *       （E1 具名例外）外，**任何失败码都不写任何出参**——包括
+ *       `result->deriv` 的**内容**（不是只写 `result` 结构的字段）⇒ 失败后
+ *       `deriv` 的每个元素逐位等于调用方原值（不留下半成品）。
  * @note **上限的语义与实值入口相同**（见 `XmNumeric_Derivative` 的 @note）：
  *       `n` 决定四块 n 元工作区，`chebNodes` 决定 O(n²) 的节点生成 ⇒ 分配量
  *       有**可证上界** ⇒ 超出上界在**分配之前**就被判红 ⇒ 分配失败被限制在**有界的小额申请**上（25 篇 §3；28 篇 D-45 ①；⚠ 裁定二：① **不承诺**字面返回 `XM_OOM`）。

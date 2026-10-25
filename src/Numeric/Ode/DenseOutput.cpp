@@ -23,6 +23,14 @@
  *      放在**求值与误差界**两处 ⇒ 调用方（`Solve.cpp` / `Dop853.cpp` / 事件定位）
  *      不必知道形态。⚠ 新字段**追加在 `OdeDenseState` 尾部** ⇒ `Events.cpp`
  *      （事件定位，只读 `t0`/`h`/`n`/`y0`）**一字未改**。
+ *
+ *      **R5 失败路径不写调用方出参（22 篇 §3.1；P2 型整改）**：逐分量插值在循环里
+ *      推进，一旦某分量的插值值非有限就返回 `XM_NUMERIC` ⇒ 若在循环里就写调用方的
+ *      `y`，失败时调用方读到的是**半成品**（前若干分量是新值、其余是旧值）⇒
+ *      调用方分不清「读到半成品」与「读到旧值」⇒ 故循环里写**状态自带的工作区**
+ *      （`scratch`，长度 n，与数据块同走 `XmMem`），**全部算完、确认不会再失败后
+ *      一次性提交**到 `y`。工作区是状态的一部分、**不是**调用方出参 ⇒ 中途失败
+ *      写它不违反 22 篇 §3.1。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、core/mem、numeric/internal/XmI_Numeric.h
  *  导出:   xm::numeric::OdeDenseCreate、OdeDenseDestroy、OdeDenseSet、OdeDenseEval
@@ -40,6 +48,10 @@
  *      2026-10-24  rev4  W-K1（DOP853）：增「7 阶连续延拓」形态（8 个数据块）
  *                      ⇒ 状态带 `kind` 标签；求值与误差界按形态分派；RK45 的
  *                      Hermite 形态行为不变
+ *      2026-10-25  rev5  W-N6a（22 篇 §3.1 P2 型整改）：状态增 `scratch` 工作区
+ *                      （1 块 n 元，与数据块同走 XmMem）⇒ 求值先写工作区、全部算完
+ *                      才一次性提交到调用方的 `y` ⇒ 失败（XM_NUMERIC）时 `y` 保持
+ *                      调用方原值（不再留半成品）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -104,9 +116,13 @@ XmStatus OdeDenseCreateKind(int64_t n, int32_t kind, void** state)
     s->c6 = nullptr;
     s->c7 = nullptr;
     s->c8 = nullptr;
-    /* 分量缓冲：Hermite 4 块；DOP853 的 7 阶连续延拓 8 块 */
-    const int32_t nBlocks = (kind == kKindHermite) ? 4 : 8;
-    double* blocks[8] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    s->scratch = nullptr;
+    /* 分量缓冲：Hermite 4 块；DOP853 的 7 阶连续延拓 8 块；**末块是求值工作区**
+     * （盒式头 R5：求值的工作区，与数据块同走 XmMem） */
+    const int32_t nDataBlocks = (kind == kKindHermite) ? 4 : 8;
+    const int32_t nBlocks = nDataBlocks + 1;
+    double* blocks[9] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                          nullptr};
     for (int32_t k = 0; k < nBlocks; ++k) {
         void* buf = nullptr;
         st = XmMem_Alloc(static_cast<size_t>(n) * sizeof(double), &buf);
@@ -123,12 +139,13 @@ XmStatus OdeDenseCreateKind(int64_t n, int32_t kind, void** state)
     s->f0 = blocks[1];
     s->y1 = blocks[2];
     s->f1 = blocks[3];
-    if (nBlocks == 8) {
+    if (nDataBlocks == 8) {
         s->c5 = blocks[4];
         s->c6 = blocks[5];
         s->c7 = blocks[6];
         s->c8 = blocks[7];
     }
+    s->scratch = blocks[nDataBlocks];
     *state = s;
     return XM_OK;
 }
@@ -147,6 +164,7 @@ void OdeDenseDestroy(void* state)
     XmMem_Free(s->c6);
     XmMem_Free(s->c7);
     XmMem_Free(s->c8);
+    XmMem_Free(s->scratch);
     XmMem_Free(s);
 }
 
@@ -192,13 +210,18 @@ void OdeDenseSet7(void* state, double t0, double h, const double* src)
     }
 }
 
-XmStatus OdeDenseEval(const void* state, double t, double* y)
+XmStatus OdeDenseEval(void* state, double t, double* y)
 {
     if ((state == nullptr) || (y == nullptr)) {
         return XM_BAD_PARAM;
     }
-    const OdeDenseState* s = static_cast<const OdeDenseState*>(state);
+    /* 状态**可写**：求值会用到状态自带的工作区 `scratch`（盒式头 R5） */
+    OdeDenseState* s = static_cast<OdeDenseState*>(state);
     if ((s->n < 1) || (s->y0 == nullptr) || (s->h == 0.0)) {
+        return XM_BAD_PARAM;
+    }
+    /* 求值工作区（盒式头 R5）：缺失 ⇒ 判坏参数（在写任何出参之前） */
+    if (s->scratch == nullptr) {
         return XM_BAD_PARAM;
     }
     const double s01 = (t - s->t0) / s->h;
@@ -218,9 +241,15 @@ XmStatus OdeDenseEval(const void* state, double t, double* y)
             const double v = s->y0[i] +
                              (s01 * (s->f0[i] + (s1 * (s->y1[i] + (s01 * (s->f1[i] + (s1 * conpar)))))));
             if (!Xm_IsFinite(v)) {
+                /* 失败点：工作区里已有半成品，但**调用方的 `y` 一个元素都没写**
+                 * ⇒ 调用方保持调用方原值（22 篇 §3.1）。 */
                 return XM_NUMERIC;
             }
-            y[i] = v;
+            s->scratch[i] = v;
+        }
+        /* ── 提交点：此处之后没有任何可失败的调用 ⇒ 一次性写入调用方出参 ── */
+        for (int64_t i = 0; i < s->n; ++i) {
+            y[i] = s->scratch[i];
         }
         return XM_OK;
     }
@@ -235,9 +264,15 @@ XmStatus OdeDenseEval(const void* state, double t, double* y)
         const double v = (b00 * s->y0[i]) + (b10 * s->h * s->f0[i]) + (b01 * s->y1[i]) +
                          (b11 * s->h * s->f1[i]);
         if (!Xm_IsFinite(v)) {
+            /* 失败点：工作区里已有半成品，但**调用方的 `y` 一个元素都没写**
+             * ⇒ 调用方保持调用方原值（22 篇 §3.1）。 */
             return XM_NUMERIC;
         }
-        y[i] = v;
+        s->scratch[i] = v;
+    }
+    /* ── 提交点：此处之后没有任何可失败的调用 ⇒ 一次性写入调用方出参 ── */
+    for (int64_t i = 0; i < s->n; ++i) {
+        y[i] = s->scratch[i];
     }
     return XM_OK;
 }

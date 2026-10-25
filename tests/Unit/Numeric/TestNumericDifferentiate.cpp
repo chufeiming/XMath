@@ -17,6 +17,13 @@
  *
  *      **可判定性的升级必须被断言**：给了 |f''| 界 ⇒ `cert = XM_CERT_BOUNDED`
  *      （真上界）；没给 ⇒ `XM_CERT_UNVERIFIED`（只有估计）⇒ 二者不可混同。
+ *
+ *      **出参的失败契约必须被断言（22 篇 §3.1）**：失败路径**一个字节都不许写**
+ *      调用方出参 ⇒ 断言「失败后出参**逐位**等于调用方原值」。触发方式是**回调
+ *      真的给出非有限值**（库因此真的判 `XM_NUMERIC`）⇒ **不是**注入返回码。
+ *      比较走 `xmt::UlpDistance(...) == 0`（逐位相同）⇒ **无容差**；容差来源：
+ *      22 篇 §3.1 的判据本身是**字节级等同**（不是数值近似）⇒ 无「近似相等」
+ *      的容差可言。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Numeric/Differentiate.h
  *  导出:   XmTest_NumericDifferentiate_Run
@@ -25,6 +32,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O607：L6 数值方法层单元测试）
+ *      2026-10-25  rev2  W-N6a（22 篇 §3.1 出参失败契约）：补三后端的负路径断言
+ *                      ——触发 `XM_NUMERIC` 后，`deriv` 的每个元素与 `err` /
+ *                      `errEstimateAbs` / `cert` **逐位**等于调用方原值
+ *                      （修前 Richardson / 复步长两条路径留**半成品**）
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -40,6 +51,22 @@ namespace {
 
 /// 哨兵值：验证「失败路径不写出参」（22 篇 §3.1）
 constexpr double kSentinel = -98765.4321;
+
+/// 逐元素哨兵：每个元素一个**不同**的值 ⇒ 能分辨「被覆盖」与「保持原值」
+/// @note 半成品的形态是「前若干元素是新值、其余仍是旧值」⇒ 单一哨兵值只能
+///       看出「有没有被写」，看不出「写了几个」⇒ 这里用逐元素不同的哨兵。
+double SentinelAt(int64_t i)
+{
+    return kSentinel + (static_cast<double>(i) * 1.0e-3);
+}
+
+/// 两个双精度是否**逐位**相同（走 ULP 距离，不做浮点 `==` 比较）
+/// @note 容差：**无**（ULP 距离必须恰为 0 ⇒ 逐位相同）；来源：22 篇 §3.1 的
+///       判据是「出参保持调用方原值」⇒ 字节级等同，不是数值近似。
+bool Exact(double a, double b)
+{
+    return (xmt::UlpDistance(a, b) == 0);
+}
 
 /// 复值求值：f(z) = z²（虚部按复数乘法传播，不做实部相减）
 XmStatus EvalComplexSquare(const double* xr, const double* xi, int64_t n, double* fr, double* fi,
@@ -91,6 +118,50 @@ XmStatus EvalFail(const double* x, int64_t n, double* fx, void* userData)
     (void)fx;
     (void)userData;
     return XM_BAD_PARAM;
+}
+
+/// 实值求值：f(x) = sin(x)，但**求导点 >= 1.0 时给 +Inf**
+/// @note 这是 `XM_NUMERIC` 的**真实**触发源：外推值真的变成非有限 ⇒ 库真的
+///       判数值失效 ⇒ **不是**注入返回码。取「尾部非有限」是为了让失败发生在
+///       **第 1 个求导点**上（修前该路径会留下半成品：第 0 点是新值）。
+XmStatus EvalSinInfTail(const double* x, int64_t n, double* fx, void* userData)
+{
+    (void)userData;
+    for (int64_t i = 0; i < n; ++i) {
+        fx[i] = (x[i] >= 1.0) ? std::numeric_limits<double>::infinity() : std::sin(x[i]);
+    }
+    return XM_OK;
+}
+
+/// 复值求值：f(z) = z²（虚部按复数乘法传播，不做实部相减）；实部 >= 1.0 时给 +Inf
+/// @note 同 `EvalSinInfTail`：尾部非有限 ⇒ 失败落在**第 1 个求导点**上。
+XmStatus EvalComplexInfTail(const double* xr, const double* xi, int64_t n, double* fr, double* fi,
+                             void* userData)
+{
+    (void)userData;
+    for (int64_t i = 0; i < n; ++i) {
+        if (xr[i] >= 1.0) {
+            fr[i] = 0.0;
+            fi[i] = std::numeric_limits<double>::infinity();
+        } else {
+            fr[i] = (xr[i] * xr[i]) - (xi[i] * xi[i]);
+            fi[i] = 2.0 * xr[i] * xi[i];
+        }
+    }
+    return XM_OK;
+}
+
+/// 实值求值：给**巨大但有限**的值（Chebyshev 谱路径的溢出触发源）
+/// @note 谱路径的链式因子 `chain = 2/(hi−lo)` 在拟合区间极窄时极大 ⇒ 谱导数
+///       真的溢出 ⇒ 库真的判 `XM_NUMERIC`。
+XmStatus EvalHuge(const double* x, int64_t n, double* fx, void* userData)
+{
+    (void)x;
+    (void)userData;
+    for (int64_t i = 0; i < n; ++i) {
+        fx[i] = 1.0e300;
+    }
+    return XM_OK;
 }
 
 /// 造一份微分选项
@@ -273,6 +344,89 @@ void RunNegPath(xmt::Case& c)
              "回调失败原样传播");
 }
 
+/// 出参的失败契约（22 篇 §3.1）：失败路径**一个字节都不写**调用方出参
+/// @note 触发方式是**回调真的给出非有限值** ⇒ 库因此真的返回 `XM_NUMERIC`
+///       ⇒ **不是**注入返回码（不伪造返回码、不塞假失败）。
+/// @note 比较用 `xmt::UlpDistance(...) == 0`（逐位相同）⇒ **无容差**；来源：
+///       22 篇 §3.1 的判据是「出参保持调用方原值」⇒ 字节级等同，不是数值近似。
+/// @note ★ **修前读数**：Richardson 与复步长两条路径在失败时会留下**半成品**
+///       （第 0 个元素是新值、第 1 个元素仍是哨兵）⇒ 本组断言是这两处的
+///       **缺陷回归锚**；Chebyshev 路径的可达失败落在**第 0 个元素**上
+///       （拟合区间对称 ⇒ 谱值在两端同量级 ⇒ 首个分量就非有限）⇒ 修前亦不留
+///       半成品 ⇒ 那一条是**契约断言**（不是缺陷回归锚），已在注释里写明。
+void RunOutParamContract(xmt::Case& c)
+{
+    /* ── ① Richardson 后端（`XmNumeric_Derivative`） ── */
+    {
+        const double xs[2] = {0.5, 1.0};
+        XmDiffOptions opt = {};
+        MakeOpts(&opt, static_cast<uint8_t>(XM_DIFF_RICHARDSON), xs, 2);
+        opt.levels = 4;
+        double deriv[2] = {SentinelAt(0), SentinelAt(1)};
+        XmDiffResult res = {};
+        res.structSize = static_cast<uint32_t>(sizeof(XmDiffResult));
+        res.deriv = deriv;
+        res.derivCap = 2;
+        res.n = 2;
+        res.err.abs = 1.5;
+        res.err.rel = 2.5;
+        res.errEstimateAbs = 3.5;
+        res.cert = XM_CERT_BOUNDED;
+        c.Status(XmNumeric_Derivative(&opt, &EvalSinInfTail, nullptr, &res), XM_NUMERIC,
+                 "Richardson：回调给出非有限值 ⇒ 判数值失效");
+        c.Check(Exact(deriv[0], SentinelAt(0)) && Exact(deriv[1], SentinelAt(1)),
+                "Richardson：失败后 deriv 逐位等于调用方原值（22 篇 §3.1；无容差：ULP 距离 = 0）");
+        c.Check(Exact(res.err.abs, 1.5) && Exact(res.err.rel, 2.5) &&
+                    Exact(res.errEstimateAbs, 3.5) && (res.cert == XM_CERT_BOUNDED),
+                "Richardson：失败后 err / errEstimateAbs / cert 逐位不变（22 篇 §3.1；无容差：ULP 距离 = 0）");
+    }
+
+    /* ── ② 复步长后端（`XmNumeric_DerivativeC`） ── */
+    {
+        const double xs[2] = {0.5, 1.0};
+        XmDiffOptions opt = {};
+        MakeOpts(&opt, static_cast<uint8_t>(XM_DIFF_COMPLEX_STEP), xs, 2);
+        double deriv[2] = {SentinelAt(0), SentinelAt(1)};
+        XmDiffResult res = {};
+        res.structSize = static_cast<uint32_t>(sizeof(XmDiffResult));
+        res.deriv = deriv;
+        res.derivCap = 2;
+        res.n = 2;
+        res.err.abs = 4.5;
+        res.err.rel = 5.5;
+        res.errEstimateAbs = 6.5;
+        res.cert = XM_CERT_BOUNDED;
+        c.Status(XmNumeric_DerivativeC(&opt, &EvalComplexInfTail, nullptr, &res), XM_NUMERIC,
+                 "复步长：回调给出非有限值 ⇒ 判数值失效");
+        c.Check(Exact(deriv[0], SentinelAt(0)) && Exact(deriv[1], SentinelAt(1)),
+                "复步长：失败后 deriv 逐位等于调用方原值（22 篇 §3.1；无容差：ULP 距离 = 0）");
+        c.Check(Exact(res.err.abs, 4.5) && Exact(res.err.rel, 5.5) &&
+                    Exact(res.errEstimateAbs, 6.5) && (res.cert == XM_CERT_BOUNDED),
+                "复步长：失败后 err / errEstimateAbs / cert 逐位不变（22 篇 §3.1；无容差：ULP 距离 = 0）");
+    }
+
+    /* ── ③ Chebyshev 拟合后端（`XmNumeric_Derivative`） ──
+     * ⚠ **契约断言**（非缺陷回归锚）：谱路径的可达失败落在**第 0 个分量**上 ⇒
+     *    修前亦不留半品 ⇒ 本条锁的是「失败不写任何出参」这条契约本身。 */
+    {
+        const double xs[3] = {-1.0e-300, 0.0, 1.0e-300};
+        XmDiffOptions opt = {};
+        MakeOpts(&opt, static_cast<uint8_t>(XM_DIFF_CHEBYSHEV), xs, 3);
+        opt.chebNodes = 8;
+        double deriv[3] = {SentinelAt(0), SentinelAt(1), SentinelAt(2)};
+        XmDiffResult res = {};
+        res.structSize = static_cast<uint32_t>(sizeof(XmDiffResult));
+        res.deriv = deriv;
+        res.derivCap = 3;
+        res.n = 3;
+        c.Status(XmNumeric_Derivative(&opt, &EvalHuge, nullptr, &res), XM_NUMERIC,
+                 "Chebyshev：谱导数溢出 ⇒ 判数值失效");
+        c.Check(Exact(deriv[0], SentinelAt(0)) && Exact(deriv[1], SentinelAt(1)) &&
+                    Exact(deriv[2], SentinelAt(2)),
+                "Chebyshev：失败后 deriv 逐位等于调用方原值（22 篇 §3.1；无容差：ULP 距离 = 0）");
+    }
+}
+
 } /* namespace */
 
 int XmTest_NumericDifferentiate_Run(void)
@@ -282,5 +436,6 @@ int XmTest_NumericDifferentiate_Run(void)
     RunRichardson(c);
     RunChebyshevFit(c);
     RunNegPath(c);
+    RunOutParamContract(c);
     return c.Report("NumericDifferentiate");
 }

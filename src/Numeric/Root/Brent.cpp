@@ -20,11 +20,18 @@
  *------------------------------------------------------------------------------
  *  依赖:   numeric/root、numeric/quadrature、numeric/internal/XmI_Numeric.h
  *  导出:   xm::numeric::BrentSolve、XmNumeric_RootBrent
- *  不变量: 迭代全程 f(b) 与 f(c) 异号；成功时 |root − b| ≤ bracketWidth/2
+ *  不变量: 迭代全程 f(b) 与 f(c) 异号；成功时 |root − b| ≤ bracketWidth/2；
+ *          **回调失败时 `out->reason` 不写**（调用方的诊断出参保持原值）
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W6-O603：L6 数值方法层首批落地）
+ *      2026-10-25  rev2  W-N6g（求根诊断出参撒谎整改）：回调返回非 `XM_OK` 时
+ *                      **不写** `reason`、不置内部判别位 `reasonSet`
+ *                      （22 篇 §3.1 的 E2③「该诊断量无意义时不写」）⇒ 消除
+ *                      「失败调用里收到『找到根』（`XM_ROOT_BRACKET_ZERO`）」的撒谎；
+ *                      非有限值的三条分支统一写 `XM_ROOT_NONFINITE`（口径一致）
+ *                      ⇒ **公共 ABI 零漂移**（未新增枚举值）
  *============================================================================*/
 
 #include "XMath/Numeric/Root.h"
@@ -47,16 +54,29 @@ XmStatus BrentSolve(XmScalarEval f, void* ud, double a, double b, double tol, in
     double fb = 0.0;
     XmStatus st = f(a, ud, &fa);
     if (st != XM_OK) {
+        /* 回调失败 ⇒ **不写** `out->reason`、不置 `out->reasonSet`（22 篇 §3.1 的
+           E2③「该诊断量在本次失败中无意义时不写」）：回调码被**原样传播** ⇒ 调用方
+           已**精确知道**失败原因 ⇒ `reason` 在此**没有信息增量** ⇒ 写任何一个现有
+           枚举值都是**编造诊断信息**（`XM_ROOT_BRACKET_ZERO` 的语义是「找到根」，
+           与事实相反）⇒ **不写才是诚实的**。 */
         return st;
     }
     if (!Xm_IsFinite(fa)) {
+        /* 非有限值 ⇒ **求解阶段**失败 ⇒ **写**停止原因（22 篇 §3.1 的 E2①/③：
+           存在停止原因 ⇒ 必写）；与迭代途中的非有限值分支**同款** ⇒ 口径一致。 */
+        out->reason = XM_ROOT_NONFINITE;
+        out->reasonSet = true;
         return XM_NUMERIC;
     }
     st = f(b, ud, &fb);
     if (st != XM_OK) {
+        /* 同上：回调失败 ⇒ 不写 `reason`、不置 `reasonSet`（E2③）。 */
         return st;
     }
     if (!Xm_IsFinite(fb)) {
+        /* 同上：非有限值 ⇒ 写 `XM_ROOT_NONFINITE` 并置 `reasonSet`。 */
+        out->reason = XM_ROOT_NONFINITE;
+        out->reasonSet = true;
         return XM_NUMERIC;
     }
     out->iterations = 0;
@@ -65,6 +85,7 @@ XmStatus BrentSolve(XmScalarEval f, void* ud, double a, double b, double tol, in
         out->bracketWidth = 0.0;
         out->residual = 0.0;
         out->reason = XM_ROOT_BRACKET_ZERO;
+        out->reasonSet = true;
         return XM_OK;
     }
     if (fb == 0.0) {
@@ -72,10 +93,12 @@ XmStatus BrentSolve(XmScalarEval f, void* ud, double a, double b, double tol, in
         out->bracketWidth = 0.0;
         out->residual = 0.0;
         out->reason = XM_ROOT_BRACKET_ZERO;
+        out->reasonSet = true;
         return XM_OK;
     }
     if (((fa > 0.0) && (fb > 0.0)) || ((fa < 0.0) && (fb < 0.0))) {
         out->reason = XM_ROOT_NO_BRACKET;
+        out->reasonSet = true;
         return XM_DOMAIN;
     }
     /* 经典 Brent：a / b / c 三个点，c 始终与 b 异号 */
@@ -107,6 +130,7 @@ XmStatus BrentSolve(XmScalarEval f, void* ud, double a, double b, double tol, in
             out->bracketWidth = std::fabs(c - b);
             out->residual = std::fabs(fb);
             out->reason = (fb == 0.0) ? XM_ROOT_BRACKET_ZERO : XM_ROOT_BRACKET_WIDTH;
+            out->reasonSet = true;
             return XM_OK;
         }
         if ((std::fabs(e) >= tol1) && (std::fabs(fa) > std::fabs(fb))) {
@@ -155,18 +179,24 @@ XmStatus BrentSolve(XmScalarEval f, void* ud, double a, double b, double tol, in
             out->bracketWidth = std::fabs(c - b);
             out->residual = std::fabs(fb);
             out->reason = XM_ROOT_FLOOR;
+            out->reasonSet = true;
             return XM_CONVERGENCE;
         }
         st = f(b, ud, &fb);
         if (st != XM_OK) {
+            /* 迭代途中回调失败 ⇒ **不写** `out->reason`、不置 `out->reasonSet`
+               （22 篇 §3.1 的 E2③）：回调码原样传播 ⇒ 调用方已精确知道失败原因
+               ⇒ `reason` 无信息增量 ⇒ 不写才是诚实的。 */
             return st;
         }
         if (!Xm_IsFinite(fb)) {
             out->reason = XM_ROOT_NONFINITE;
+            out->reasonSet = true;
             return XM_NUMERIC;
         }
     }
     out->reason = XM_ROOT_MAX_ITER;
+    out->reasonSet = true;
     return XM_CONVERGENCE;
 }
 
@@ -208,6 +238,8 @@ XmStatus XmNumeric_RootBrent(const XmRootOptions* opt, XmNumericEval f, void* us
         return XM_BAD_PARAM;
     }
     if (!(opt->a < opt->b)) {
+        /* 端点次序错 ⇒ **域判定**失败（不是入参校验失败）⇒ 存在停止原因 ⇒
+           **写** `XM_ROOT_NO_BRACKET`（22 篇 §3.1 的 E2①/③）。 */
         if (reason != nullptr) {
             *reason = XM_ROOT_NO_BRACKET;
         }
@@ -216,10 +248,15 @@ XmStatus XmNumeric_RootBrent(const XmRootOptions* opt, XmNumericEval f, void* us
     ScalarAdapter adapter;
     adapter.f = f;
     adapter.ud = userData;
+    /* **零初始化** ⇒ `outcome.reasonSet` 的初值为 false（`bool` 的零值）⇒ 回调
+       失败时 `BrentSolve` 不置该位 ⇒ `*reason` 不写（22 篇 §3.1 的 E2③）。 */
     xm::numeric::BrentOutcome outcome = {};
     const XmStatus st = xm::numeric::BrentSolve(&ScalarBridge, &adapter, opt->a, opt->b, opt->tol,
                                                  opt->maxIter, &outcome);
-    if (reason != nullptr) {
+    /* **只在 `reasonSet` 为真时写**：① 回调失败 ⇒ 不写（失败类别已由**原样传播**的
+       返回码精确承载 ⇒ `reason` 无信息增量 ⇒ 写任何现有枚举值都是编造）；② 求解
+       阶段失败 ⇒ 写（存在停止原因 ⇒ 必写，22 篇 §3.1 的 E2③）。 */
+    if ((reason != nullptr) && outcome.reasonSet) {
         *reason = outcome.reason;
     }
     if (st != XM_OK) {

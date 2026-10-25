@@ -49,6 +49,11 @@
  *                      _SEGMENTS（定义在 numeric/chebyshev）⇒ 公共面与实现面
  *                      只留一份数字；并修掉 `GammaK(2 * maxTerms)` 形态的
  *                      **有符号溢出 UB**（运算次数改在 double 上算）
+ *      2026-10-25  rev4  W-N6g（求根诊断出参撒谎整改）：`BrentOutcome` 增内部
+ *                      判别位 `reasonSet`（「`reason` 是否被写」）⇒ 回调失败
+ *                      （`f` 返回非 `XM_OK`）时**不写** `reason`、不置判别位
+ *                      （22 篇 §3.1 的 E2③「无意义时不写」）⇒ 消除「失败调用里
+ *                      收到『找到根』」的撒谎。**内部结构** ⇒ 公共 ABI 零漂移
  *============================================================================*/
 #ifndef XMATH_NUMERIC_INTERNAL_XMI_NUMERIC_H
 #define XMATH_NUMERIC_INTERNAL_XMI_NUMERIC_H
@@ -608,12 +613,19 @@ XmStatus AdaptiveIntegrate(const AdaptiveOptions& opt, XmNumericEval f, void* ud
 typedef XmStatus (*XmScalarEval)(double x, void* ud, double* fx);
 
 /// Brent 迭代的结果
+/// @note **`reasonSet` 是「`reason` 是否被写」的判别位**（2026-10-25 W-N6g 增补）：
+///       `reason` 是**诊断出参**，按 22 篇 §3.1 的 **E2③**「该诊断量在本次失败中
+///       **无意义时不写**」⇒ 回调失败（`f` 返回非 `XM_OK`）时**不写** `reason`。
+///       若不设判别位，零初始化的 `reason` 恒为枚举值 **0 = `XM_ROOT_BRACKET_ZERO`**
+///       （语义是「**找到根**」）⇒ 调用方会在一次**失败**调用里读到「找到根」⇒
+///       **诊断出参撒谎**。判别位是**内部**结构字段 ⇒ **不影响公共 ABI**。
 struct BrentOutcome {
     double root;          ///< 估计根
     double bracketWidth;  ///< 终止时的维持区间宽度
     double residual;      ///< |f(root)|
     int64_t iterations;    ///< 迭代次数
-    XmRootStopReason reason; ///< 停止原因
+    XmRootStopReason reason; ///< 停止原因（**仅在 `reasonSet` 为真时有意义**）
+    bool reasonSet;       ///< `reason` 是否已被写入（零初始化 ⇒ 初值 false）
 };
 
 /// Brent 求根核心（反插值 + 二分 + 割线的混合，维持区间不变量）
@@ -623,9 +635,13 @@ struct BrentOutcome {
 /// @param[in]  b       区间上端点
 /// @param[in]  tol     维持区间宽度的目标容差
 /// @param[in]  maxIter 迭代上限
-/// @param[out] out     结果
+/// @param[out] out     结果；**`reason` 只在 `out->reasonSet` 为真时有意义**
 /// @return XM_OK 成功；XM_DOMAIN 端点同号；XM_CONVERGENCE 未收敛；
 ///         XM_NUMERIC 非有限值；回调的非 XM_OK 原样传播
+/// @note **回调失败 ⇒ 既不写 `reason` 也不置 `reasonSet`**（22 篇 §3.1 的 E2③）：
+///       回调码被**原样传播** ⇒ 调用方已精确知道失败原因 ⇒ `reason` 在此**无信息
+///       增量** ⇒ 写任何一个现有枚举值都是**编造诊断信息**（`XM_ROOT_BRACKET_ZERO`
+///       的语义是「找到根」，与事实相反）⇒ **不写才是诚实的**。
 XmStatus BrentSolve(XmScalarEval f, void* ud, double a, double b, double tol, int64_t maxIter,
                     BrentOutcome* out);
 
@@ -678,6 +694,9 @@ void StepControlRejectFactor(double err, double* factor);
 ///       7 阶连续延拓（用全部 8 块：`y0`…`f1` 装 C₁…C₄，`c5`…`c8` 装 C₅…C₈）。
 /// @note ⚠ 新字段**追加在尾部** ⇒ 既有偏移（`t0`/`h`/`n`/`y0`）不变 ⇒
 ///       `Events.cpp` 的读取路径不受影响（无需改动该文件）。
+/// @note `scratch` = **求值工作区**（长度 n）：`OdeDenseEval` 先把插值结果写进
+///       它，全部算完、确认不会再失败后才一次性提交到调用方的 `y`
+///       （22 篇 §3.1「内部工作区算完 → 最后一次性提交」；P2 型整改）。
 struct OdeDenseState {
     double t0;   ///< 步起点时刻
     double h;    ///< 步长
@@ -691,6 +710,7 @@ struct OdeDenseState {
     double* c6;  ///< 系数块 C₆（仅 DOP853 形态；长度 n）
     double* c7;  ///< 系数块 C₇（仅 DOP853 形态；长度 n）
     double* c8;  ///< 系数块 C₈（仅 DOP853 形态；长度 n）
+    double* scratch; ///< 求值工作区（长度 n；**非**调用方出参）
 };
 
 /// 分配稠密输出状态
@@ -702,7 +722,7 @@ XmStatus OdeDenseCreate(int64_t n, void** state);
 /// 分配指定**形态**的稠密输出状态
 /// @param[in]  n     分量数
 /// @param[in]  kind  形态：0 = 三次 Hermite（4 个数据块）；1 = DOP853 的
-///                   7 阶连续延拓（8 个数据块）
+///                   7 阶连续延拓（8 个数据块）；**另加 1 块求值工作区**
 /// @param[out] state 状态指针（失败时不写）
 /// @return XM_OK 成功；XM_BAD_PARAM 形态未知；XM_OOM 分配失败
 XmStatus OdeDenseCreateKind(int64_t n, int32_t kind, void** state);
@@ -722,8 +742,11 @@ void OdeDenseSet(void* state, double t0, double h, const double* y0, const doubl
 void OdeDenseSet7(void* state, double t0, double h, const double* src);
 
 /// 稠密输出求值（Hermite 插值）
+/// @param[in]  state 稠密输出状态（**可写**：求值会用到状态自带的工作区）
+/// @param[in]  t     求值时刻（须在步内）
+/// @param[out] y     插值结果（长度 n）；**失败时不写**（22 篇 §3.1）
 /// @return XM_OK 成功；XM_DOMAIN t 不在步内；XM_NUMERIC 非有限值
-XmStatus OdeDenseEval(const void* state, double t, double* y);
+XmStatus OdeDenseEval(void* state, double t, double* y);
 
 /// 稠密输出求值的 E1 舍入上界（只含插值运算的舍入；不含插值截断误差）
 /// @param[in]  state 稠密输出状态
@@ -733,14 +756,14 @@ XmStatus OdeDenseEval(const void* state, double t, double* y);
 XmStatus OdeDenseErrBound(const void* state, double t, double* bound);
 
 /// 事件零点的定位（Events.cpp 实现；Solve.cpp 调用）
-/// @param[in]  dense  稠密输出状态（步内的 Hermite 插值）
+/// @param[in]  dense  稠密输出状态（步内的 Hermite 插值；**可写**）
 /// @param[in]  event  事件函数回调
 /// @param[in]  ud     事件函数上下文
 /// @param[in]  n      分量数
 /// @param[out] time   事件时刻（落在稠密输出覆盖的步内）
 /// @return XM_OK 成功；XM_DOMAIN 步内无符号变化；XM_NUMERIC 非有限值；
 ///         回调的非 XM_OK 原样传播
-XmStatus LocateEvent(const void* dense, XmOdeEventFn event, void* ud, int64_t n, double* time);
+XmStatus LocateEvent(void* dense, XmOdeEventFn event, void* ud, int64_t n, double* time);
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 数值微分内核（Diff 各 TU 实现）
@@ -752,20 +775,22 @@ XmStatus LocateEvent(const void* dense, XmOdeEventFn event, void* ud, int64_t n,
 /// @param[in]  ud      回调上下文
 /// @param[in]  x       求导点（长度 n）
 /// @param[in]  n       点数
-/// @param[out] deriv   导数（长度 n）
-/// @param[out] errAbs  误差**上界**（E1 + 可选的截断真上界）
-/// @param[out] errEst  截断误差**估计**
-/// @param[out] cert    可判定性
+/// @param[out] deriv   导数（长度 n）；**失败时不写**（22 篇 §3.1）
+/// @param[out] errAbs  误差**上界**（E1 + 可选的截断真上界）；失败时不写
+/// @param[out] errEst  截断误差**估计**；失败时不写
+/// @param[out] cert    可判定性；失败时不写
 /// @return XM_OK 成功；XM_UNSUPPORTED 非解析函数；XM_NUMERIC 非有限值
 XmStatus ComplexStepDeriv(const XmDiffOptions* opt, XmNumericEvalC fc, void* ud, const double* x,
                            int64_t n, double* deriv, double* errAbs, double* errEst, XmCert* cert);
 
 /// Richardson 外推求导（实值前向差分 + 多级外推）
+/// @param[out] deriv 导数（长度 n）；**失败时不写**（22 篇 §3.1）
 /// @return XM_OK 成功；XM_NUMERIC 非有限值
 XmStatus RichardsonDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, const double* x,
                           int64_t n, double* deriv, double* errAbs, double* errEst, XmCert* cert);
 
 /// Chebyshev 拟合求导
+/// @param[out] deriv 导数（长度 n）；**失败时不写**（22 篇 §3.1）
 /// @return XM_OK 成功；XM_NUMERIC 非有限值
 XmStatus ChebyshevFitDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, const double* x,
                            int64_t n, double* deriv, double* errAbs, double* errEst, XmCert* cert);

@@ -19,6 +19,12 @@
  *      **R3 逼近误差只给估计**：Chebyshev 系数按幂次衰减，最高位系数的大小是
  *      经典的逼近误差**指示**（indicator），但不是上界 ⇒ `cert` 恒为
  *      UNVERIFIED，误差量级走 `errEstimateAbs`。
+ *
+ *      **R4 失败路径不写调用方出参（22 篇 §3.1；P2 型整改）**：谱求导在循环里
+ *      逐点推进，一旦某点的导数非有限就返回 `XM_NUMERIC` ⇒ 若在循环里就写调用方
+ *      的 `deriv`，失败时调用方读到的是**半成品**（前若干点是新值、其余是旧值）⇒
+ *      调用方分不清「读到半成品」与「读到旧值」⇒ 故循环里写**层内工作区**，
+ *      **全部算完、确认不会再失败后一次性提交**到 `deriv`。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/differentiate、numeric/internal/XmI_Numeric.h
  *  导出:   xm::numeric::ChebyshevFitDeriv
@@ -33,6 +39,9 @@
  *                      XM_NUMERIC_MAX_NODES（唯一公共定义点 numeric/chebyshev）⇒ 只留
  *                      一份数字；并按裁定二订正「分配失败不可达」措辞（① **不承诺**
  *                      字面返回 XM_OOM）
+ *      2026-10-25  rev4  W-N6a（22 篇 §3.1 P2 型整改）：导数值先写层内工作区、
+ *                      全部算完才一次性提交到调用方的 `deriv` ⇒ 失败（XM_NUMERIC）
+ *                      时 `deriv` 保持调用方原值（不再留半成品）
  *============================================================================*/
 
 #include "XMath/Numeric/Differentiate.h"
@@ -148,18 +157,27 @@ XmStatus ChebyshevFitDeriv(const XmDiffOptions* opt, XmNumericEval f, void* ud, 
 
     double absSum = 0.0;
     double estSum = 0.0;
+    /* 22 篇 §3.1（盒式头 R4）：**循环内不写调用方缓冲** —— 先写层内工作区，
+     * 全部算完、确认不会再失败后才一次性提交（P2 型：中途失败 ⇒ 半成品）。 */
+    std::vector<double> derivOut(static_cast<size_t>(n), 0.0);
     for (int64_t i = 0; i < n; ++i) {
         const double t = ((x[i] - lo) / (hi - lo)) * 2.0 - 1.0;
         double d = 0.0;
         ClenshawEval(nodes, dcoef.data(), t, &d);
         d *= chain;  /* 链式因子：d/dx = (2/(hi−lo))·d/dt */
         if (!Xm_IsFinite(d)) {
+            /* 失败点：此时 `deriv` 一个元素都没写 ⇒ 调用方的 `deriv` 保持调用方
+             * 原值（22 篇 §3.1）。 */
             return XM_NUMERIC;
         }
-        deriv[i] = d;
+        derivOut[static_cast<size_t>(i)] = d;
         absSum += (GammaK(4) * coefAbs) + (GammaK(8) * dcoefAbs * chain) +
                   (GammaK(4) * diffCond * srcAbs * chain);
         estSum += tailValue + (tailDeriv * chain);
+    }
+    /* ── 提交点：此处之后没有任何可失败的调用 ⇒ 一次性写入调用方出参 ── */
+    for (int64_t i = 0; i < n; ++i) {
+        deriv[i] = derivOut[static_cast<size_t>(i)];
     }
     *errAbs = absSum;
     *errEst = estSum;

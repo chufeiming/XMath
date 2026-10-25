@@ -34,10 +34,19 @@
  *      收敛比**（定步长下相邻误差之比）；且**误差估计的阶判据是「嵌入对阶数写
  *      错 ⇒ 必须红」的锚点**（把实现的误差估计换成 3 阶辅助支 ⇒ 实测局部阶掉到
  *      ≈ 4 ⇒ 该判据转红）⇒ 量具与被测物**咬得住**。
+ *
+ *      **稠密输出的出参失败契约必须被断言（22 篇 §3.1）**：稠密求值是**逐分量
+ *      推进**的 ⇒ 一旦某个分量的插值值非有限就失败 ⇒ 失败时调用方的 `y` 必须
+ *      **一个字节都不写**（修前留**半成品**：前若干分量是新值、其余是旧值）。
+ *      触发方式：把求解得到的**稠密输出状态**里某个分量的插值数据置成非有限
+ *      ⇒ 插值值真的非有限 ⇒ 库真的返回 `XM_NUMERIC` ⇒ **不是**注入返回码。
+ *      比较走 `xmt::UlpDistance(...) == 0`（逐位相同）⇒ **无容差**；来源：
+ *      22 篇 §3.1 的判据是**字节级等同**（不是数值近似）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Numeric/Ode.h、Numeric/Internal/XmI_Numeric.h
  *  导出:   XmTest_NumericOde_Run
- *  不变量: 失败路径不写 result（但写停止原因）
+ *  不变量: 失败路径不写 result；诊断出参 reason **只在「求解阶段失败」时写**
+ *          （校验阶段失败 ⇒ ODE 从未开跑 ⇒ 无停止原因 ⇒ 保持调用方原值）
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
@@ -48,6 +57,17 @@
  *                      13–16：精度与 RHS 计数口径 / 步长减半 + 收敛阶实测 +
  *                      嵌入对阶数实测 / 稠密输出 / 事件定位）；「DOP853 判未实现」
  *                      的负例改为「枚举外的格式判未实现」（LSODA / ARK-IMEX 不变）
+ *      2026-10-25  rev4  W-N6a（22 篇 §3.1 出参失败契约）：补稠密输出的负路径
+ *                      断言 —— 插值值非有限 ⇒ 判 `XM_NUMERIC` 且调用方的 `y` 与
+ *                      `err` **逐位**保持调用方原值（修前留半成品）
+ *      2026-10-25  rev5  W-N6e（负责人裁定「`reason` 的失败路径口径」）：补**诊断
+ *                      出参 `reason` 的阶段口径**断言 —— 校验阶段失败
+ *                      （`XM_BAD_PARAM` / `XM_UNSUPPORTED` / `XM_OVERFLOW`）⇒
+ *                      **不写** `reason`（哨兵法：逐字节未变）；正例对照：求解阶段
+ *                      失败（回调码原样传播）⇒ **必写** `reason`。★ **纯注释改动
+ *                      ⇒ 数值行为零变化** ⇒ 本组断言是**钉住行为**，不是「修前红」
+ *                      的证据。另：盒式头「不变量」里「失败路径……但写停止原因」
+ *                      的**过宽措辞**一并订正为阶段口径。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -66,6 +86,20 @@ namespace {
 
 /// 哨兵值：验证「失败路径不写出参」（22 篇 §3.1）
 constexpr double kSentinel = -98765.4321;
+
+/// 逐元素哨兵：每个元素一个**不同**的值 ⇒ 能分辨「被覆盖」与「保持原值」
+double SentinelAt(int64_t i)
+{
+    return kSentinel + (static_cast<double>(i) * 1.0e-3);
+}
+
+/// 两个双精度是否**逐位**相同（走 ULP 距离，不做浮点 `==` 比较）
+/// @note 容差：**无**（ULP 距离必须恰为 0 ⇒ 逐位相同）；来源：22 篇 §3.1 的
+///       判据是「出参保持调用方原值」⇒ 字节级等同，不是数值近似。
+bool Exact(double a, double b)
+{
+    return (xmt::UlpDistance(a, b) == 0);
+}
 
 /// y' = y
 XmStatus RhsExp(double t, const double* y, double* dy, void* userData)
@@ -374,6 +408,52 @@ void RunNegPath(xmt::Case& c)
     reason = XM_ODE_END_TIME;
     c.Status(XmNumeric_SolveOde(&few, &res, &reason), XM_CONVERGENCE, "步数上限耗尽判未收敛");
     c.Check(reason == XM_ODE_MAX_STEPS, "失败时停止原因仍可观测（步数上限）");
+
+    /* ★ 诊断出参 `reason` 的**阶段口径**（22 篇 §3.1 的 E2 具名例外；10 篇 §2.4 的
+     *   负责人裁定）：**求解尚未开始**的校验阶段失败 ⇒ ODE 从未开跑 ⇒ 没有「停止
+     *   原因」⇒ **不写** `reason`（保持调用方原值）。
+     *   哨兵取 `XM_ODE_MIN_STEP`：它**不是**任何一条失败路径会写入的值 ⇒
+     *   「被写」与「保持原值」可分辨。 */
+    const XmOdeStopReason kReasonSentinel = XM_ODE_MIN_STEP;
+    reason = kReasonSentinel;
+    XmOdeOptions badN = opt;
+    badN.n = 0;
+    c.Status(XmNumeric_SolveOde(&badN, &res, &reason), XM_BAD_PARAM,
+             "分量数为 0 判坏参数（校验阶段不写 reason 的哨兵用例）");
+    c.Check(static_cast<int>(reason) == static_cast<int>(kReasonSentinel),
+            "校验阶段失败（XM_BAD_PARAM）不写诊断出参 reason（求解未开始 ⇒ 无停止原因）"
+            "（tolSrc：枚举精确相等——整数判据、容差为 0；来源：22 篇 §3.1 的 E2 + 10 篇 §2.4）");
+
+    reason = kReasonSentinel;
+    XmOdeOptions stiffProbe = opt;
+    stiffProbe.stiffHint = 1;
+    c.Status(XmNumeric_SolveOde(&stiffProbe, &res, &reason), XM_UNSUPPORTED,
+             "刚性声明判不支持（校验阶段不写 reason 的哨兵用例）");
+    c.Check(static_cast<int>(reason) == static_cast<int>(kReasonSentinel),
+            "校验阶段失败（XM_UNSUPPORTED）不写诊断出参 reason（求解未开始 ⇒ 无停止原因）"
+            "（tolSrc：枚举精确相等——整数判据、容差为 0；来源：22 篇 §3.1 的 E2 + 10 篇 §2.4）");
+
+    reason = kReasonSentinel;
+    XmOdeResult tiny = res;
+    tiny.yCap = 0;
+    tiny.n = 0;
+    c.Status(XmNumeric_SolveOde(&opt, &tiny, &reason), XM_OVERFLOW,
+             "容量不足判溢出（校验阶段不写 reason 的哨兵用例）");
+    c.Check(static_cast<int>(reason) == static_cast<int>(kReasonSentinel),
+            "校验阶段失败（XM_OVERFLOW：E1 只写需求数）不写诊断出参 reason"
+            "（tolSrc：枚举精确相等——整数判据、容差为 0；来源：22 篇 §3.1 的 E1/E2 + 10 篇 §2.4）");
+
+    /* ★ 正例对照（**同一个状态码、不同阶段**）：`XM_BAD_PARAM` 出现在**求解阶段**
+     *   （右端项回调返回的失败码，原样传播）⇒ **必写** `reason`（记
+     *   `XM_ODE_SOLVER_FAIL`）⇒ ⇒ 上面三条「不写」不是恒真摆设。 */
+    reason = kReasonSentinel;
+    XmOdeOptions failRhs = opt;
+    failRhs.rhs = &RhsFail;
+    c.Status(XmNumeric_SolveOde(&failRhs, &res, &reason), XM_BAD_PARAM,
+             "回调失败原样传播（求解阶段必写 reason 的正例对照）");
+    c.Check(reason == XM_ODE_SOLVER_FAIL,
+            "求解阶段失败必写诊断出参 reason（回调码原样传播 ⇒ 停止原因记 SOLVER_FAIL）"
+            "（tolSrc：枚举精确相等——整数判据、容差为 0；来源：22 篇 §3.1 的 E2 + 10 篇 §2.4）");
 }
 
 /// 步长控制器的**白盒结构断言**（控制器是层内私有原语 ⇒ 直接量它）
@@ -805,6 +885,87 @@ void RunDop853Event(xmt::Case& c)
     c.Check(res4.y[0] == kSentinel, "失败不写 result.y（哨兵值不变）");
 }
 
+/// 稠密输出的**出参失败契约**（22 篇 §3.1）
+/// @note 稠密求值逐分量推进 ⇒ 某个分量的插值值非有限就失败 ⇒ 失败时调用方的
+///       `y` 必须**一个字节都不写**（修前是**半成品**：前若干分量是新值）。
+/// @note 触发方式：把求解得到的**稠密输出状态**（库自己的对象）里**第 1 个分量**
+///       的插值数据置成非有限 ⇒ 该分量的插值值真的非有限 ⇒ 库真的返回
+///       `XM_NUMERIC` ⇒ **不是**注入返回码（不伪造失败、不塞假返回码）。
+/// @note 第 1 个分量（而非第 0 个）被置坏 ⇒ 失败落在**第 1 个分量**上 ⇒
+///       修前会留下「第 0 个分量是新值、第 1 个分量仍是哨兵」的半成品 ⇒
+///       本组断言是这条缺陷的**回归锚**。
+/// @note 纯公共面的可达失败只有 `XM_BAD_PARAM` / `XM_INVALID_STATE` /
+///       `XM_DOMAIN`，它们都在**任何写出参之前**发生 ⇒ 从来不暴露该缺陷
+///       （已在交卷报告里登记：纯公共面无该缺陷的运行时锚）。
+void RunDenseOutParamContract(xmt::Case& c)
+{
+    /* n = 2 的振子（y'' = −y）：两个分量都有非平凡轨迹 ⇒ 稠密状态的分量数据互不相关 */
+    const double y0[2] = {1.0, 0.0};
+    double ybuf[2] = {0.0, 0.0};
+
+    /* ── ① RK45 路径（三次 Hermite 形态）：把第 1 个分量的**步末导数**置非有限 ── */
+    {
+        XmOdeOptions opt = {};
+        MakeOpts(&opt, &RhsOsc, y0, 0.0, 1.0);
+        opt.n = 2;
+        XmOdeResult res = {};
+        res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+        res.y = ybuf;
+        res.yCap = 2;
+        res.n = 2;
+        XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+        c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "稠密契约：RK45 求解成功");
+        c.Check(res.dense != nullptr, "稠密契约：求解结果带稠密输出状态");
+
+        auto* state = static_cast<xm::numeric::OdeDenseState*>(res.dense);
+        c.Check(state != nullptr, "稠密契约：稠密状态可解释（层内结构）");
+        if (state != nullptr) {
+            /* 步中点求值 ⇒ s01 = 0.5 ⇒ Hermite 的 b11 = −0.125 ≠ 0 ⇒ 插值值
+             * 必为非有限（不是 0×Inf 的 NaN 巧合） */
+            state->f1[1] = std::numeric_limits<double>::infinity();
+            double y[2] = {SentinelAt(0), SentinelAt(1)};
+            XmErrBound err{7.5, 8.5};
+            const double t = state->t0 + (0.5 * state->h);
+            c.Status(XmNumeric_OdeDense(&res, t, y, &err), XM_NUMERIC,
+                     "稠密契约：插值值非有限 ⇒ 判数值失效");
+            c.Check(Exact(y[0], SentinelAt(0)) && Exact(y[1], SentinelAt(1)),
+                    "稠密契约：失败后 y 逐位等于调用方原值（22 篇 §3.1；无容差：ULP 距离 = 0）");
+            c.Check(Exact(err.abs, 7.5) && Exact(err.rel, 8.5),
+                    "稠密契约：失败后 err 逐位不变（22 篇 §3.1；无容差：ULP 距离 = 0）");
+        }
+        XmNumeric_OdeResultFree(&res);
+    }
+
+    /* ── ② DOP853 路径（7 阶连续延拓形态）：把第 1 个分量的**末位系数块**置非有限 ── */
+    {
+        XmOdeOptions opt = {};
+        MakeOptsDop853(&opt, &RhsOsc, y0, 0.0, 1.0);
+        opt.n = 2;
+        XmOdeResult res = {};
+        res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+        res.y = ybuf;
+        res.yCap = 2;
+        res.n = 2;
+        XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+        c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "稠密契约：DOP853 求解成功");
+        auto* state = static_cast<xm::numeric::OdeDenseState*>(res.dense);
+        c.Check(state != nullptr, "稠密契约：DOP853 稠密状态可解释（层内结构）");
+        if (state != nullptr) {
+            state->c8[1] = std::numeric_limits<double>::infinity();
+            double y[2] = {SentinelAt(0), SentinelAt(1)};
+            XmErrBound err{9.5, 10.5};
+            const double t = state->t0 + (0.5 * state->h);
+            c.Status(XmNumeric_OdeDense(&res, t, y, &err), XM_NUMERIC,
+                     "稠密契约：DOP853 插值值非有限 ⇒ 判数值失效");
+            c.Check(Exact(y[0], SentinelAt(0)) && Exact(y[1], SentinelAt(1)),
+                    "稠密契约（DOP853）：失败后 y 逐位等于调用方原值（22 篇 §3.1；无容差：ULP 距离 = 0）");
+            c.Check(Exact(err.abs, 9.5) && Exact(err.rel, 10.5),
+                    "稠密契约（DOP853）：失败后 err 逐位不变（22 篇 §3.1；无容差：ULP 距离 = 0）");
+        }
+        XmNumeric_OdeResultFree(&res);
+    }
+}
+
 } /* namespace */
 
 int XmTest_NumericOde_Run(void)
@@ -821,5 +982,6 @@ int XmTest_NumericOde_Run(void)
     RunDop853OrderContract(c);
     RunDop853DenseOutput(c);
     RunDop853Event(c);
+    RunDenseOutParamContract(c);
     return c.Report("NumericOde");
 }
