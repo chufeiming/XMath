@@ -23,6 +23,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O702：L7 特殊函数第二批 —— MPFR 参照）
+ *      2026-10-26  rev2  **f32 档的二次舍入档参照 + f32 的 ULP 距离**（W-L7MP）：
+ *                      新增 `ErfRefF` / `ErfcRefF`（MPFR 256 位**直接**舍入到
+ *                      float）与 `UlpDistanceF32`（f32 的 ULP 距离）⇒ erf / erfc
+ *                      的 f32 档第一次有**不同源**的逐点参照，且「≤ 1 ulp32」
+ *                      这一档可被**机械判定**。
  *============================================================================*/
 #include "SpecialRef.h"
 
@@ -326,6 +331,17 @@ float GammaIncRefF(float a, float x)
     mpfr_clear(q);
     mpfr_clear(p);
     return out;
+}
+
+/* erf / erfc 的 f32 档参照（**二次舍入档**：被测走 f64 → f32 ⇒ 与本参照可差 1 ulp32） */
+float ErfRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_erf(r, a, rnd); }, x);
+}
+
+float ErfcRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_erfc(r, a, rnd); }, x);
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -641,6 +657,19 @@ int64_t UlpDistance(double a, double b)
     const uint64_t ub = std::bit_cast<uint64_t>(b);
     const uint64_t ka = ((ua & 0x8000000000000000ULL) != 0ULL) ? ~ua : (ua | 0x8000000000000000ULL);
     const uint64_t kb = ((ub & 0x8000000000000000ULL) != 0ULL) ? ~ub : (ub | 0x8000000000000000ULL);
+    return static_cast<int64_t>((ka >= kb) ? (ka - kb) : (kb - ka));
+}
+
+int64_t UlpDistanceF32(float a, float b)
+{
+    if (a == b) {
+        return 0;
+    }
+    const uint32_t ua = std::bit_cast<uint32_t>(a);
+    const uint32_t ub = std::bit_cast<uint32_t>(b);
+    /* 单调序键：负数取反（⇒ 负零排在负有限之下）、正数置符号位（⇒ 正零排在正数之下） */
+    const uint32_t ka = ((ua & 0x80000000U) != 0U) ? ~ua : (ua | 0x80000000U);
+    const uint32_t kb = ((ub & 0x80000000U) != 0U) ? ~ub : (ub | 0x80000000U);
     return static_cast<int64_t>((ka >= kb) ? (ka - kb) : (kb - ka));
 }
 
