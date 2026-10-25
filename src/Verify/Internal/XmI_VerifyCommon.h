@@ -43,6 +43,27 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-22  rev1  初版（W3-V01：横切-V 可验证计算层首批）
+ *      2026-10-25  rev2  **三角包络收紧**（28 篇 D-102，负责人裁定"不接受现状"）：
+ *                   ① `TrigIv` 的累加器**不再预置平凡界** `[-1,1]`（原实现把它当
+ *                      "起点"再只向外放宽 ⇒ 公共输出**恒为** `[-1,1]` ⇒ "逐段取端点
+ *                      包络"与"直接返回平凡界"在公共面上**不可区分**）⇒ 改为由
+ *                      **端点值 + 段内分裂点（= 极值点，值精确 ±1）**决定；
+ *                   ② **分裂点取极值点**（正弦 `π/2+kπ`、余弦 `kπ`）而非 `kπ` ⇒
+ *                      原实现的"段"其实只是 `kπ` 附近的**窄带**（段与段之间留下
+ *                      **整段 π 的空洞**）⇒ 单调段**内部**的极值**根本没被取到**
+ *                      （原先被平凡界掩盖）⇒ 现改为"端点值 ∪ 内部分裂点的 ±1"的
+ *                      凸包（与逐段取端点包络**等价**且免去"段归属"的不可判定面）；
+ *                   ③ **平凡界降级为兜底**：仅在分裂点数量超上限（或索引不可逐个
+ *                      表示）时退回 `[-1,1]`（诚实降级），**不再**是正常路径的起点；
+ *                   ④ **π 的带界宽度**导致"分裂点是否落在区间内"不可判定时 ⇒
+ *                      **保守并入**该 ±1（多算只让界变宽，不会丢真值）；
+ *                   ⑤ `SinSeriesIv` / `CosSeriesIv` 的**余项界指数与几何比值**
+ *                      订正为与本文件注释一致（首项余项 `|r|^(2k+1)/(2k+1)!` /
+ *                      `|r|^(2k+2)/(2k+2)!`，比值取**被舍弃项之间**的比值）⇒ 修掉
+ *                      `|r| < 1` 时余项界偏小（最坏缺 1/2 ⇒ 界不是上界）的隐患
+ *                      （绝对量级 <= 1.3e−38 ⇒ 公共输出逐位不变）。
+ *                   ★ **公共 API 签名与 ABI 零漂移**（只改层内私有头 + 公共头的
+ *                     `@note` 措辞）；**未新增任何失败码**（退化仍返回 `XM_OK`）。
  *============================================================================*/
 #ifndef XMATH_VERIFY_INTERNAL_XMI_VERIFYCOMMON_H
 #define XMATH_VERIFY_INTERNAL_XMI_VERIFYCOMMON_H
@@ -584,20 +605,37 @@ inline Iv SqrtBound(double x)
     return r;
 }
 
+/// 三角函数的**数学上确凿的平凡界**（`|sin| <= 1` / `|cos| <= 1`）
+/// @note 这是**兜底**用的界，**不是**"算得紧"的界：它**永远正确**但**永远最宽**
+///       ⇒ 公共输出落到它身上 ⇒ 本次走的是**诚实降级**路径（16 篇 §7.5 第 4/5 条）
+/// @note 28 篇 D-102：平凡界**从"起点"降级为"兜底"** —— 正常路径下它**不得**出现在
+///       累加器的初值里（否则"逐段取端点包络"与"直接返回平凡界"在公共面上不可区分）
+inline Iv TrivialTrigIv()
+{
+    Iv t;
+    t.lo = -1.0;
+    t.hi = 1.0;
+    return t;
+}
+
 /// 正弦的级数包围（|r| <= π；余项界用**比值的几何上界**，不依赖交错性）
 /// @note 保留 k = 0..kTerms-1 ⇒ 首项余项 `|r|^(2·kTerms+1)/(2·kTerms+1)!`，
-///       几何因子用比值 `|r|²/((2·kTerms+1)(2·kTerms+2))`
+///       几何因子用比值 `|r|²/((2·kTerms+2)(2·kTerms+3))`（**被舍弃项之间**的比值：
+///       `r^(2k+3)/(2k+3)! ÷ r^(2k+1)/(2k+1)! = r²/((2k+2)(2k+3))`）
 /// @note 比值 >= 1（级数在该区间不适用）⇒ 退化为数学上确凿的平凡界 |sin| <= 1
+/// @note ⚠ **余项界的指数与比值必须与上面两条一致**（28 篇 D-102 同波修）：原实现
+///       取 `rmax^(2·kTerms+2)`（多一格）且几何比值取 `((2k+1)(2k+2))`（**相邻保留
+///       项之间**的比值，不是被舍弃项之间的）⇒ 两者在 `|r| < 1` 时**同时偏小**
+///       （最坏缺 1/2 的余项界）⇒ 界**不是上界**。绝对量级 <= 1.3e−38（远低于
+///       区间算术自身的 ~1e−16 宽度 ⇒ 公共输出逐位不变），但**契约必须对**。
 inline Iv SinSeriesIv(const Iv& r)
 {
     constexpr int kTerms = 16;
     const double rmax = std::fmax(std::fabs(r.lo), std::fabs(r.hi));
-    const double ratio = (rmax * rmax) / static_cast<double>((2 * kTerms + 1) * (2 * kTerms + 2));
+    const double ratio =
+        (rmax * rmax) / static_cast<double>((2 * kTerms + 2) * (2 * kTerms + 3));
     if (!(ratio < 1.0)) {
-        Iv trivial;
-        trivial.lo = -1.0;
-        trivial.hi = 1.0;
-        return trivial;
+        return TrivialTrigIv();
     }
     const Iv r2 = IvMul(r, r);
     Iv acc = IvPoint(0.0);
@@ -611,8 +649,9 @@ inline Iv SinSeriesIv(const Iv& r)
     for (int i = 2; i <= 2 * kTerms + 1; ++i) {
         fact *= static_cast<double>(i);
     }
+    /* 首项余项 |r|^(2·kTerms+1)/(2·kTerms+1)!（指数 2·kTerms+1，不是 +2） */
     double tail = rmax;
-    for (int i = 0; i < 2 * kTerms + 1; ++i) {
+    for (int i = 0; i < 2 * kTerms; ++i) {
         tail *= rmax;
     }
     tail /= fact;
@@ -622,17 +661,16 @@ inline Iv SinSeriesIv(const Iv& r)
 
 /// 余弦的级数包围（|r| <= π）
 /// @note 保留 k = 1..kTerms ⇒ 首项余项 `|r|^(2·kTerms+2)/(2·kTerms+2)!`，
-///       几何因子用比值 `|r|²/((2·kTerms+2)(2·kTerms+3))`
+///       几何因子用比值 `|r|²/((2·kTerms+3)(2·kTerms+4))`（**被舍弃项之间**的比值）
+/// @note ⚠ 余项界的指数与比值的口径问题同 `SinSeriesIv`（见该函数说明）
 inline Iv CosSeriesIv(const Iv& r)
 {
     constexpr int kTerms = 16;
     const double rmax = std::fmax(std::fabs(r.lo), std::fabs(r.hi));
-    const double ratio = (rmax * rmax) / static_cast<double>((2 * kTerms + 2) * (2 * kTerms + 3));
+    const double ratio =
+        (rmax * rmax) / static_cast<double>((2 * kTerms + 3) * (2 * kTerms + 4));
     if (!(ratio < 1.0)) {
-        Iv trivial;
-        trivial.lo = -1.0;
-        trivial.hi = 1.0;
-        return trivial;
+        return TrivialTrigIv();
     }
     const Iv r2 = IvMul(r, r);
     Iv acc = IvPoint(1.0);
@@ -646,8 +684,9 @@ inline Iv CosSeriesIv(const Iv& r)
     for (int i = 2; i <= 2 * kTerms + 2; ++i) {
         fact *= static_cast<double>(i);
     }
+    /* 首项余项 |r|^(2·kTerms+2)/(2·kTerms+2)!（指数 2·kTerms+2，不是 +3） */
     double tail = rmax;
-    for (int i = 0; i < 2 * kTerms + 2; ++i) {
+    for (int i = 0; i < 2 * kTerms + 1; ++i) {
         tail *= rmax;
     }
     tail /= fact;
@@ -657,6 +696,8 @@ inline Iv CosSeriesIv(const Iv& r)
 
 /// 按 2π 归约（π 用**带界量** ⇒ 归约误差被登记进结果）
 /// @return 归约后的区间（宽度随 |x| 增长：归约次数乘以 π 的界宽）
+/// @note `q = round(x/(2π) 的带界中点)` ⇒ 余项 `|r| <= π + π 的带界宽度/2`
+///       ⇒ 级数的收敛比值 `<= π²/1122 ≈ 0.0088 << 1`（**必在收敛半径内**）
 inline Iv ReduceMod2Pi(double x, const Iv& pi)
 {
     const Iv tp = IvDiv(IvPoint(x), IvScale(pi, 2.0));
@@ -680,41 +721,65 @@ inline Iv CosBound(double x)
     return CosSeriesIv(r);
 }
 
-/// 三角函数在**区间**上的包络：按 2π 分裂成单调段后逐段求端点再取包络
+/// 三角函数在**区间**上的包络：按**单调段**分裂后逐段求端点再取包络
 /// @param[in] x    自变量区间
 /// @param[in] pi   π 的带界常量
-/// @note 正弦/余弦在每个长度为 π 的段上单调 ⇒ 段内的极值必在端点 ⇒ 逐段取端点
-///       包围再合并即得整体包络（16 篇 §4.5 第 3 条）
-/// @note 段数超过上限时**退化为数学上确凿的平凡界** |sin| <= 1（而不是给一个
-///       算不准的界）——宁可宽，不可错
+/// @param[in] isCos true = 余弦，false = 正弦
+/// @note **单调段与分裂点**（16 篇 §4.5 第 3 条）：正弦的单调段是 `[kπ−π/2, kπ+π/2]`、
+///       余弦的是 `[kπ, (k+1)π]`；两者的**分裂点恰好就是函数的极值点**（正弦在
+///       `π/2+kπ`、余弦在 `kπ`），其函数值**精确为 ±1** ⇒ 故"逐段取端点取包络"
+///       等价于「端点值 ∪ 内部分裂点的 ±1」的凸包 ⇒ 本实现按后者落地（等价且免去
+///       "段归属"的不可判定面）。
+/// @note **平凡界是兜底，不是起点**（28 篇 D-102）：累加器**不预置** `[-1,1]`，
+///       而是由端点值与内部分裂点逐项取包络 ⇒ 正常路径给出**比平凡界更紧**的界，
+///       调用方**可分辨**"算得紧"与"退回平凡界"。
+/// @note **段数超过上限 ⇒ 退回数学上确凿的平凡界** `|sin| <= 1`（宁可宽，不可错）
+/// @note **π 的带界宽度导致"分裂点是否落在区间内"不可判定时 ⇒ 保守并入该 ±1**
+///       （多算一次极值只让界**变宽**，不会**丢真值**）⇒ 比"退回平凡界"更紧且同样
+///       正确；段数本身超上限时才退回平凡界（诚实降级）。
 inline Iv TrigIv(const Iv& x, const Iv& pi, bool isCos)
 {
-    const double kMaxSegments = 4096.0;
+    /* 段数上限（沿用 W3-V01 的 4096）：超过 ⇒ 平凡界（诚实降级） */
+    constexpr double kMaxSegments = 4096.0;
+    /* 索引安全上限：|k| 超过 2^52 时 double 已无法逐个表示整数 ⇒ 必走平凡界；
+     * 同时也让"double → 整型"的转换不可能溢出（22 篇 §4：禁隐式窄化） */
+    constexpr double kMaxIndex = 4503599627370496.0;  // 2^52
+
+    /* ── 1. 端点值（区间算术 ⇒ 必含真值） ─────────────────────────────── */
+    const Iv fa = isCos ? CosBound(x.lo) : SinBound(x.lo);
+    const Iv fb = isCos ? CosBound(x.hi) : SinBound(x.hi);
     Iv acc;
-    acc.lo = -1.0;
-    acc.hi = 1.0;
-    const Iv tp = IvDiv(x, pi);
-    double k0d = std::floor(tp.lo);
-    double k1d = std::floor(tp.hi);
-    if (k1d < k0d) {
-        k1d = k0d;
+    acc.lo = std::fmin(fa.lo, fb.lo);
+    acc.hi = std::fmax(fa.hi, fb.hi);
+
+    /* ── 2. 内部分裂点（= 极值点，函数值精确为 ±1） ─────────────────────── */
+    /* 正弦：分裂点 `π/2 + kπ`；余弦：分裂点 `kπ` ⇒ 统一写成 `φ + kπ` */
+    const Iv phi = isCos ? IvPoint(0.0) : IvScale(pi, 0.5);
+    /* 候选下标的**安全超集**：`kπ ∈ [x.lo−φ, x.hi−φ]` ⇒ `k ∈ [(x.lo−φ)/π, (x.hi−φ)/π]`
+     * ⇒ 用带界区间除法取其外壳，再各留 1 格余量（保证不漏） */
+    const Iv dLo = IvDiv(IvSub(IvPoint(x.lo), phi), pi);
+    const Iv dHi = IvDiv(IvSub(IvPoint(x.hi), phi), pi);
+    const double kLo = std::floor(dLo.lo) - 1.0;
+    const double kHi = std::ceil(dHi.hi) + 1.0;
+    if (!((kHi - kLo) <= kMaxSegments)) {
+        return TrivialTrigIv();  // 段数过多 ⇒ 平凡界（诚实降级）
     }
-    if ((k1d - k0d) > kMaxSegments) {
-        return acc;  // 段数过多 ⇒ 平凡界（诚实降级）
+    if (!(std::fabs(kLo) < kMaxIndex) || !(std::fabs(kHi) < kMaxIndex)) {
+        return TrivialTrigIv();  // 索引不可逐个表示 ⇒ 平凡界（诚实降级）
     }
-    const int k0 = static_cast<int>(k0d);
-    const int k1 = static_cast<int>(k1d);
-    for (int k = k0; k <= k1; ++k) {
-        const Iv kpi = IvScale(pi, static_cast<double>(k));
-        const double a = std::fmax(x.lo, kpi.lo);
-        const double b = std::fmin(x.hi, kpi.hi);
-        if (!(b >= a)) {
-            continue;  // 该段与输入区间无交（保守端点下仍可能无交）
+    const long long kBeg = static_cast<long long>(kLo);
+    const long long kEnd = static_cast<long long>(kHi);
+    for (long long k = kBeg; k <= kEnd; ++k) {
+        /* 分裂点的带界位置（含真值） */
+        const Iv band = IvAdd(phi, IvScale(pi, static_cast<double>(k)));
+        if (band.hi < x.lo || band.lo > x.hi) {
+            continue;  // 该分裂点**必不在**输入区间内（可判定 ⇒ 排除）
         }
-        const Iv sa = isCos ? CosSeriesIv(ReduceMod2Pi(a, pi)) : SinSeriesIv(ReduceMod2Pi(a, pi));
-        const Iv sb = isCos ? CosSeriesIv(ReduceMod2Pi(b, pi)) : SinSeriesIv(ReduceMod2Pi(b, pi));
-        acc.lo = RoundDown(std::fmin(acc.lo, std::fmin(sa.lo, sb.lo)));
-        acc.hi = RoundUp(std::fmax(acc.hi, std::fmax(sa.hi, sb.hi)));
+        /* 在区间内 **或** 归属不可判定 ⇒ 保守并入其值（±1）：多算只让界变宽，
+         * 不会丢真值（不可判定时该分裂点可能落在区间内 ⇒ ±1 可能被取到） */
+        const double v = ((k % 2) == 0) ? 1.0 : -1.0;
+        acc.lo = std::fmin(acc.lo, v);
+        acc.hi = std::fmax(acc.hi, v);
     }
     return acc;
 }

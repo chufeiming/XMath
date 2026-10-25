@@ -56,6 +56,14 @@
  *                   （32）与 `offsetof(err)`（16）**不变**（static_assert 钉死），
  *                   `reserved` 的**字节数**由 6 变 2 ⇒ 旧二进制调用方按 6 字节置 0
  *                   会**侵入 `cert` 字段 4 字节**（已登记的 ABI 破坏点）。
+ *      2026-10-25  rev5  **正弦 / 余弦的 `@note` 措辞订正**（28 篇 D-102）：原措辞
+ *                   「按 **2π 的倍数**把区间分裂成单调段」与实现**不符**——实现的
+ *                   分裂点是**极值点**（正弦取 `π/2+kπ`、余弦取 `kπ`，函数值**精确
+ *                   为 ±1**），且按 2π 分裂**得不到**单调段 ⇒ 改为写明分裂点的确切
+ *                   位置、**退化语义**（分裂点超上限 ⇒ 退回平凡界 `[-1,1]`）与**归属
+ *                   不可判定时的保守处置**（并入该 ±1）⇒ **只改注释 ⇒ 公共 API 签名
+ *                   与 ABI 零漂移**；**未新增任何失败码**（退化仍返回 `XM_OK`——平凡
+ *                   界是**正确**的界，不是失败）。
  *============================================================================*/
 #ifndef XMATH_VERIFY_INTERVAL_H
 #define XMATH_VERIFY_INTERVAL_H
@@ -229,8 +237,12 @@ XmStatus XmVerify_IntervalLog(const XmInterval* a, XmInterval* out, XmCertResult
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK         求值成功。
  * @retval XM_BAD_PARAM  出参为空、`res->structSize` 不匹配或输入非法。
- * @note 正弦非单调 ⇒ 按 2π 的倍数把区间**分裂成单调段**后逐段求端点取包络
- *       （16 篇 §4.5 第 3 条）。
+ * @note 正弦非单调 ⇒ 把区间**分裂成单调段**（分裂点取 `π/2 + kπ`，即正弦的极值点，
+ *       其函数值**精确为 ±1**）后**逐段求端点取包络**（16 篇 §4.5 第 3 条）。
+ * @note **退化语义**：分裂点数量超过上限时**退回平凡界** `[-1, 1]`（`|sin| <= 1` 是
+ *       数学事实）⇒ 结果**永远正确**，但此时**不承诺更紧**（16 篇 §7.5 第 5 条）。
+ * @note **π 的带界宽度**（16 篇 §4.1.1）可能使某个分裂点"是否落在区间内"**不可判定**
+ *       ⇒ 此时**保守并入**该分裂点的 ±1（多算一次极值只让界变宽，不会丢真值）。
  * @note 归约用的 π 是**带界的量**（16 篇 §4.1.1），其宽度计入结果区间。
  * @see XmVerify_IntervalCos()
  */
@@ -244,7 +256,8 @@ XmStatus XmVerify_IntervalSin(const XmInterval* a, XmInterval* out, XmCertResult
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_OK         求值成功。
  * @retval XM_BAD_PARAM  出参为空、`res->structSize` 不匹配或输入非法。
- * @note 与正弦同构：分裂成单调段后逐段求端点取包络。
+ * @note 与正弦同构：分裂成单调段（分裂点取 `kπ`，即余弦的极值点，其函数值**精确为
+ *       ±1**）后逐段求端点取包络；退化语义与"归属不可判定"的处置同正弦。
  * @see XmVerify_IntervalSin()
  */
 XmStatus XmVerify_IntervalCos(const XmInterval* a, XmInterval* out, XmCertResult* res);
