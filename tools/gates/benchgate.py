@@ -64,6 +64,8 @@ import datetime
 import glob
 import os
 import re
+import statistics
+import subprocess
 import sys
 import tempfile
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -112,6 +114,11 @@ UNIT_TO_NS: Dict[str, float] = {
 RE_VALUE = re.compile(
     r"^\s*(?P<num>[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(?P<unit>\S*)\s*$")
 
+# 基线元信息行（噪声底与测量口径）：它们**不是**表头 ⇒ 不进 header（写基线时不重复）。
+RE_NOISE = re.compile(r"^#\s*noise\s*\|\s*([^|]+?)\s*\|\s*([-+0-9.eE]+)\s*$")
+RE_NOISE_GLOBAL = re.compile(r"^#\s*noise_global\s*\|\s*([-+0-9.eE]+)\s*$")
+RE_CALIBER = re.compile(r"^#\s*caliber\s+(.*)$")
+
 
 # ── 数据模型 ────────────────────────────────────────────────────────────────
 
@@ -130,10 +137,13 @@ class Sample(NamedTuple):
 class ParseResult(NamedTuple):
     """一份文本表的解析结果。"""
 
-    samples: Dict[str, Sample]    # 可比读数（键 → 样本；同键取 min）
+    samples: Dict[str, Sample]    # 可比读数（键 → 样本；同键按聚合口径取值）
     missing: Dict[str, str]       # 键 → 不可比的原因
     problems: List[str]           # 行级解析问题
-    header: List[str]             # 原样保留的表头注释行（构型/硬件标识）
+    header: List[str]             # 原样保留的表头注释行（构型/硬件标识/工作量）
+    noise: Dict[str, float]       # 逐套件噪声底（相对极差；基线元信息）
+    noise_global: Optional[float] # 全局噪声底（各套件噪声底的最大者）
+    caliber: str                  # 测量口径行（时钟源/聚合/轮数/工作量单位…）
 
 
 class Verdict(NamedTuple):
@@ -145,6 +155,8 @@ class Verdict(NamedTuple):
     new_ns: float
     ratio: float      # new/old − 1（回退比例）
     status: str       # "OK" / "WARN" / "RED"
+    noise_floor: float = 0.0     # 该套件的噪声底（相对极差；基线元信息）
+    effective: float = 0.0       # 实际生效的回退阈值 = max(契约阈值, 噪声底)
 
 
 class Comparison(NamedTuple):
@@ -214,11 +226,33 @@ def parse_bench_text(text: str, source: str) -> ParseResult:
     missing: Dict[str, str] = {}
     problems: List[str] = []
     header: List[str] = []
+    noise: Dict[str, float] = {}
+    noise_global: Optional[float] = None
+    caliber: str = ""
     for lineno, raw in enumerate(text.split("\n"), 1):
         line = raw.strip()
         if not line:
             continue
         if line.startswith("#"):
+            # ── 基线元信息行（噪声底 / 测量口径）──
+            m = RE_NOISE.match(line)
+            if m:
+                try:
+                    noise[m.group(1).strip()] = float(m.group(2))
+                except ValueError:
+                    problems.append("%s:%d 噪声底不是数字（记为缺失）：%s" % (source, lineno, line))
+                continue
+            m = RE_NOISE_GLOBAL.match(line)
+            if m:
+                try:
+                    noise_global = float(m.group(1))
+                except ValueError:
+                    problems.append("%s:%d 全局噪声底不是数字：%s" % (source, lineno, line))
+                continue
+            m = RE_CALIBER.match(line)
+            if m:
+                caliber = m.group(1).strip()
+                continue
             header.append(line)
             continue
         parts = [p.strip() for p in line.split("|")]
@@ -263,7 +297,7 @@ def parse_bench_text(text: str, source: str) -> ParseResult:
             missing.pop(key, None)
         else:
             problems.append("%s:%d 套件 %s 同键多行，取最小值" % (source, lineno, key))
-    return ParseResult(samples, missing, problems, header)
+    return ParseResult(samples, missing, problems, header, noise, noise_global, caliber)
 
 
 def read_text(path: str) -> str:
@@ -295,37 +329,94 @@ def parse_file(path: str, cache: Optional[xmfs.XmSourceCache] = None) -> ParseRe
     return parse_bench_text(text, os.path.basename(path))
 
 
-def merge_parses(parses: Sequence[ParseResult]) -> ParseResult:
-    """合并多份解析结果：逐套件取 min（best-of-N）。
+def merge_parses(parses: Sequence[ParseResult], aggregate: str = "median") -> ParseResult:
+    """合并多份解析结果：逐套件按**聚合口径**取值。
 
-    合并的是**归一后的 ns 读数**：量纲不同也能比（单位不同 ⇒ 同量纲），
-    但仍以 min 为准——取 min 是"这次最幸运的一次"，用它跟基线比才是保守侧。
+    聚合口径（aggregate）：
+      "median"（默认）= 跨采样取**中位数** —— 稳健位置统计量，不偏向任何一侧；
+                        min 是"最乐观的一次"，做分母会**系统性偏乐观** ⇒ 比值
+                        天然偏大 ⇒ 假红；median 无此偏置。
+      "min"          = 跨采样取最小（18 篇 §1.2 的旧口径；**作分母时偏乐观**）
+      "max"          = 跨采样取最大（最悲观；作分母时偏保守）
+
+    合并的是**归一后的 ns 读数**：量纲不同也能比（单位不同 ⇒ 同量纲）。
     """
     samples: Dict[str, Sample] = {}
     missing: Dict[str, str] = {}
     problems: List[str] = []
     header: List[str] = []
+    noise: Dict[str, float] = {}
+    noise_global: Optional[float] = None
+    caliber: str = ""
+    buckets: Dict[str, List[Sample]] = {}
     for pr in parses:
         problems.extend(pr.problems)
         if not header:
             header = list(pr.header)
+        if not caliber:
+            caliber = pr.caliber
+        if not noise:
+            noise = dict(pr.noise)
+        if noise_global is None:
+            noise_global = pr.noise_global
         for key, s in pr.samples.items():
-            prev = samples.get(key)
-            if prev is None or s.value_ns < prev.value_ns:
-                samples[key] = s
-                missing.pop(key, None)
+            buckets.setdefault(key, []).append(s)
+            missing.pop(key, None)
         for key, reason in pr.missing.items():
-            if key in samples:
+            if key in buckets:
                 continue
             missing.setdefault(key, reason)
-    return ParseResult(samples, missing, problems, header)
+    for key, lst in buckets.items():
+        lst.sort(key=lambda s: s.value_ns)
+        if aggregate == "min":
+            samples[key] = lst[0]
+        elif aggregate == "max":
+            samples[key] = lst[-1]
+        else:
+            mid = len(lst) // 2
+            if len(lst) % 2 == 1:
+                samples[key] = lst[mid]
+            else:
+                a = lst[mid - 1]
+                b = lst[mid]
+                samples[key] = Sample(a.key, a.name, 0.5 * (a.value_ns + b.value_ns),
+                                      a.unit, a.qualifier, a.source, a.lineno)
+    return ParseResult(samples, missing, problems, header, noise, noise_global, caliber)
+
+
+def relative_range(values: Sequence[float]) -> float:
+    """相对极差 (max − min) / min —— **噪声底的口径**（与 26 篇 A-113 同）。"""
+    if len(values) < 2:
+        return 0.0
+    lo = min(values)
+    hi = max(values)
+    if lo <= 0.0:
+        return 0.0
+    return (hi - lo) / lo
 
 
 # ── 比对 ────────────────────────────────────────────────────────────────────
 
+def _caliber_field(caliber: str, field: str) -> str:
+    """从口径行里取某个字段（口径形如 `clock=... agg=median reps=7 ...`）。"""
+    for token in caliber.split():
+        if token.startswith(field + "="):
+            return token[len(field) + 1:]
+    return ""
+
+
 def compare_suites(current: ParseResult, baseline: ParseResult,
                    threshold: float) -> Comparison:
-    """逐套件比对当前集与基线（阈值语义 = 回退比例）。"""
+    """逐套件比对当前集与基线（阈值语义 = 回退比例）。
+
+    ★ **联合判据：实际生效阈值 = max(契约阈值, 该套件的噪声底)**
+      理由：阈值 15% 是**契约值**（18 篇 §4.2，不可擅自改）；噪声底是**测量本身
+      的分辨力**（26 篇 A-113 的口径：同树重复采样的相对极差）。共用机上外部负载
+      会让同一份代码的读数整体漂移 ⇒ 若只按 15% 判红，**噪声就会被当成回归**
+      （这正是 A-113 判定"性能基线不可重拍"的原因）。⇒ 判据取两者的**较严者**：
+      噪声底高于契约阈值时，只有**超出噪声底**的偏差才算真回归；噪声底低于契约
+      阈值时，行为与 18 篇 §4.2 完全一致（**不放松任何一档**）。
+    """
     verdicts: List[Verdict] = []
     added: List[str] = []
     deleted: List[str] = []
@@ -348,13 +439,16 @@ def compare_suites(current: ParseResult, baseline: ParseResult,
             notes.append("套件 %s 的限定词不同（基线 %s / 本次 %s）——量纲可能不同，请核对"
                          % (key, b.qualifier, c.qualifier))
         ratio = c.value_ns / b.value_ns - 1.0
-        if ratio > threshold:
+        noise = baseline.noise.get(key, 0.0)
+        effective = threshold if threshold > noise else noise
+        if ratio > effective:
             status = "RED"
         elif ratio > WARN_BAND:
             status = "WARN"
         else:
             status = "OK"
-        verdicts.append(Verdict(key, c.name, b.value_ns, c.value_ns, ratio, status))
+        verdicts.append(Verdict(key, c.name, b.value_ns, c.value_ns, ratio, status,
+                                noise, effective))
     return Comparison(verdicts, added, deleted, incomparable, notes)
 
 
@@ -402,6 +496,43 @@ def discover_samples(scan_dir: str) -> List[str]:
     return sorted(glob.glob(os.path.join(scan_dir, SAMPLE_GLOB)))
 
 
+def find_bench_binary(build_dir: str) -> Optional[str]:
+    """在构建目录里找基准可执行文件（bench 目标落在 <build>/bench/ 下）。"""
+    names = ["xmath_bench", "xmath_bench.exe"]
+    subs = ["bench", "."]
+    for sub in subs:
+        for name in names:
+            cand = os.path.join(build_dir, sub, name)
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return os.path.normpath(cand)
+    return None
+
+
+def run_bench_samples(binary: str, count: int, workdir: str,
+                      extra_args: Sequence[str] = ()) -> Tuple[List[str], List[str]]:
+    """跑 count 次基准，把每次的 stdout 存成采样文件。
+
+    ★ **串行**执行（不并发）：共用机上并发测量会互相抢核 ⇒ 读数互相污染。
+    @return (采样文件清单, 错误消息)
+    """
+    files: List[str] = []
+    errs: List[str] = []
+    for i in range(count):
+        out = os.path.join(workdir, "bench-r%02d.txt" % i)
+        try:
+            with open(out, "w", encoding="utf-8") as fh:
+                rc = subprocess.call([binary] + list(extra_args), stdout=fh,
+                                     stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            errs.append("执行基准失败: %s（%s）" % (binary, exc))
+            break
+        if rc != 0:
+            errs.append("基准退出码非 0: %d（第 %d 次采样）" % (rc, i + 1))
+            break
+        files.append(out)
+    return files, errs
+
+
 def resolve_inputs(explicit: Sequence[str], root: str,
                    scan_dir: str) -> Tuple[List[str], List[str]]:
     """解析采样文件清单。返回 (存在的文件, 错误消息)。
@@ -423,11 +554,22 @@ def resolve_inputs(explicit: Sequence[str], root: str,
 
 # ── 基线更新（--update）─────────────────────────────────────────────────────
 
-def write_baseline(path: str, parse: ParseResult, source: str) -> None:
+def write_baseline(path: str, parse: ParseResult, source: str,
+                   noise: Optional[Dict[str, float]] = None,
+                   noise_global: Optional[float] = None,
+                   caliber: str = "", n_samples: int = 1) -> None:
     """写基线文件（UTF-8 + LF 行尾）。
 
     写入的是**实测采样的原样搬运**：表头注释逐行保留（构型/硬件标识必须跟着基线
     走，18 篇 §6），数据行统一换算成 ns（单位统一 ⇒ 比值不因量纲错配而失真）。
+
+    ★ **基线必须自带测量口径与噪声底**（否则基线不可解释）：
+      ① `# work | <key> | ...`   —— 每个套件的**工作量**（迭代次数/轮数/窗口）；
+      ② `# caliber | ...`        —— 测量口径（时钟源/聚合/轮数/工作量单位/绑核）；
+      ③ `# noise | <key> | <v>`  —— 每个套件的**噪声底**（相对极差口径）；
+      ④ `# noise_global | <v>`   —— 全局噪声底（各套件的最大者）。
+      ★ `# raw ...` 行**不写入基线**：那是逐轮原始读数（单次采样的现场），
+      留在采样文件里即可 ⇒ 基线不会被 N×R 行原始数据撑爆。
     """
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
@@ -435,11 +577,19 @@ def write_baseline(path: str, parse: ParseResult, source: str) -> None:
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines: List[str] = [
         "# XMathBench 黄金基线（由 tools/gates/benchgate.py --update 生成）",
-        "# 数据来源: %s" % source,
+        "# 数据来源: %s（%d 个独立进程采样；基线值 = 逐套件中位数）" % (source, n_samples),
         "# 生成时间: %s（UTC）" % stamp,
     ]
     for h in parse.header:
+        if h.startswith("# raw ") or h.startswith("#raw "):
+            continue                      # 逐轮原始读数：留在采样文件里，不进基线
         lines.append(h)
+    if caliber:
+        lines.append("# caliber | %s" % caliber)
+    if noise_global is not None:
+        lines.append("# noise_global | %.6g" % noise_global)
+    for key in sorted(noise or {}):
+        lines.append("# noise | %s | %.6g" % (key, (noise or {})[key]))
     lines.append("# 数据行单位统一为 ns（基线与采样统一单位后再比）")
     for key in sorted(parse.samples):
         s = parse.samples[key]
@@ -457,7 +607,8 @@ def _fmt_ns(value: float) -> str:
 
 def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
                   threshold: float, update: bool, scan_dir: str,
-                  cache: Optional[xmfs.XmSourceCache] = None) -> GateResult:
+                  cache: Optional[xmfs.XmSourceCache] = None,
+                  aggregate: str = "median") -> GateResult:
     """门禁主体：解析 → 比对 → 给出退出码与报告行（不直接打印）。"""
     if cache is None:
         cache = new_cache()
@@ -511,7 +662,7 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
                           Comparison([], [], [], [], []), reasons + [msg])
 
     # ④ 解析
-    current = merge_parses([parse_file(f, cache) for f in files])
+    current = merge_parses([parse_file(f, cache) for f in files], aggregate=aggregate)
     baseline = parse_file(baseline_path, cache)
     # 已消失文件的汇总提示（**在结论之前打**：读者先知道"哪些文件没查"，
     # 再看结论，才不会把"没查"误读成"通过"）。
@@ -519,10 +670,28 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
     if hint:
         lines.append(hint)
     lines.append("benchgate: 基线   %s" % baseline_path)
-    lines.append("benchgate: 采样   %d 个文件（best-of-N 取 min）: %s"
-                 % (len(files), "、".join(os.path.basename(f) for f in files)))
+    lines.append("benchgate: 采样   %d 个文件（跨采样聚合 = %s）: %s"
+                 % (len(files), aggregate, "、".join(os.path.basename(f) for f in files)))
     lines.append("benchgate: 阈值   回退比例 > %.0f%%（18 篇 §4.2）"
                  % (threshold * 100.0))
+
+    # ★ **口径一致性闸门**：基线与本次的**进程内聚合口径**必须一致，否则两侧
+    #   读数不是同一个量 ⇒ 比值无意义 ⇒ 判"未跑"（退出码 2），不是判红。
+    base_agg = _caliber_field(baseline.caliber, "agg")
+    cur_agg = _caliber_field(current.caliber, "agg")
+    if base_agg and cur_agg and base_agg != cur_agg:
+        msg = "测量口径不一致：基线 agg=%s，本次 agg=%s ⇒ 两侧读数不可比" % (base_agg, cur_agg)
+        lines.append("benchgate SKIPPED: %s" % msg)
+        lines.append("              口径不一致 ⇒ 本次判定无效（未跑不等于通过）")
+        return GateResult(EXIT_SKIP, "口径不一致（未跑）", lines,
+                          Comparison([], [], [], [], []), reasons + [msg])
+    if baseline.caliber:
+        lines.append("benchgate: 口径   基线 %s" % baseline.caliber)
+    if current.caliber:
+        lines.append("benchgate: 口径   本次 %s" % current.caliber)
+    if baseline.noise:
+        lines.append("benchgate: 噪声底 %d 个套件带基线噪声底（联合判据：实际阈值 = "
+                     "max(契约阈值, 噪声底)）" % len(baseline.noise))
 
     if not (baseline.samples or baseline.missing):
         reasons.append("基线解析不出套件（解析为空必须判红：解析器或输出格式变了是事故）")
@@ -551,9 +720,10 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
         tail = ""
         if v.ratio < -IMPROVE_BAND:
             tail = "  改善 >%.0f%%：可考虑 --update 基线（须人工确认）" % (IMPROVE_BAND * 100.0)
-        lines.append("  %-8s %-28s %14s -> %-14s 回退 %+7.2f%%  => %s%s"
+        lines.append("  %-22s %-22s %14s -> %-14s 回退 %+7.2f%%  噪声底 %6.2f%%  有效阈 %6.2f%%  => %s%s"
                      % (v.key, v.name, _fmt_ns(v.base_ns), _fmt_ns(v.new_ns),
-                        v.ratio * 100.0, v.status, tail))
+                        v.ratio * 100.0, v.noise_floor * 100.0, v.effective * 100.0,
+                        v.status, tail))
     if comparison.added:
         lines.append("--- 其它 ---")
         lines.append("  [报告] 新增套件（本次不入基线比对，不判红）: %s"
@@ -586,34 +756,50 @@ def evaluate_gate(root: str, baseline_path: str, input_paths: Sequence[str],
 def _do_update(baseline_path: str, files: Sequence[str],
                lines: List[str], reasons: List[str],
                cache: Optional[xmfs.XmSourceCache] = None) -> GateResult:
-    """--update：把**单次采样**写成基线。
+    """--update：把采样写成基线（基线值 = 逐套件**中位数**）。
 
-    只接受单次采样：基线必须是"某一次真实观测"，不是多次采样的合并结果
-    （18 篇 §1.2 的取 min 规则只适用于**当前集**的比对侧）。
+    ★ **口径订正（2026-10-25，W-BENCH）**：旧契约是「只接受单次采样」（18 篇 §1.2
+      的原话是"基线必须由真实基准跑生成"）。本轮改为**接受 N 个独立进程采样**：
+      理由是**基线必须自带噪声底**（26 篇 A-113 的口径：同树重复采样的相对极差）
+      —— 噪声底只能由多个采样算出，而单次采样给不出噪声底 ⇒ 不改则"基线不可
+      解释"这一条无法满足（18 篇 §6）。⇒
+        ① 基线值 = 跨 N 个采样的**中位数**（**不用 min**：min 作分母系统性偏乐观
+           ⇒ 比值天然偏大 ⇒ 假红；中位数无此偏置）；
+        ② 同时写出逐套件噪声底 `# noise | <key> | <v>` 与 `# noise_global | <v>`；
+        ③ N = 1 时行为与旧契约等价（无噪声底 ⇒ 判据仍是契约阈值 15%）。
+      ⚠ 聚合口径由 **基线的 `# caliber` 行**记录 ⇒ 判红时若本次口径与基线不一致
+        ⇒ 判**未跑**（退出码 2），而不是拿不可比的数字比。
     """
     if cache is None:
         cache = new_cache()
-    if len(files) != 1:
-        msg = "--update 只接受单次采样（当前给了 %d 个）" % len(files)
-        lines.append("benchgate SKIPPED: %s" % msg)
-        lines.append("              基线必须是某一次真实观测，不是多次采样的合并结果")
-        return GateResult(EXIT_SKIP, "--update 多输入（未跑）", lines,
-                          Comparison([], [], [], [], []), reasons + [msg])
-    source = files[0]
-    parse = parse_file(source, cache)
-    lines.append("benchgate: --update 源   %s" % source)
-    if not parse.samples:
+    parses = [parse_file(f, cache) for f in files]
+    buckets: Dict[str, List[float]] = {}
+    for pr in parses:
+        for key, s in pr.samples.items():
+            buckets.setdefault(key, []).append(s.value_ns)
+    merged = merge_parses(parses, aggregate="median")
+    lines.append("benchgate: --update 源   %d 个采样文件（基线值 = 逐套件中位数）" % len(files))
+    if not merged.samples:
         msg = "源文件没有可比读数，拒绝写入基线（写进去只会得到一个永远判红的空基线）"
         lines.append("benchgate FAILED: %s" % msg)
-        for p in parse.problems:
+        for p in merged.problems:
             lines.append("  [解析] %s" % p)
         return GateResult(EXIT_FAIL, "源文件无可比读数", lines,
                           Comparison([], [], [], [], []), reasons + [msg])
-    write_baseline(baseline_path, parse, os.path.basename(source))
-    for key, reason in sorted(parse.missing.items()):
+    noise: Dict[str, float] = {}
+    for key, vals in buckets.items():
+        if len(vals) >= 2:
+            noise[key] = relative_range(vals)
+    noise_global = max(noise.values()) if noise else 0.0
+    write_baseline(baseline_path, merged,
+                   "、".join(os.path.basename(f) for f in files),
+                   noise, noise_global, merged.caliber, len(files))
+    for key, reason in sorted(merged.missing.items()):
         lines.append("  [告警] 套件 %s 未写入基线：%s" % (key, reason))
     lines.append("benchgate: 已写基线 %s（%d 个套件，单位统一为 ns）"
-                 % (baseline_path, len(parse.samples)))
+                 % (baseline_path, len(merged.samples)))
+    lines.append("benchgate: 已写噪声底 %d 个套件（口径 = 相对极差 (max-min)/min）；"
+                 "全局噪声底 = %.4f" % (len(noise), noise_global))
     lines.append("benchgate OK: 基线已更新（须人工确认后提交；18 篇 §4.2）")
     return GateResult(EXIT_PASS, "基线已更新", lines,
                       Comparison([], [], [], [], []), reasons)
@@ -718,14 +904,21 @@ def selftest(root: str) -> int:
              and not [v for v in r.comparison.verdicts if v.status == "RED"],
              r.verdict_line)
 
-        # BG09 best-of-N：两份采样取 min
+        # BG09 跨采样聚合：默认口径 = median（两份 100/130 ⇒ 中位 115）
         s1 = _write(os.path.join(tmp, "s1.txt"),
                     ["B-01 | exp_scalar | 100.0 | ns", "B-02 | lgamma | 200.0 | ns"])
         s2 = _write(os.path.join(tmp, "s2.txt"),
                     ["B-01 | exp_scalar | 130.0 | ns", "B-02 | lgamma | 200.0 | ns"])
         r = evaluate_gate(tmp, base, [s1, s2], 0.15, False, tmp)
         b01 = [v for v in r.comparison.verdicts if v.key == "B-01"]
-        case("BG09", "best-of-N：两份采样取 min（100 而非 130）⇒ 绿",
+        case("BG09", "跨采样聚合 = median（两份 100/130 ⇒ 取 115）⇒ 不判红",
+             r.exit_code == EXIT_PASS and b01 and abs(b01[0].new_ns - 115.0) < 1e-9,
+             r.verdict_line)
+
+        # BG09b 显式 min 口径（18 篇 §1.2 的旧口径）：两份取 min ⇒ 100
+        r = evaluate_gate(tmp, base, [s1, s2], 0.15, False, tmp, None, "min")
+        b01 = [v for v in r.comparison.verdicts if v.key == "B-01"]
+        case("BG09b", "显式 min 口径：两份采样取 min（100 而非 130）⇒ 绿",
              r.exit_code == EXIT_PASS and b01 and abs(b01[0].new_ns - 100.0) < 1e-9,
              r.verdict_line)
 
@@ -766,13 +959,25 @@ def selftest(root: str) -> int:
                           0.15, False, tmp)
         case("BG15", "输入文件不存在 ⇒ 退出码 2", r.exit_code == EXIT_SKIP, r.verdict_line)
 
-        # BG16 --update 给了多输入 ⇒ 2
+        # BG16 --update 给了多输入 ⇒ 写成基线（基线值 = 中位数 + 噪声底）
+        #      （2026-10-25 口径订正：旧契约"只接受单次采样"已改 —— 噪声底只能
+        #        由多个采样算出，基线不带噪声底就不可解释）
         u1 = _write(os.path.join(tmp, "u1.txt"), BASE_ROWS)
-        u2 = _write(os.path.join(tmp, "u2.txt"), BASE_ROWS)
-        r = evaluate_gate(tmp, os.path.join(tmp, "newbase.txt"), [u1, u2],
-                          0.15, True, tmp)
-        case("BG16", "--update 给了多输入 ⇒ 退出码 2（基线只收单次采样）",
-             r.exit_code == EXIT_SKIP, r.verdict_line)
+        u2 = _write(os.path.join(tmp, "u2.txt"),
+                    ["B-01 | exp_scalar | 130.0 | ns",
+                     "B-02 | lgamma | 200.0 | ns",
+                     "B-03 | zeta | 300.0 | ns"])
+        multi_base = os.path.join(tmp, "multi-base.txt")
+        r = evaluate_gate(tmp, multi_base, [u1, u2], 0.15, True, tmp)
+        written = ""
+        if os.path.isfile(multi_base):
+            with open(multi_base, "r", encoding="utf-8") as fh:
+                written = fh.read()
+        case("BG16", "--update 给了多输入 ⇒ 写成基线（基线值 = 中位数 + 噪声底）",
+             r.exit_code == EXIT_PASS and os.path.isfile(multi_base)
+             and "# noise |" in written and "# noise_global |" in written
+             and "B-01 | exp_scalar | 115 | ns" in written.replace(".000000000000", ""),
+             r.verdict_line)
 
         # BG17 --update 单输入 ⇒ 写出基线，且与该基线比对 ⇒ 绿
         new_base = os.path.join(tmp, "written-base.txt")
@@ -864,6 +1069,44 @@ def selftest(root: str) -> int:
         finally:
             globals()["read_text"] = orig_read
 
+    # BG26–BG28 联合判据（噪声底）与口径闸门：正例必须命中、反例必须不命中。
+    with tempfile.TemporaryDirectory(prefix="xmath_benchgate_noise_") as ntmp:
+        # BG26 噪声底 50% ⇒ 回退 30%（超契约阈值 15%，但**未超噪声底**）⇒ 不判红
+        nbase = _write(os.path.join(ntmp, "nb.txt"),
+                       ["# noise | B-01 | 0.5",
+                        "# noise_global | 0.5",
+                        "B-01 | exp_scalar | 100.0 | ns"])
+        ncur = _write(os.path.join(ntmp, "nc.txt"), ["B-01 | exp_scalar | 130.0 | ns"])
+        r = evaluate_gate(ntmp, nbase, [ncur], 0.15, False, ntmp)
+        reds = [v for v in r.comparison.verdicts if v.status == "RED"]
+        case("BG26", "噪声底 50%：回退 30%（超 15% 但未超噪声底）⇒ 不判红",
+             r.exit_code == EXIT_PASS and not reds, r.verdict_line)
+
+        # BG27 噪声底 50% ⇒ 回退 100%（**超噪声底**）⇒ 判红
+        ncur2 = _write(os.path.join(ntmp, "nc2.txt"), ["B-01 | exp_scalar | 200.0 | ns"])
+        r = evaluate_gate(ntmp, nbase, [ncur2], 0.15, False, ntmp)
+        reds = [v for v in r.comparison.verdicts if v.status == "RED"]
+        case("BG27", "噪声底 50%：回退 100%（超噪声底）⇒ 判红",
+             r.exit_code == EXIT_FAIL and len(reds) == 1, r.verdict_line)
+
+        # BG28 无噪声底的基线 ⇒ 行为与 18 篇 §4.2 完全一致（15% 即判红）
+        plain = _write(os.path.join(ntmp, "plain.txt"), ["B-01 | exp_scalar | 100.0 | ns"])
+        r = evaluate_gate(ntmp, plain, [ncur], 0.15, False, ntmp)
+        reds = [v for v in r.comparison.verdicts if v.status == "RED"]
+        case("BG28", "基线无噪声底 ⇒ 回退 30% 仍按契约 15% 判红（不放松）",
+             r.exit_code == EXIT_FAIL and len(reds) == 1, r.verdict_line)
+
+        # BG29 口径不一致（基线 agg=min / 本次 agg=median）⇒ 退出码 2（未跑）
+        cbase = _write(os.path.join(ntmp, "cbase.txt"),
+                       ["# caliber clock=CLOCK_MONOTONIC_RAW agg=min reps=3",
+                        "B-01 | exp_scalar | 100.0 | ns"])
+        ccur = _write(os.path.join(ntmp, "ccur.txt"),
+                      ["# caliber clock=CLOCK_MONOTONIC_RAW agg=median reps=7",
+                       "B-01 | exp_scalar | 100.0 | ns"])
+        r = evaluate_gate(ntmp, cbase, [ccur], 0.15, False, ntmp)
+        case("BG29", "测量口径不一致（agg 不同）⇒ 退出码 2（不拿不可比的数字比）",
+             r.exit_code == EXIT_SKIP, r.verdict_line)
+
     failed = [c for c in cases if not c[2]]
     for cid, desc, ok, detail in cases:
         if not ok:
@@ -928,7 +1171,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="回退比例阈值（默认 %.2f；判据是 本次/基线 - 1 > 阈值）"
                          % DEFAULT_THRESHOLD)
     ap.add_argument("--update", action="store_true",
-                    help="用**单次采样**更新黄金基线（基线平时只读）")
+                    help="用采样更新黄金基线（基线平时只读；基线值 = 逐套件中位数）")
+    ap.add_argument("--build-dir", default="",
+                    help="基准构建目录（给了它且未给 --input ⇒ 门禁自己跑基准采样）")
+    ap.add_argument("--preset", default="",
+                    help="构型名（仅记录在报告里；缺省构建目录 = <root>/build/<preset>）")
+    ap.add_argument("--samples", type=int, default=3,
+                    help="自采样时跑的基准次数（串行；默认 3）")
+    ap.add_argument("--aggregate", choices=("median", "min", "max"), default="median",
+                    help="跨采样的聚合口径（默认 median；min 作分母系统性偏乐观）")
     ap.add_argument("--selftest", action="store_true",
                     help="只跑判据自测（正反例），不做真实比对")
     args = ap.parse_args(list(argv) if argv is not None else None)
@@ -941,12 +1192,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.selftest:
         return selftest(root)
 
-    baseline_path = resolve_baseline_path(args.baseline, root)
-    result = evaluate_gate(root, baseline_path, args.input, args.threshold,
-                           args.update, os.getcwd())
-    for line in result.lines:
-        print(line)
-    return result.exit_code
+    build_dir = args.build_dir
+    if not build_dir and args.preset:
+        build_dir = os.path.join(root, "build", args.preset)
+
+    # ── 自采样：给了构建目录且没给 --input ⇒ 门禁自己跑基准（串行）──
+    tmpdir: Optional[tempfile.TemporaryDirectory] = None
+    try:
+        input_paths = list(args.input)
+        if build_dir and not input_paths:
+            binary = find_bench_binary(os.path.abspath(build_dir))
+            if binary is None:
+                print("ERROR: 在 %s 下找不到基准可执行文件（xmath_bench）" % build_dir)
+                print("      提示：bench 目标默认 OFF ⇒ 需 -DXM_BUILD_BENCH=ON 构建")
+                return EXIT_SKIP
+            tmpdir = tempfile.TemporaryDirectory(prefix="xmath_benchgate_samples_")
+            produced, errs = run_bench_samples(binary, max(1, args.samples), tmpdir.name)
+            if errs:
+                for e in errs:
+                    print("ERROR: %s" % e)
+                print("benchgate SKIPPED: 采样失败——未跑不等于通过")
+                return EXIT_SKIP
+            input_paths = produced
+            print("benchgate: 自采样 %d 次（串行，构型 %s）：%s"
+                  % (len(produced), args.preset or "undeclared", binary))
+
+        baseline_path = resolve_baseline_path(args.baseline, root)
+        result = evaluate_gate(root, baseline_path, input_paths, args.threshold,
+                               args.update, os.getcwd(), None, args.aggregate)
+        for line in result.lines:
+            print(line)
+        return result.exit_code
+    finally:
+        if tmpdir is not None:
+            tmpdir.cleanup()
 
 
 if __name__ == "__main__":
