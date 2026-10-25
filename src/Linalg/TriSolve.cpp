@@ -36,6 +36,16 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  带状 LU 的三处修复（28 篇 D-100 rev1）+ 越窗显式失败（D-103）：
+ *                      ① 前代窗口 `k+kl` ⇒ `k+2·kl`（换行后乘子实际可达 2·kl ⇒ 原实现
+ *                         漏项 ⇒ **解错**，实测 ‖A·x−b‖ 相对 7.3%–37%）；
+ *                      ② 回代窗口 `k+kl+ku` ⇒ `k+2·kl+ku`（防御性：U 的填充元素可达
+ *                         `2·kl+ku`）；
+ *                      ③ 残差块改为**公开头声明口径** `b − P⁻¹·L·U·x`（`z=U·x` 窗
+ *                         `2·kl+ku` ⇒ `y=L·z` **就地、k 递减**、窗 `2·kl` ⇒ 逆置换）；
+ *                      ④ 换行前**检测**「是否会丢弃非零元素」⇒ 会则返回
+ *                         `XM_UNSUPPORTED`（D-103：不许沉默给错值 ⇒ 不产出错的分解）。
+ *                      ★ **签名与结构体布局一字未改** ⇒ ABI 零漂移。
  *      2026-10-21  rev2  XmLinalg_BandLuSolve 去掉未被消费的配置指针形参
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
@@ -124,6 +134,35 @@ void BandSwapRows(double* band, int64_t n, int64_t kl, int64_t ku, int64_t r1, i
             band[(j * w) + s2] = 0.0;
         }
     }
+}
+
+/// 带状行交换是否会**丢弃非零元素**（D-103 的分解失真检测）
+/// @note **为什么要检测**：带存储的下带窗口是 2·kl（文件头 R1）；**连锁换行**时
+///       乘子会被再往下搬一次 ⇒ 越过窗口 ⇒ `BandSwapRows` 的两个丢弃分支
+///       （`:132` / `:134`）把该元素抹成 0 ⇒ `P·A ≠ L·U` ⇒ **分解本身失真**。
+/// @note **判据**：两端槽位只有一端在窗口内时，另一端的元素无处可去 ⇒ 被丢弃；
+///       被丢弃的元素**恰为 0** 时不丢信息（⇒ 不判失败）。
+/// @note **为什么不用浮点 `==`**：用 `IsZero`（有界判零；NaN 判为非零；22 篇 §4）。
+/// @note **不做"非零"以外的容差放宽**：宁可对极小的非零元素也显式失败 ⇒
+///       **不许沉默给错值**（28 篇 D-103）。
+bool BandSwapWouldDrop(const double* band, int64_t n, int64_t kl, int64_t ku, int64_t r1, int64_t r2)
+{
+    const int64_t w = BandWidth(kl, ku);
+    for (int64_t j = 0; j < n; ++j) {
+        const int64_t s1 = BandUpperReach(kl, ku) + r1 - j;
+        const int64_t s2 = BandUpperReach(kl, ku) + r2 - j;
+        const bool ok1 = (s1 >= 0) && (s1 < w);
+        const bool ok2 = (s2 >= 0) && (s2 < w);
+        if (ok1 == ok2) {
+            /* 两端都在窗口内 ⇒ 换槽位不丢元素；两端都在窗口外 ⇒ 本来就没有元素 */
+            continue;
+        }
+        const int64_t s = ok1 ? s1 : s2; /* 与 BandSwapRows 的丢弃分支同槽位 */
+        if (!IsZero(band[(j * w) + s])) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } /* namespace */
@@ -379,6 +418,14 @@ XmStatus XmLinalg_BandLuFactor(const XmMatrixView* a, int64_t kl, int64_t ku,
             return XM_SINGULAR; /* 带内无非零主元：绝不越出带外寻找 */
         }
         if (p != k) {
+            /* ★ D-103：换行前**检测**乘子是否会越过扩展带窗口（下带 2·kl）。
+             *   越窗元素在 `BandSwapRows` 里被直接丢弃 ⇒ `P·A ≠ L·U` ⇒ **分解失真**
+             *   （W-N5a 实测 33/40 样本失真）。裁定「不许沉默给错值」⇒ 会丢非零
+             *   元素时**显式失败**（`XM_UNSUPPORTED`）⇒ **不产出一个错的分解**
+             *   （失败的出参保持调用方原值，见 core/status 盒式头 R2）。 */
+            if (BandSwapWouldDrop(band, n, kl, ku, k, p)) {
+                return XM_UNSUPPORTED;
+            }
             BandSwapRows(band, n, kl, ku, k, p);
         }
         const double akk = BandGet(band, n, kl, ku, k, k);
@@ -451,6 +498,14 @@ XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
     if (lu->lu.cols < w) {
         return XM_BAD_PARAM;
     }
+    /* 扩展带窗口的可达距离（带存储的布局口径，见 TriSolve.h 的布局说明）：
+     *   下带 `2·kl`（L 的乘子可达）、上带 `2·kl+ku`（U 的填充元素可达）。
+     *   **为什么不是 kl / kl+ku**：带内换行会把乘子往下搬、把 U 的填充往上搬
+     *   ⇒ 乘子实际可达 `2·kl` ⇒ 前代 / 回代 / 残差都必须按**扩展窗口**取
+     *   （否则换行后前代漏项 ⇒ 解错，28 篇 D-100 rev1）。
+     *   先夹到 n−1 ⇒ `2·kl` 与 `2·kl+ku` 不溢出（kl / ku 由调用方给定）。 */
+    const int64_t lowerReach = (lu->kl > (n - 1)) ? (n - 1) : (2 * lu->kl);
+    const int64_t upperReach = (lu->ku > (n - 1)) ? (n - 1) : (lowerReach + lu->ku);
     if ((b->rows != n) || (x->rows != n) || (b->cols != x->cols)) {
         return XM_BAD_PARAM;
     }
@@ -499,22 +554,22 @@ XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
         }
     }
 
-    /* 前代（L：单位下三角，乘子在带内） */
+    /* 前代（L：单位下三角；乘子可达 2·kl —— 换行会把乘子往下搬） */
     for (int64_t j = 0; j < nr; ++j) {
         for (int64_t k = 0; k < n; ++k) {
-            const int64_t km = (k + lu->kl < n - 1) ? (k + lu->kl) : (n - 1);
+            const int64_t km = (k + lowerReach < n - 1) ? (k + lowerReach) : (n - 1);
             for (int64_t i = k + 1; i <= km; ++i) {
                 const double lik = BandGet(band, n, lu->kl, lu->ku, i, k);
                 work[(i * nr) + j] -= lik * work[(k * nr) + j];
             }
         }
     }
-    /* 回代（U：上三角，超对角线最多 kl+ku） */
+    /* 回代（U：上三角；超对角线最多 2·kl+ku —— 换行会把 U 的填充往上搬） */
     for (int64_t j = 0; j < nr; ++j) {
         for (int64_t ii = 0; ii < n; ++ii) {
             const int64_t k = n - 1 - ii;
             double sum = work[(k * nr) + j];
-            const int64_t jmax = (k + lu->kl + lu->ku < n - 1) ? (k + lu->kl + lu->ku) : (n - 1);
+            const int64_t jmax = (k + upperReach < n - 1) ? (k + upperReach) : (n - 1);
             for (int64_t c = k + 1; c <= jmax; ++c) {
                 sum -= BandGet(band, n, lu->kl, lu->ku, k, c) * work[(c * nr) + j];
             }
@@ -526,25 +581,29 @@ XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
         }
     }
 
-    /* 残差：b − P⁻¹LUx（原 A 已被分解覆盖 ⇒ 用因子形式） */
+    /* 残差：b − P⁻¹·L·U·x（公开头声明口径；原 A 已被分解覆盖 ⇒ 用因子形式） */
     if (residual != nullptr) {
         double maxRes = 0.0;
         double sumSq = 0.0;
         for (int64_t j = 0; j < nr; ++j) {
-            /* z = U·x */
+            /* z = U·x（上带窗口 2·kl+ku：换行会把 U 的填充元素往上搬） */
             for (int64_t k = 0; k < n; ++k) {
                 double s = 0.0;
-                const int64_t jmax = (k + lu->kl + lu->ku < n - 1) ? (k + lu->kl + lu->ku) : (n - 1);
+                const int64_t jmax = (k + upperReach < n - 1) ? (k + upperReach) : (n - 1);
                 for (int64_t c = k; c <= jmax; ++c) {
                     s += BandGet(band, n, lu->kl, lu->ku, k, c) * work[(c * nr) + j];
                 }
                 prod[k] = s;
             }
-            /* y = L⁻¹·z */
-            for (int64_t k = 0; k < n; ++k) {
-                const int64_t km = (k + lu->kl < n - 1) ? (k + lu->kl) : (n - 1);
+            /* y = L·z（**就地、k 递减**；下带窗口 2·kl：乘子可达 2·kl）
+             *   ★ **k 必须递减**：k 递增时读到的 prod[k] 已被前面步骤累加过
+             *   ⇒ 算成 L·(L·z)（W-N4d 的 0.171 即此故）⇒ **禁止**改成 `+=` 的
+             *   朴素递增式（28 篇 D-100 rev1 ②）。 */
+            for (int64_t k = n - 1; k >= 0; --k) {
+                const double zk = prod[k];
+                const int64_t km = (k + lowerReach < n - 1) ? (k + lowerReach) : (n - 1);
                 for (int64_t i = k + 1; i <= km; ++i) {
-                    prod[i] -= BandGet(band, n, lu->kl, lu->ku, i, k) * prod[k];
+                    prod[i] += BandGet(band, n, lu->kl, lu->ku, i, k) * zk;
                 }
             }
             /* 逆置换：把行交换序列逆序施加 */

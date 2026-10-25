@@ -26,6 +26,12 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  `XmLinalg_BandLuFactor` 的 `@retval XM_UNSUPPORTED` 扩写：
+ *                      新增「带内换行会使非零元素越过扩展带窗口 ⇒ 分解失真」这一触发
+ *                      条件（28 篇 D-103：显式失败，不产出错的分解）⇒ 补一条 @note
+ *                      说明失败路径不写出参；`XmLinalg_BandLuSolve` 补一条 @note（本
+ *                      入口只消费成功的分解结果）。★ **签名与结构体布局一字未改**
+ *                      ⇒ ABI 零漂移（23 篇 §3 五件套第 3 件：承诺面与实现同批落地）。
  *      2026-10-21  rev2  XmLinalg_BandLuSolve 去掉未被消费的配置指针形参
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
@@ -132,9 +138,14 @@ XmStatus XmLinalg_BandLuQuery(const XmMatrixView* a, int64_t kl, int64_t ku,
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / result 为空，视图非法，非方阵，kl/ku 为负，或工作区容量不足。
  * @retval XM_SINGULAR  带内没有非零主元（**不越出带外寻找主元**）。
- * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
+ * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512），或**带内换行会让
+ *                  非零元素越过扩展带窗口**（下带 `2·kl` / 上带 `2·kl+ku`）⇒ 分解会
+ *                  失真（`P·A ≠ L·U`）⇒ **不产出分解**（宁可失败不可给错值，28 篇 D-103）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
  * @note 复杂度 O(n·(kl+ku)²)：主元搜索与消元都限制在带内。
+ * @note **换行导致越窗 ⇒ 显式失败**：`XM_UNSUPPORTED` 路径上分解结果与主元数组**全部
+ *       保持调用方的原值**（失败不写出参，core/status 盒式头 R2）⇒ 调用方拿到的
+ *       **永远不是**一个失真的分解。
  * @see XmLinalg_BandLuQuery
  */
 XmStatus XmLinalg_BandLuFactor(const XmMatrixView* a, int64_t kl, int64_t ku,
@@ -152,6 +163,8 @@ XmStatus XmLinalg_BandLuFactor(const XmMatrixView* a, int64_t kl, int64_t ku,
  * @retval XM_BAD_PARAM lu / b / x / err 为空，或维度与带存储不匹配。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
  * @note 残差按 `b − P⁻¹LUx` 计算：带状分解已覆盖原矩阵 ⇒ 无法再取原 A。
+ * @note **本入口只消费成功的分解结果**：`XmLinalg_BandLuFactor` 因「带内换行会使
+ *       非零元素越过扩展带窗口」而以 `XM_UNSUPPORTED` 拒绝的输入**不得**送入本入口。
  * @note **本入口不接收选项**：带状回代的代价由**带宽**决定（O(n·(kl+ku)²)），
  *       与分块大小无关 ⇒ 选项形参永远不会被消费（死配置指针形参）⇒ 公共面上
  *       把它去掉；分块参数留给真正分块的稠密路径。

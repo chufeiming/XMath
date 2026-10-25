@@ -22,6 +22,11 @@
  *      **重建前必须清零 l / u**：带窗口之外的元素在重建时被跳过 ⇒ 不清零就读到
  *      栈上的未初始化垃圾 ⇒ 残差读数随"之前跑过什么"漂移（这不是实现的错，
  *      是判据自己的错）。
+ *
+ *      **换行路径必须另配样本**：既有的带状样本全是**严格对角占优** ⇒ 带内主元
+ *      恒等 ⇒ **换行路径从未被任何断言钉住**（28 篇 D-100 rev1 ③）⇒ 锚点 12 另配
+ *      **确定性构造**的两个换行样本（一次换行：分解完好但乘子可达 `2·kl`；连锁
+ *      换行：乘子越窗 ⇒ 必须显式失败）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Case.h、Unit/Linalg/LinalgTestUtil.h、
  *          Linalg 公共头
@@ -31,6 +36,14 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev4  新增「锚点 12：带状回代的换行路径」断言块（28 篇 D-100
+ *                      rev1 ③ / D-103）：**确定性构造**的两个换行样本 —— ① 一次换行
+ *                      （发生在 k=1；分解完好 `P·A = L·U`，但乘子被搬到 i−j = 2·kl
+ *                      > kl）⇒ 断言 ‖A·x−b‖_inf 在界内 **且** 自报残差 == 公开头声明
+ *                      的 `b − P⁻¹·L·U·x` 口径（独立稠密算法对照）；② 连锁换行
+ *                      （乘子越出扩展带窗口）⇒ 断言显式失败 `XM_UNSUPPORTED` **且**
+ *                      失败不写出参（带存储与主元数组保持哨兵）。
+ *                      ★ 此前带状样本全为严格对角占优 ⇒ 换行路径**从未被断言钉住**。
  *      2026-10-25  rev3  新增「带状回代」的负路径与行为契约断言块：四个必填出参
  *                      为空、右端项维度与带存储不匹配 ⇒ 坏参数；失败不写出参
  *                      （解向量与误差界保持哨兵值，按位模式比对）；正路径断言
@@ -126,6 +139,29 @@ bool SameBits(double a, double b)
 bool IsPositiveInf(double v)
 {
     return v > std::numeric_limits<double>::max();
+}
+
+/// 有界判零：|v| 是否恰为 0（不用浮点 `==`；NaN 判为非零，22 篇 §4）
+bool IsZeroVal(double v)
+{
+    return (v <= 0.0) && (v >= 0.0);
+}
+
+/// 按主元序列**逆序**施加行交换（得到 P⁻¹·v）
+/// @note **为什么要逆序**：实现的求解侧把行交换按 k = 0…n−1 正序施加到 b 上
+///       （⇒ P·b），而残差侧需要的是 `P⁻¹·L·U·x` ⇒ 必须**逆序**施加
+///       （k = n−1…0）；正序施加得到的是 P·L·U·x（不是同一个量）。
+void ApplyRowSwapsInverse(double* v, int64_t n, const int64_t* piv, int64_t count)
+{
+    for (int64_t s = count - 1; s >= 0; --s) {
+        const int64_t p = piv[s];
+        if ((p < 0) || (p >= n) || (p == s)) {
+            continue;
+        }
+        const double t = v[s];
+        v[s] = v[p];
+        v[p] = t;
+    }
 }
 
 /// 由打包的 LU 因子拆出严格下三角 L（单位对角）与上三角 U
@@ -487,6 +523,217 @@ int XmTest_LinalgBand_Run(void)
          *   这是**实现缺陷**，不是本入口契约的一部分 ⇒ 属负责人裁定项，本单**不自行
          *   改判**、也不把该缺陷伪装成已通过。证据见 build/wave/W-N4d/REPORT.md §3
          *   与同目录 probe_band.cpp 的实测读数。 */
+    }
+
+    /* ── 锚点 12：带状回代的**换行路径**（确定性构造；28 篇 D-100 rev1 ③）──
+     *   **为什么必须配换行样本**：仓内既有的带状样本全是**严格对角占优**
+     *   ⇒ 带内主元恒等 ⇒ **换行路径从未被任何断言钉住**（W-N5a 实测：对角占优 ⇒
+     *   0 次换行；随机 ⇒ 4–9 次）⇒ 这条 `[STABLE]` 契约处于"从未被钉住"状态。
+     *   ★ 两个样本都是**确定性构造**（不许只靠随机）：
+     *     ① 一次换行（发生在 k = 1）⇒ 乘子被搬到 i−j = 2·kl > kl ⇒ **分解完好**
+     *        （`P·A = L·U`）但**前代必须覆盖 2·kl** ⇒ 解必须对（D-100 rev1 ①）；
+     *     ② 连锁换行 ⇒ 乘子越过扩展带窗口 2·kl ⇒ 分解会失真 ⇒ **必须显式失败**
+     *        （`XM_UNSUPPORTED`）⇒ 绝不产出错的分解（D-103）。 */
+    {
+        /* ① 一次换行（k = 1）：分解完好，但乘子落在 i−j = 2·kl ⇒ 前代漏项 */
+        const int64_t sn = 5;
+        const int64_t skl = 1;
+        const int64_t sku = 1;
+        const int64_t sw = BandWidth(skl, sku);
+        double sa[25];
+        for (int64_t i = 0; i < sn * sn; ++i) {
+            sa[i] = 0.0;
+        }
+        sa[(0 * sn) + 0] = 10.0;
+        sa[(0 * sn) + 1] = 1.0;
+        sa[(1 * sn) + 0] = 2.0; /* |A(1,0)| = 2 < |A(0,0)| = 10 ⇒ 第 0 步不换行 */
+        sa[(1 * sn) + 1] = 1.0;
+        sa[(2 * sn) + 1] = 5.0; /* 第 1 步：|A(2,1)| = 5 > |A(1,1)| ⇒ 换行到第 2 行 */
+        sa[(2 * sn) + 2] = 10.0;
+        sa[(2 * sn) + 3] = 1.0;
+        sa[(3 * sn) + 2] = 1.0;
+        sa[(3 * sn) + 3] = 10.0;
+        sa[(4 * sn) + 3] = 1.0;
+        sa[(4 * sn) + 4] = 10.0;
+        XmMatrixView sav;
+        XmLinalg_MakeRowMajorView(sa, sn, sn, &sav);
+        double sband[36];
+        for (int64_t i = 0; i < sn * sw; ++i) {
+            sband[i] = lt::kSentinel;
+        }
+        XmMatrixView sbandView;
+        XmLinalg_MakeRowMajorView(sband, sn, sw, &sbandView);
+        int64_t spivot[5];
+        for (int64_t i = 0; i < sn; ++i) {
+            spivot[i] = -4242;
+        }
+        XmLinalgBandLuResult sres = {};
+        sres.lu = sbandView;
+        sres.pivot = spivot;
+        double swork[128];
+        c.Status(XmLinalg_BandLuFactor(&sav, skl, sku, &opts, swork, &sres), XM_OK,
+                 "锚点 12：一次换行的样本上带状 LU 分解成功（分解完好）");
+        c.Check(spivot[1] == 2, "锚点 12：样本确实触发了换行（第 1 步与第 2 行交换）");
+
+        /* 分解完好性：‖P·A − L·U‖_inf（证明下面的求解断言是在"分解对"的前提下测的） */
+        double sl[25];
+        double su[25];
+        ReconstructBand(sbandView, sn, skl, sku, sl, su);
+        double spa[25];
+        for (int64_t i = 0; i < sn * sn; ++i) {
+            spa[i] = sa[i];
+        }
+        lt::ApplyRowSwaps(spa, sn, sn, spivot, sn);
+        double slu[25];
+        lt::Mul(sl, sn, sn, su, sn, slu);
+        double palu = 0.0;
+        for (int64_t i = 0; i < sn * sn; ++i) {
+            const double d = std::fabs(spa[i] - slu[i]);
+            if (d > palu) {
+                palu = d;
+            }
+        }
+        const double tolPalU =
+            64.0 * XM_REAL_EPSILON * lt::NormInf(sa, sn, sn) * static_cast<double>(sn);
+        c.Near("锚点 12：换行样本上分解仍成立 ‖P·A − L·U‖_inf <= 64·eps·‖A‖_inf·n", palu, 0.0,
+               tolPalU, "带状后向稳定界（常数按带内运算量取 64；与锚点 8 同口径）");
+
+        /* 乘子确实落在 i−j = 2·kl（> kl）⇒ 前代窗口必须覆盖它，否则解错 */
+        bool mulBeyondKl = false;
+        for (int64_t j = 0; j < sn; ++j) {
+            for (int64_t i = j + skl + 1; i < sn; ++i) {
+                if (!IsZeroVal(sl[(i * sn) + j])) {
+                    mulBeyondKl = true;
+                }
+            }
+        }
+        c.Check(mulBeyondKl, "锚点 12：换行后乘子确实落在 i−j = 2·kl（> kl）⇒ 前代必须覆盖它");
+
+        /* 回代：换行样本上的解必须满足原方程 */
+        double sb[5];
+        for (int64_t i = 0; i < sn; ++i) {
+            sb[i] = 1.0 + (0.75 * static_cast<double>(i));
+        }
+        XmMatrixView sbv;
+        XmLinalg_MakeRowMajorView(sb, sn, 1, &sbv);
+        double sx[5];
+        for (int64_t i = 0; i < sn; ++i) {
+            sx[i] = lt::kSentinel;
+        }
+        XmMatrixView sxv;
+        XmLinalg_MakeRowMajorView(sx, sn, 1, &sxv);
+        XmErrBound serr = {};
+        XmLinalgResidual sreported = {};
+        c.Status(XmLinalg_BandLuSolve(&sres, &sbv, &sxv, &serr, &sreported), XM_OK,
+                 "锚点 12：一次换行的样本上带状回代成功");
+        double saxb = 0.0;
+        double normX = 0.0;
+        for (int64_t i = 0; i < sn; ++i) {
+            double acc = 0.0;
+            for (int64_t k = 0; k < sn; ++k) {
+                acc += sa[(i * sn) + k] * sx[k];
+            }
+            const double d = std::fabs(acc - sb[i]);
+            if (d > saxb) {
+                saxb = d;
+            }
+            if (std::fabs(sx[i]) > normX) {
+                normX = std::fabs(sx[i]);
+            }
+        }
+        const double tolSolve = 64.0 * XM_REAL_EPSILON * lt::NormInf(sa, sn, sn) * normX;
+        c.Near("锚点 12：换行样本上 ‖A·x − b‖_inf <= 64·eps·‖A‖_inf·‖x‖_inf", saxb, 0.0, tolSolve,
+               "带状后向稳定界（常数取 64；带内主元搜索不改变回代的稳定性）");
+
+        /* 口径断言：自报残差必须等于**公开头声明**的 `b − P⁻¹·L·U·x`
+         * （独立稠密算法：z = U·x ⇒ y = L·z ⇒ 逆序施加行交换 ⇒ P⁻¹·L·U·x） */
+        double sz[5];
+        for (int64_t i = 0; i < sn; ++i) {
+            double acc = 0.0;
+            for (int64_t k = 0; k < sn; ++k) {
+                acc += su[(i * sn) + k] * sx[k];
+            }
+            sz[i] = acc;
+        }
+        double sly[5];
+        for (int64_t i = 0; i < sn; ++i) {
+            double acc = 0.0;
+            for (int64_t k = 0; k < sn; ++k) {
+                acc += sl[(i * sn) + k] * sz[k];
+            }
+            sly[i] = acc;
+        }
+        ApplyRowSwapsInverse(sly, sn, spivot, sn);
+        double expectRes = 0.0;
+        for (int64_t i = 0; i < sn; ++i) {
+            const double d = std::fabs(sb[i] - sly[i]);
+            if (d > expectRes) {
+                expectRes = d;
+            }
+        }
+        const double tolCaliber = 64.0 * XM_REAL_EPSILON *
+                                 (lt::NormInf(sa, sn, sn) * normX + lt::NormInf(sb, sn, 1));
+        c.Near("锚点 12：自报残差 == 公开头声明口径 ‖b − P⁻¹·L·U·x‖_inf", sreported.normInf,
+               expectRes, tolCaliber,
+               "两种独立实现的求和顺序不同 ⇒ 以标准后向稳定界 "
+               "64·eps·(‖A‖_inf·‖x‖_inf + ‖b‖_inf) 兜底（22 篇 §4：禁浮点 == 作逻辑判断）");
+
+        /* ② 连锁换行 ⇒ 乘子越过扩展带窗口 ⇒ 必须显式失败（D-103） */
+        const int64_t cn = 6;
+        const int64_t ckl = 1;
+        const int64_t cku = 1;
+        const int64_t cw = BandWidth(ckl, cku);
+        double ca[36];
+        for (int64_t i = 0; i < cn * cn; ++i) {
+            ca[i] = 0.0;
+        }
+        ca[(0 * cn) + 0] = 1.0;
+        ca[(1 * cn) + 0] = 3.0;
+        ca[(1 * cn) + 1] = 1.0;
+        ca[(1 * cn) + 2] = 1.0;
+        ca[(2 * cn) + 1] = 5.0;
+        ca[(2 * cn) + 2] = 1.0;
+        ca[(2 * cn) + 3] = 1.0;
+        ca[(3 * cn) + 2] = 1.0;
+        ca[(3 * cn) + 3] = 1.0;
+        ca[(3 * cn) + 4] = 1.0;
+        ca[(4 * cn) + 3] = 1.0;
+        ca[(4 * cn) + 4] = 1.0;
+        ca[(4 * cn) + 5] = 1.0;
+        ca[(5 * cn) + 4] = 1.0;
+        ca[(5 * cn) + 5] = 1.0;
+        XmMatrixView cav;
+        XmLinalg_MakeRowMajorView(ca, cn, cn, &cav);
+        double cband[36];
+        for (int64_t i = 0; i < cn * cw; ++i) {
+            cband[i] = lt::kSentinel;
+        }
+        XmMatrixView cbandView;
+        XmLinalg_MakeRowMajorView(cband, cn, cw, &cbandView);
+        int64_t cpivot[6];
+        for (int64_t i = 0; i < cn; ++i) {
+            cpivot[i] = -4242;
+        }
+        XmLinalgBandLuResult cres = {};
+        cres.lu = cbandView;
+        cres.pivot = cpivot;
+        double cwork[128];
+        c.Status(XmLinalg_BandLuFactor(&cav, ckl, cku, &opts, cwork, &cres), XM_UNSUPPORTED,
+                 "锚点 12：连锁换行使乘子越过扩展带窗口 ⇒ 显式失败（不产出错的分解）");
+        bool bandKept = true;
+        for (int64_t i = 0; i < cn * cw; ++i) {
+            if (!SameBits(cband[i], lt::kSentinel)) {
+                bandKept = false;
+            }
+        }
+        c.Check(bandKept, "锚点 12：显式失败路径不写带存储（失败不写出参）");
+        bool pivKept = true;
+        for (int64_t i = 0; i < cn; ++i) {
+            if (cpivot[i] != -4242) {
+                pivKept = false;
+            }
+        }
+        c.Check(pivKept, "锚点 12：显式失败路径不写主元数组（失败不写出参）");
     }
 
     return c.Report("LinalgBand");
