@@ -1241,7 +1241,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             binary = find_bench_binary(os.path.abspath(build_dir))
             if binary is None:
                 print("ERROR: 在 %s 下找不到基准可执行文件（xmath_bench）" % build_dir)
-                print("      提示：bench 目标默认 OFF ⇒ 需 -DXM_BUILD_BENCH=ON 构建")
+                print("      提示：bench 目标默认 OFF \u21d2 需 -DXM_BUILD_BENCH=ON 构建")
                 return EXIT_SKIP
             tmpdir = tempfile.TemporaryDirectory(prefix="xmath_benchgate_samples_")
             produced, errs = run_bench_samples(binary, max(1, args.samples), tmpdir.name)
