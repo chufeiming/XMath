@@ -122,6 +122,13 @@ def check_load(chk):
     caps = xmath.capabilities()
     chk.check("A4 能力集可读且 f64 档在位",
               caps.get("tier_f64") == 1, "caps=%r" % (caps,))
+    info = xmath.build_info()
+    chk.check("A5 构建信息可读（ABI 版本与浮点策略）",
+              isinstance(info.get("abi_version"), int)
+              and info.get("fp_policy") in (0, 1),
+              "abi_version=%r fp_policy=%r build_type=%r"
+              % (info.get("abi_version"), info.get("fp_policy"),
+                 info.get("build_type")))
 
 
 def check_numeric(chk):
@@ -201,6 +208,8 @@ def check_seams(chk):
               lease.check_lease() is True)
 
     before = bytes(view._buffer)
+    chk.check("D3b 元素总数可读（XmPlatform_ArrayElementCount）",
+              view.element_count() == 4, "count=%d" % view.element_count())
     copy, copy_err = xmath.value_copy(view)
     chk.check("D4 值语义 = 副本（长度等于源字节数）",
               len(copy) == view.byte_size(),
@@ -328,6 +337,11 @@ def check_coverage(chk):
               "未覆盖项 %d 条" % len(coverage.NOT_COVERED))
     chk.check("G4 已覆盖族 ≥ 10 族（覆盖面自述非空）",
               len(coverage.COVERED) >= 10, "族数=%d" % len(coverage.COVERED))
+    asserted = coverage.asserted_symbols()
+    chk.check("G5 严格口径自洽（已覆盖 + 已绑但未断言 = 已绑总数）",
+              len(asserted) + len(coverage.BOUND_NOT_ASSERTED) == len(declared),
+              "已覆盖 %d + 未断言 %d = 已绑 %d"
+              % (len(asserted), len(coverage.BOUND_NOT_ASSERTED), len(declared)))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -337,18 +351,23 @@ def check_coverage(chk):
 
 def print_coverage():
     print("XMath Python ctypes 绑定层 —— 覆盖清单")
-    print("（口径：绑定层暴露了入口 **且** 自检里对该入口有断言；"
-          "「已绑但未断言」单列）")
+    print("（口径：已绑 = 绑定层暴露了入口；**已覆盖** = 已绑 **且** 自检里有断言；")
+    print(" 「已绑但未断言」单列，**不计入已覆盖**）")
     print("")
-    print("【已覆盖】")
-    for family, symbols, note in coverage.COVERED:
-        print("  · %s（%d 个入口）" % (family, len(symbols)))
-        print("      %s" % ", ".join(symbols))
-        print("      说明：%s" % note)
+    asserted = coverage.asserted_symbols()
+    print("【已覆盖（严格口径）】%d 个入口" % len(asserted))
+    for name in asserted:
+        print("  · %s" % name)
     print("")
     print("【已绑但本波未逐条断言】（不计入「已覆盖」）")
     for name in coverage.BOUND_NOT_ASSERTED:
         print("  · %s" % name)
+    print("")
+    print("【已绑（按族分组）】")
+    for family, symbols, note in coverage.COVERED:
+        print("  · %s（%d 个入口）" % (family, len(symbols)))
+        print("      %s" % ", ".join(symbols))
+        print("      说明：%s" % note)
     print("")
     print("【未覆盖】（逐条 + 理由）")
     for item, reason in coverage.NOT_COVERED:

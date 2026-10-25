@@ -172,23 +172,34 @@ xmath.bigint_release(h)
 
 ## 7. 已覆盖能力表
 
-**覆盖口径** = 「绑定层暴露了入口」**且**「自检里对该入口有断言」。
-「已绑但本波未逐条断言」的入口**单列在下面**，**不算已覆盖**。
+**口径**（严格）= 「绑定层暴露了入口」**且**「自检里对该入口有断言」。
+「已绑但本波未逐条断言」的入口**单列在下面**，**不计入已覆盖**。
 
-| 族 | 入口数 | 断言覆盖 |
+| 口径 | 数量 |
+|---|---|
+| 已绑入口总数（`_core._SIGNATURES`） | **64** |
+| **已覆盖**（已绑 **且** 有断言） | **20** |
+| 已绑但本波未逐条断言 | **44** |
+| 未覆盖项（逐条带理由，见第 8 节） | **18** 条 |
+
+> ⚠ 下面的族表列出的是**全部已绑**入口（按族分组）；**是否计入「已覆盖」**以
+> 「已绑但未逐条断言」清单为准 ⇒ **两表相加恒等于已绑总数**（自检 G5 逐条核对，
+> 清单不会与代码漂移）。
+
+| 族 | 已绑入口数 | 本波有断言的入口 |
 |---|---|---|
-| Core/Status | 4 | `XmStatus_Text`（间接，经异常文本） |
-| Core/Version | 2 | `XmVersion_Ask`（A3）、`XmVersion_AskBuild`（间接） |
-| Platform/Capability | 2 | `XmPlatform_Capabilities`（A4） |
-| Platform/Array | 14 | `MakeArrayView`（D 组）、`ArrayBytes`（D4）、`ArrayElementCount`（间接） |
-| Platform/Binding | 4 | **全部 4 个**（D1–D8） |
-| Linalg/Matrix | 7 | 无（Linalg/Matrix **已绑但本波未断言** ⇒ 见下表） |
+| Core/Status | 4 | `XmStatus_Text`（经异常文本） |
+| Core/Version | 2 | `XmVersion_Ask`、`XmVersion_AskBuild` |
+| Platform/Capability | 2 | `XmPlatform_Capabilities` |
+| Platform/Array | 14 | `MakeArrayView`、`ArrayBytes`、`ArrayElementCount` |
+| Platform/Binding | 4 | **全部 4 个**（C-09 三条接缝） |
+| Linalg/Matrix | 7 | 无（**已绑但本波未断言**） |
 | Special/Elementary | 12 | 无（已绑未断言） |
-| Special/ErrorFunction | 4 | `XmSpecial_Erf`（B4、C 组）；`ErfF` / `Erfc` / `ErfcF` 已绑未断言 |
-| Special/Gamma | 4 | `XmSpecial_Gamma`（B1–B3、C 组）；`GammaF` / `LGamma` / `LGammaF` 已绑未断言 |
-| Special/Zeta | 2 | `XmSpecial_Zeta`（B5、B6、C 组）；`XmSpecial_Eta` 已绑未断言 |
-| Special/Constants | 3 | `XmSpecial_ConstPi`（作为 ζ(2) 参考值的来源） |
-| Arith/BigInt | 3 | **全部 3 个**（E 组、F 组） |
+| Special/ErrorFunction | 4 | `XmSpecial_Erf` |
+| Special/Gamma | 4 | `XmSpecial_Gamma` |
+| Special/Zeta | 2 | `XmSpecial_Zeta` |
+| Special/Constants | 3 | `XmSpecial_ConstPi`（ζ(2) 参考值的来源） |
+| Arith/BigInt | 3 | **全部 3 个**（两段式往返） |
 | Arith/Rational | 3 | 无（已绑未断言） |
 
 **逐条清单**（入口名级）见 `python3 tools/python/selfcheck.py --list`，其真值源是

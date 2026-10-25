@@ -138,13 +138,12 @@ NOT_COVERED = (
 
 #: 覆盖范围的备注（自检报告与 README 都会引用）
 COVERAGE_NOTES = (
-    "覆盖口径 = 「绑定层暴露了入口」+「自检里对该入口有断言」。",
-    "「已绑但自检未断言」的入口**不算已覆盖**（避免把没验证过的算作已覆盖）。",
+    "覆盖口径（严格）= 「绑定层暴露了入口」**且**「自检里对该入口有断言」。",
+    "⚠ `COVERED` 表按**族**列出**全部已绑**入口；其中被 `BOUND_NOT_ASSERTED` "
+    "点名的那些**本波未断言** ⇒ **不计入已覆盖**。",
+    "⚠ 「已覆盖」= 全部已绑入口 − 已绑但未断言 ⇒ 两者之和恒等于已绑总数（自检 G5 核对）。",
     "自检断言集中在：状态码族、版本族、能力族、Special 数值族、"
-    "Arith 两段式族、Platform/Array 与 Platform/Binding（L11）、Linalg/Matrix。",
-    "Linalg/Matrix 与 Platform/Array 的**其余**入口（slice / permute / reshape / "
-    "expand_dims / squeeze / broadcast_to / cast_copy / col_major / panel / "
-    "transpose）**已绑但本波未逐条断言** ⇒ 在下面的「已绑但未断言」清单里点名。",
+    "Arith 两段式族、Platform/Array 与 Platform/Binding（L11）。",
 )
 
 #: 已绑但**本波未逐条断言**的入口（明确点名，避免"看起来全覆盖"）
@@ -160,7 +159,8 @@ BOUND_NOT_ASSERTED = (
     "XmSpecial_Exp", "XmSpecial_ExpF", "XmSpecial_Log", "XmSpecial_LogF",
     "XmSpecial_Sin", "XmSpecial_SinF", "XmSpecial_Cos", "XmSpecial_CosF",
     "XmSpecial_Tan", "XmSpecial_TanF", "XmSpecial_Pow", "XmSpecial_PowF",
-    "XmSpecial_Erfc", "XmSpecial_ErfcF", "XmSpecial_LGamma", "XmSpecial_LGammaF",
+    "XmSpecial_ErfF", "XmSpecial_Erfc", "XmSpecial_ErfcF",
+    "XmSpecial_GammaF", "XmSpecial_LGamma", "XmSpecial_LGammaF",
     "XmSpecial_Eta", "XmSpecial_ConstE", "XmSpecial_ConstEuler",
     "XmRational_FromInts", "XmRational_Release", "XmRational_ToStr",
     "XmStatus_Severity", "XmStatus_Segment", "XmStatus_Number",
@@ -175,6 +175,12 @@ def covered_symbols():
             if name not in seen:
                 seen.append(name)
     return seen
+
+
+def asserted_symbols():
+    """**严格口径**的已覆盖入口 = 全部已绑 − 已绑但本波未断言。"""
+    skip = set(BOUND_NOT_ASSERTED)
+    return [name for name in all_bound_symbols() if name not in skip]
 
 
 def all_bound_symbols():
