@@ -13,7 +13,12 @@
  *
  *      **exp / log / sin / cos 走正确舍入档（11 篇 §4.15 的 RLIBM 范式）**：逼近
  *      的是"正确舍入结果"而非真值，实现上采用**双双精度**内核（hi+lo 约 106 位）
- *      + 足够高次的 Taylor/级数，使逼近残差 < 2^-30 ⇒ 跨舍入中点的概率 < 2^-14，
+ *      + 足够高次的 Taylor/级数。**内核逼近残差（实测口径，见
+ *      `src/Special/Elementary/Internal/XmI_Elementary.hpp` 各核的 @return）**：
+ *      exp 核 <= 2^-99、log 核 <= 2^-104、sin/cos 核 <= 2^-100（相对；sin/cos
+ *      另给绝对 <= 2^-100）⇒ f32 档的「跨舍入中点概率」<= 2^-75 ~ 2^-80
+ *      ⇒ 「0.5·ulp(值)」的自报界**可由该声明推出**（此前文档写的是 2^-30，
+ *      按中点间距 2^-24 只能推出 2^-6 ⇒ **不可证**；该算式已订正）。
  *      断言形态是"与 MPFR 正确舍入结果**逐位相等**"而非"误差 <= 1 ulp"。
  *
  *      **其余函数走族级 ULP 档**（11 篇 §2.1 的"族级默认档：良态特殊函数 2–8
@@ -24,8 +29,22 @@
  *      结果接近中点时需要 > 1200 位中间精度，本批未实现该路径 ⇒ 偏差已登记）。
  *
  *      **f32 与 f64 两档同源**（03 篇 §8 范式 6）：两档由**同一份模板实例化**
- *      产生，切换点与定义域判定逐条同构，只有精度目标不同；f32 档的最终舍入是
- *      **单次**舍入（不从 f64 结果二次舍入而来，否则全域有约 8 个点错舍入）。
+ *      产生，切换点与定义域判定逐条同构，只有精度目标不同；**正确舍入档**
+ *      （exp / log / sin / cos 及其 f32 档）的最终舍入是**单次**舍入（不经 f64
+ *      结果二次舍入而来，否则全域有约 8 个点错舍入）。
+ *      ⚠ **2026-10-25 登记（X 类残留扫描，W-N5c）**：上述"单次舍入"**只对正确
+ *      舍入档成立**。**族级 ULP 档**（tan / asin / acos / atan / atan2 / sinh /
+ *      cosh / tanh / pow）的 f32 档是**从 f64 中间结果二次舍入**而来（实现侧
+ *      5 处 `static_cast<float>(double)`：`SinCos.cpp:116` / `:192`、
+ *      `Hyperbolic.cpp:70`、`Pow.cpp:164`、`Ortho.cpp:419`）⇒ 该带的 f32 结果
+ *      相对真值有约 **2^-29** 概率的错舍入 ⇒ 但它们的误差界是**族级 2–8 ULP**
+ *      ⇒ **不构成界违反** ⇒ 本头此前的全文件口径表述**过宽**，此处**按档位收窄**
+ *      （**纯注释变更 ⇒ ABI 零漂移**）。处置建议见交付报告的「需负责人处置」节。
+ *      ⚠ **2026-10-25 登记（诚实登记，AGENTS.md §2 第 5 条）**：f32 档的取整曾
+ *      **恒偏小 1 ulp**（方向判据误用 `sign(a.lo)`，W-N5b 取证：端到端公共 f32
+ *      入口 1484/3003 点错、自报界被突破 1484 点）⇒ 本头此前承诺的"单次舍入"
+ *      **在修好前未落地**；现已修复（W-N5c），并实测升级为**正确舍入**
+ *      （与 MPFR 256 位参照逐位相同，样本集见 11 篇 §4.15 与交付报告）。
  *      `long double` 档按 Q-04 **暂不公开**为独立 ABI 入口。
  *
  *      **`XM_NUMERIC` 只在**实际可达**处登记（2026-10-24 rev2）：本文件逐条判读
@@ -60,6 +79,23 @@
  *                      Tan 两档另记为**存疑**）⇒ **不补**（见"说明"段；实测
  *                      216 万条记录零命中）⇒ **纯注释变更 ⇒ 公共 API 签名与 ABI
  *                      零漂移**。
+ *      2026-10-25  rev3  **同步 f32 档取整语义的实测升级**（W-N5c）：f32 档的
+ *                      最终舍入由"单次舍入"（修好前**恒偏小 1 ulp** ⇒ 该承诺在
+ *                      修好前**未落地**，此处如实登记）升级为**正确舍入**（实测与
+ *                      MPFR 256 位参照逐位相同）；并把"说明"段的内核逼近残差
+ *                      2^-30 / 跨中点概率 2^-14 订正为**实测口径** 2^-99 ~ 2^-100 /
+ *                      2^-75 ~ 2^-80（原算式与"中点间距 2^-24 相对"不自洽 ⇒
+ *                      「0.5·ulp」的自报界在旧声明下**不可证**）⇒ **纯注释变更
+ *                      ⇒ 公共 API 签名与 ABI 零漂移**（@retval 码集**未变**：
+ *                      本批未新增任何失败码）。
+ *      2026-10-25  rev4  **收窄"单次舍入"的承诺面**（W-N5c 的 X 类残留扫描）：该句
+ *                      原为**全文件口径**，但**族级 ULP 档**（tan / asin / acos /
+ *                      atan / atan2 / sinh / cosh / tanh / pow）的 f32 档是**从 f64
+ *                      中间结果二次舍入**而来（实现侧 5 处 `static_cast<float>(double)`）
+ *                      ⇒ 该带的 f32 结果相对真值有约 2^-29 概率的错舍入 ⇒ 但其误差界
+ *                      是**族级 2–8 ULP** ⇒ **不构成界违反** ⇒ 现**按档位收窄**为
+ *                      "正确舍入档成立" ⇒ **纯注释变更 ⇒ 公共 API 签名与 ABI 零漂移**
+ *                      （@retval 码集未变）。
  *============================================================================*/
 #ifndef XMATH_SPECIAL_ELEMENTARY_H
 #define XMATH_SPECIAL_ELEMENTARY_H
@@ -98,7 +134,8 @@ XmStatus XmSpecial_Exp(double x, double* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
  * @retval XM_NUMERIC   结果溢出（f32 档上限约 88.7）。
- * @note f32 档的最终舍入是**单次舍入**（不由 f64 结果二次舍入而来）。
+ * @note f32 档的最终舍入是**单次舍入**（不由 f64 结果二次舍入而来）；自 2026-10-25
+ *       起实测为**正确舍入**（与 MPFR 256 位参照逐位相同）。
  * @see XmSpecial_Exp
  */
 XmStatus XmSpecial_ExpF(float x, float* value, XmErrBound* err);
@@ -127,6 +164,8 @@ XmStatus XmSpecial_Log(double x, double* value, XmErrBound* err);
  * @retval XM_OK        求值成功。
  * @retval XM_BAD_PARAM value / err 为空指针，或 x 为 NaN。
  * @retval XM_DOMAIN     x <= 0。
+ * @note f32 档的最终舍入是**单次舍入**（不由 f64 结果二次舍入而来）；自 2026-10-25
+ *       起实测为**正确舍入**（与 MPFR 256 位参照逐位相同）。
  * @see XmSpecial_Log
  */
 XmStatus XmSpecial_LogF(float x, float* value, XmErrBound* err);
@@ -157,6 +196,12 @@ XmStatus XmSpecial_Sin(double x, double* value, XmErrBound* err);
  * @retval XM_OK           求值成功。
  * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
  * @retval XM_UNSUPPORTED  |x| > 2^60。
+ * @warning ⚠ **已登记的既有缺口（2026-10-25，W-N5c）**：自变量归约的有效域是
+ *          **|x| <= 2^53**（`q = round(x·2/π)` 必须是可精确表示的整数）；
+ *          `2^53 < |x| <= 2^60` 时实现**仍返回 XM_OK 但结果失真**（实测：f64 档
+ *          sin(2e17) 偏 3.3e4 ulp、sin(1e18) 得 7.76e17（真值 −0.993）；f32 档
+ *          SinF(5e17f) 得 1.67e9（真值 −0.109））⇒ 该带的**结果未定义**。
+ *          本批**只登记不改契约**（`@retval` 码集未变），处置建议见 11 篇与交付报告。
  * @see XmSpecial_Sin
  */
 XmStatus XmSpecial_SinF(float x, float* value, XmErrBound* err);
@@ -171,6 +216,12 @@ XmStatus XmSpecial_SinF(float x, float* value, XmErrBound* err);
  * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
  * @retval XM_UNSUPPORTED  |x| > 2^60。
  * @note 误差界为 |真值 - 值| <= 0.5·ulp(值)（**正确舍入**）。
+ * @warning ⚠ **已登记的既有缺口（2026-10-25，W-N5c）**：自变量归约的有效域是
+ *          **|x| <= 2^53**（`q = round(x·2/π)` 必须是可精确表示的整数）；
+ *          `2^53 < |x| <= 2^60` 时实现**仍返回 XM_OK 但结果失真**（实测：f64 档
+ *          sin(2e17) 偏 3.3e4 ulp、sin(1e18) 得 7.76e17（真值 −0.993）；f32 档
+ *          SinF(5e17f) 得 1.67e9（真值 −0.109））⇒ 该带的**结果未定义**。
+ *          本批**只登记不改契约**（`@retval` 码集未变），处置建议见 11 篇与交付报告。
  * @see XmSpecial_Sin
  */
 XmStatus XmSpecial_Cos(double x, double* value, XmErrBound* err);
@@ -184,6 +235,10 @@ XmStatus XmSpecial_Cos(double x, double* value, XmErrBound* err);
  * @retval XM_OK           求值成功。
  * @retval XM_BAD_PARAM    value / err 为空指针，或 x 为 NaN。
  * @retval XM_UNSUPPORTED  |x| > 2^60。
+ * @warning ⚠ **已登记的既有缺口（2026-10-25，W-N5c）**：自变量归约的有效域是
+ *          **|x| <= 2^53**（`q = round(x·2/π)` 必须是可精确表示的整数）；
+ *          `2^53 < |x| <= 2^60` 时实现**仍返回 XM_OK 但结果失真** ⇒ 该带的
+ *          **结果未定义**。本批**只登记不改契约**（`@retval` 码集未变）。
  * @see XmSpecial_Cos
  */
 XmStatus XmSpecial_CosF(float x, float* value, XmErrBound* err);

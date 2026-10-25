@@ -116,15 +116,25 @@ XmStatus GammaImpl(T x, T* value, XmErrBound* err)
             return XM_NUMERIC;
         }
         *value = v;
-        if (n <= 19) {
-            /* (n−1)! <= 18! < 2^53 ⇒ double 精确表示 ⇒ 真精确 */
-            err->abs = 0.0;
-            err->rel = 0.0;
-        } else {
-            /* 阶乘已超 53 位：DD 精确 ⇒ 结果是正确舍入值 */
-            if constexpr (std::is_same_v<T, float>) {
-                *err = ErrBoundRoundedFloat(v);
+        if constexpr (std::is_same_v<T, float>) {
+            /* f32 档的"真精确"门槛是 **24 位**而不是 53 位：10! = 3628800 < 2^24
+             * 可被 float 精确表示，11! = 39916800 > 2^24 ⇒ n <= 11 才真精确；
+             * n >= 12 的结果是**正确舍入**值（误差 <= 0.5·ulp32）。
+             * ⚠ 旧版对 f32 档也填 {0, 0} ⇒ 那是用 0 冒充"精确"（03 篇 §3.1：
+             * "上界为 0 的充要条件是可判定为精确"）。 */
+            if (n <= 11) {
+                err->abs = 0.0;
+                err->rel = 0.0;
             } else {
+                *err = ErrBoundRoundedFloat(v);
+            }
+        } else {
+            if (n <= 19) {
+                /* (n−1)! <= 18! < 2^53 ⇒ double 精确表示 ⇒ 真精确 */
+                err->abs = 0.0;
+                err->rel = 0.0;
+            } else {
+                /* 阶乘已超 53 位：DD 精确 ⇒ 结果是正确舍入值 */
                 *err = ErrBoundRounded(static_cast<double>(v));
             }
         }
@@ -153,6 +163,14 @@ XmStatus GammaImpl(T x, T* value, XmErrBound* err)
     const double cond = std::fabs(xd) * kUnitRoundoff * amp;
     err->abs = absVal * (cond + kRoundingSlack * kUnitRoundoff);
     err->rel = kRoundingSlack * kUnitRoundoff;
+    if constexpr (std::is_same_v<T, float>) {
+        /* f32 档的**末位舍入**必须显式计入：rel 分量是 f64 口径的 8u，对 f32 值
+         * 而言比 0.5·ulp32 小约 2^24 倍 ⇒ 不补这一项，有效上界（D-22 的
+         * max(abs, rel·|value|)）会**小于实际误差** ⇒ f32 档的自报界不成立。
+         * ⚠ f64 档不需要这一项：rel = 8u 对 f64 值给出的 8u·|value| 已是
+         * 0.5·ulp64(value) 的 8 倍 ⇒ 末位舍入已被 rel 项覆盖。 */
+        err->abs += xm::special::UlpSizeFloat(v) * 0.5;
+    }
     return XM_OK;
 }
 

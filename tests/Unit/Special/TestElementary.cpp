@@ -36,6 +36,14 @@
  *                      契约"的**可判定**断言（误差界的 ulp 尺度、成功时恒写入
  *                      err、失败不写 value 与 err）⇒ **只改测试 ⇒ 公共 API 签名
  *                      与 ABI 零漂移**。
+ *      2026-10-25  rev3  **补 f32 档取整的回归锚**（W-N5c）：① **白盒**断言
+ *                      `DdToFloat` 的 13 条**已知答案**（正数 / 负数 / 恰在 f32
+ *                      中点 / 平局取偶 / 次正规数边界 / 溢出到 inf 边界；其中
+ *                      K3 / K4 / K7 三条在旧实现上必红 ⇒ 旧实现恒偏小 1 ulp）；
+ *                      ② **黑盒**断言 4 个公共 f32 入口的逐位已知答案（期望位
+ *                      模式由 MPFR 256 位**直接**舍入到 float 算出）；③ 断言
+ *                      f32 档的自报界**含末位舍入项**（abs >= 0.5·ulp32）。
+ *                      **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -43,7 +51,11 @@
 #include "XMath/Core/Status.h"
 #include "XMath/Special/Elementary.h"
 
+#include "Special/Elementary/Internal/XmI_Elementary.hpp"
+
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -672,6 +684,159 @@ void RunErrBoundSemantics(xmt::Case& c)
             "误差界非零（除非结果可判定为精确）");
 }
 
+/* ───────────────────────────────────────────────────────────────────────────
+ * f32 档的取整回归（W-N5c）
+ * -------------------------------------------------------------------------- */
+
+/// float 的位模式（逐位比较；**不用**浮点 == 作逻辑判断：22 篇 §4）
+uint32_t FloatBits(float f)
+{
+    uint32_t b = 0;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+/// f32 档的半个 ulp（末位舍入项的尺度）
+double HalfUlpF32(float f)
+{
+    if (f == 0.0f) {
+        return static_cast<double>(std::numeric_limits<float>::denorm_min()) * 0.5;
+    }
+    int e = 0;
+    std::frexp(f, &e);
+    return std::ldexp(1.0, e - 25);
+}
+
+/// **DD 取整器的已知答案**（白盒：直接调用私有的 `DdToFloat`）
+/// @note 这组断言是 `DdToFloat` 的**回归锚**：旧版在 `a.lo < 0` 时**同时**选错
+///       候选邻居并把"上侧 / 下侧"的返回语义写反 ⇒ 结果恒偏小 1 ulp（K3 / K4 /
+///       K7 三条在修好前必红）。期望值逐条**解析可判**（正数 / 负数 / 恰在 f32
+///       中点 / 平局取偶 / 次正规数边界 / 溢出到 inf 边界）。
+/// @note 期望位模式与 MPFR 256 位参照逐条一致（见交付报告的量具自证表）。
+void RunDdRoundKnownAnswers(xmt::Case& c)
+{
+    using xm::special::Dd;
+    using xm::special::DdToFloat;
+
+    const double mid1 = 1.0 + std::ldexp(1.0, -24);  /* 1.0f 与其上邻居的中点 */
+    const double fltMax = static_cast<double>(std::numeric_limits<float>::max());
+    const double overMid = std::ldexp(1.0, 128) - std::ldexp(1.0, 103);  /* 溢出中点 */
+    const double denorm = static_cast<double>(std::numeric_limits<float>::denorm_min());
+
+    struct Case32 {
+        const char* name;
+        Dd a;
+        uint32_t expect;
+    };
+    const Case32 kCases[] = {
+        {"K1  lo=0（hi 已是 float）", Dd{1.0, 0.0}, 0x3F800000u},
+        {"K2  正微扰 +2^-60", Dd{1.0, std::ldexp(1.0, -60)}, 0x3F800000u},
+        {"K3  负微扰 -2^-60（旧版恒偏小 1 ulp）", Dd{1.0, -std::ldexp(1.0, -60)}, 0x3F800000u},
+        {"K4  负值 -（1+2^-60）（旧版恒偏小 1 ulp）", Dd{-1.0, -std::ldexp(1.0, -60)}, 0xBF800000u},
+        {"K5  恰在中点（平局取偶 ⇒ 偶邻居）", Dd{mid1, 0.0}, 0x3F800000u},
+        {"K6  中点 + 正微扰（越过中点 ⇒ 上邻居）", Dd{mid1, std::ldexp(1.0, -60)}, 0x3F800001u},
+        {"K7  中点 - 负微扰（旧版恒偏小 1 ulp）", Dd{mid1, -std::ldexp(1.0, -60)}, 0x3F800000u},
+        {"K8  次正规边界（最小次正规数）", Dd{denorm, 0.0}, 0x00000001u},
+        {"K9  次正规中点（平局取偶 ⇒ 0）", Dd{denorm * 0.5, 0.0}, 0x00000000u},
+        {"K10 次正规中点 + 正微扰（⇒ 1 格次正规）", Dd{denorm * 0.5, denorm * 1.0e-3}, 0x00000001u},
+        {"K11 溢出边界（FLT_MAX 本身）", Dd{fltMax, 0.0}, 0x7F7FFFFFu},
+        {"K12 溢出中点（平局取偶 ⇒ +inf）", Dd{overMid, 0.0}, 0x7F800000u},
+        {"K13 大自变量 2^60（hi 已是 float）", Dd{std::ldexp(1.0, 60), 0.0}, 0x5D800000u},
+    };
+    const int n = static_cast<int>(sizeof kCases / sizeof kCases[0]);
+    for (int i = 0; i < n; ++i) {
+        const float got = DdToFloat(kCases[i].a);
+        c.Check(FloatBits(got) == kCases[i].expect, kCases[i].name);
+    }
+}
+
+/// **公共 f32 入口的逐位已知答案**（黑盒：经公共 API）
+/// @note 期望位模式由 MPFR 4.2.2 @ 256 位**直接**舍入到 float 算出（2026-10-25
+///       实测；原始读数见交付报告）⇒ 与 MPFR 参照对账套件
+///       （`tests/Unit/Special/Reference/TestSpecialRef.cpp` 的 f32 档段）互为
+///       独立锚点：本套件**不依赖 MPFR**（主测试二进制零外部依赖）。
+void RunF32KnownAnswers(xmt::Case& c)
+{
+    struct Item {
+        const char* name;
+        float x;
+        uint32_t expect;
+    };
+    const Item kSin[] = {
+        {"sin(0.5f)", 0.5f, 0x3EF57744u}, {"sin(-0.5f)", -0.5f, 0xBEF57744u},
+        {"sin(0.25f)", 0.25f, 0x3E7D5777u}, {"sin(1.0f)", 1.0f, 0x3F576AA4u},
+        {"sin(-1.0f)", -1.0f, 0xBF576AA4u}, {"sin(0.1f)", 0.1f, 0x3DCC7577u},
+        {"sin(3.0f)", 3.0f, 0x3E1081C3u},
+    };
+    for (const Item& it : kSin) {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_SinF(it.x, &v, &eb), XM_OK, "SinF 正常点成功");
+        c.Check(FloatBits(v) == it.expect, it.name);
+    }
+    const Item kCos[] = {
+        {"cos(0.5f)", 0.5f, 0x3F60A940u}, {"cos(-0.5f)", -0.5f, 0x3F60A940u},
+        {"cos(0.25f)", 0.25f, 0x3F780AA5u}, {"cos(1.0f)", 1.0f, 0x3F0A5140u},
+        {"cos(0.1f)", 0.1f, 0x3F7EB898u}, {"cos(3.0f)", 3.0f, 0xBF7D7026u},
+    };
+    for (const Item& it : kCos) {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_CosF(it.x, &v, &eb), XM_OK, "CosF 正常点成功");
+        c.Check(FloatBits(v) == it.expect, it.name);
+    }
+    const Item kExp[] = {
+        {"exp(0.5f)", 0.5f, 0x3FD3094Cu}, {"exp(-0.5f)", -0.5f, 0x3F1B4598u},
+        {"exp(0.25f)", 0.25f, 0x3FA45AF2u}, {"exp(1.0f)", 1.0f, 0x402DF854u},
+        {"exp(-1.0f)", -1.0f, 0x3EBC5AB2u}, {"exp(0.1f)", 0.1f, 0x3F8D763Eu},
+        {"exp(3.0f)", 3.0f, 0x41A0AF2Eu}, {"exp(-3.0f)", -3.0f, 0x3D4BED86u},
+    };
+    for (const Item& it : kExp) {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_ExpF(it.x, &v, &eb), XM_OK, "ExpF 正常点成功");
+        c.Check(FloatBits(v) == it.expect, it.name);
+    }
+    const Item kLog[] = {
+        {"log(0.5f)", 0.5f, 0xBF317218u}, {"log(0.25f)", 0.25f, 0xBFB17218u},
+        {"log(1.0f)", 1.0f, 0x00000000u}, {"log(0.1f)", 0.1f, 0xC0135D8Eu},
+        {"log(3.0f)", 3.0f, 0x3F8C9F54u},
+    };
+    for (const Item& it : kLog) {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_LogF(it.x, &v, &eb), XM_OK, "LogF 正常点成功");
+        c.Check(FloatBits(v) == it.expect, it.name);
+    }
+}
+
+/// f32 档的**末位舍入项必须计入自报界**（结构不变量）
+/// @note D-22 的有效上界 = max(abs, rel·|value|)；f32 档的 rel 分量是 f64 口径的
+///       量级（比 0.5·ulp32 小约 2^24 倍）⇒ **末位舍入项必须出现在 abs 分量里**，
+///       否则有效上界会小于实际误差。
+void RunF32ErrBoundCoversRounding(xmt::Case& c)
+{
+    /* ⚠ 样本域避开 f32 档的溢出门限（exp 的 f32 上限约 88.7 ⇒ 1000 会溢出）
+     * 与 log 的定义域（x > 0） */
+    const float xs[] = {0.5f, -0.5f, 1.0f, 3.0f, 10.0f};
+    const int n = static_cast<int>(sizeof xs / sizeof xs[0]);
+    for (int i = 0; i < n; ++i) {
+        const float x = xs[i];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_SinF(x, &v, &eb), XM_OK, "SinF 正常点成功");
+        c.Check(eb.abs >= HalfUlpF32(v), "SinF 的自报界含末位舍入项");
+        c.Status(XmSpecial_CosF(x, &v, &eb), XM_OK, "CosF 正常点成功");
+        c.Check(eb.abs >= HalfUlpF32(v), "CosF 的自报界含末位舍入项");
+        c.Status(XmSpecial_ExpF(x, &v, &eb), XM_OK, "ExpF 正常点成功");
+        c.Check(eb.abs >= HalfUlpF32(v), "ExpF 的自报界含末位舍入项");
+        if (x > 0.0f) {
+            c.Status(XmSpecial_LogF(x, &v, &eb), XM_OK, "LogF 正常点成功");
+            c.Check(eb.abs >= HalfUlpF32(v), "LogF 的自报界含末位舍入项");
+        }
+    }
+}
+
 } /* namespace */
 
 int XmTest_SpecialElementary_Run(void)
@@ -683,5 +848,8 @@ int XmTest_SpecialElementary_Run(void)
     RunCounterExample(c);
     RunReproducibility(c);
     RunErrBoundSemantics(c);
+    RunDdRoundKnownAnswers(c);
+    RunF32KnownAnswers(c);
+    RunF32ErrBoundCoversRounding(c);
     return c.Report("SpecialElementary");
 }

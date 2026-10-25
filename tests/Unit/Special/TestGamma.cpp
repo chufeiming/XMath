@@ -39,6 +39,13 @@
  *                      `XM_NUMERIC` ⇒ 并补"失败不写 value 与 err"（`Gamma.h:549`
  *                      明文）与"成功时恒写入 err"⇒ **只改测试 ⇒ 公共 API 签名与
  *                      ABI 零漂移**。
+ *      2026-10-25  rev3  **补 f32 档的取整与自报界回归锚**（W-N5c）：① 三个 f32
+ *                      入口的**逐位已知答案**（期望位模式由 MPFR 256 位直接舍入到
+ *                      float 算出）；② **末位舍入项必须计入自报界**（abs >=
+ *                      0.5·ulp32）—— 这条正是 `LGammaF` / `GammaIncF` / `GammaF`
+ *                      此前真实存在的缺口；③ f32 档的"真精确"门槛是 24 位
+ *                      （n <= 11 精确，n >= 12 必须是正确舍入值）。**只改测试 ⇒
+ *                      公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -47,12 +54,51 @@
 #include "XMath/Special/Gamma.h"
 
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace {
 
 /// 哨兵值：用于验证"失败路径不写出参"（22 篇 §3.1）
 constexpr double kSentinel = -98765.4321;
+
+/// float 的位模式（逐位比较；**不用**浮点 == 作逻辑判断：22 篇 §4）
+uint32_t FloatBits(float f)
+{
+    uint32_t b = 0;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+/// f32 档的半个 ulp（末位舍入项的尺度）
+double HalfUlpF32(float f)
+{
+    if (f == 0.0f) {
+        return static_cast<double>(std::numeric_limits<float>::denorm_min()) * 0.5;
+    }
+    int e = 0;
+    std::frexp(f, &e);
+    return std::ldexp(1.0, e - 25);
+}
+
+/// x 是否是**整数**（有界零判定：trunc 精确 ⇒ 整数的差恰为 0；22 篇 §4 的
+/// 「判零必须走有界判定」在此以 eps = 0 表达"结构性的精确整数"）
+bool IsIntegralArg(double x)
+{
+    return std::fabs(x - std::trunc(x)) <= 0.0;
+}
+
+/// x 是否落在 Γ 的 f32 档"真精确"区间（整数 1..11 ⇒ (n−1)! 可被 float 精确表示）
+/// @note 该区间的误差界**合法地**是 {0, 0}（真精确，不是"用 0 冒充精确"）；
+///       区间外（一般路径与 n >= 12）必须含末位舍入项。
+bool IsExactFactorialArgF32(double x)
+{
+    if ((x < 1.0) || (x > 11.0)) {
+        return false;
+    }
+    return IsIntegralArg(x);
+}
 
 /// 可复现的伪随机点（splitmix64）
 double NextPoint(uint64_t* state, double lo, double hi)
@@ -380,6 +426,80 @@ void RunErrBoundSemantics(xmt::Case& c)
     c.Check(eb.abs >= 0.0 && eb.rel >= 0.0, "误差界的两个分量皆非负");
 }
 
+/// f32 档的取整回归与自报界口径（W-N5c）
+/// @note ① **逐位已知答案**（期望位模式由 MPFR 4.2.2 @ 256 位**直接**舍入到
+///       float 算出，2026-10-25 实测；原始读数见交付报告）；
+///       ② **末位舍入项必须计入自报界**（D-22 的有效上界 = max(abs, rel·|value|)；
+///       f32 档的 rel 分量是 f64 口径的 8u，比 0.5·ulp32 小约 2^24 倍 ⇒ 不补
+///       这一项，有效上界就**小于实际误差** ⇒ 这是 `LGammaF` / `GammaIncF`
+///       此前真实存在的缺口）；
+///       ③ f32 档的"真精确"门槛是 **24 位**（10! < 2^24 <= 11!）⇒ n <= 11 才是
+///       真精确，n >= 12 必须是**正确舍入**值（**不得**填 {0, 0}：那是用 0 冒充
+///       精确，03 篇 §3.1）。
+void RunF32RoundingAndBounds(xmt::Case& c)
+{
+    struct Item {
+        const char* name;
+        float x;
+        uint32_t expect;
+    };
+    const Item kGamma[] = {
+        {"GammaF(0.5f)", 0.5f, 0x3FE2DFC5u},  {"GammaF(-0.5f)", -0.5f, 0xC062DFC5u},
+        {"GammaF(0.25f)", 0.25f, 0x406809FEu}, {"GammaF(1.0f)", 1.0f, 0x3F800000u},
+        {"GammaF(0.1f)", 0.1f, 0x41183754u},   {"GammaF(3.0f)", 3.0f, 0x40000000u},
+        {"GammaF(12.5f)", 12.5f, 0x4D028106u},
+    };
+    for (const Item& it : kGamma) {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_GammaF(it.x, &v, &eb), XM_OK, "GammaF 正常点成功");
+        c.Check(FloatBits(v) == it.expect, it.name);
+        if (!IsExactFactorialArgF32(static_cast<double>(it.x))) {
+            c.Check(eb.abs >= HalfUlpF32(v), "GammaF 的自报界含末位舍入项");
+        }
+    }
+    const Item kLGamma[] = {
+        {"LGammaF(0.5f)", 0.5f, 0x3F128682u},   {"LGammaF(-0.5f)", -0.5f, 0x3FA1FC4Du},
+        {"LGammaF(0.25f)", 0.25f, 0x3FA4DDECu}, {"LGammaF(1.0f)", 1.0f, 0x00000000u},
+        {"LGammaF(0.1f)", 0.1f, 0x40102C72u},   {"LGammaF(3.0f)", 3.0f, 0x3F317218u},
+        {"LGammaF(12.5f)", 12.5f, 0x4195DFF2u},
+    };
+    for (const Item& it : kLGamma) {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_LGammaF(it.x, &v, &eb), XM_OK, "LGammaF 正常点成功");
+        c.Check(FloatBits(v) == it.expect, it.name);
+        c.Check(eb.abs >= HalfUlpF32(v), "LGammaF 的自报界含末位舍入项");
+    }
+    struct Item2 {
+        const char* name;
+        float x;
+        uint32_t expect;
+    };
+    const Item2 kGInc[] = {
+        {"GammaIncF(2, 0.5f)", 0.5f, 0x3DB8BCE1u},  {"GammaIncF(2, 0.25f)", 0.25f, 0x3CD9147Au},
+        {"GammaIncF(2, 1.0f)", 1.0f, 0x3E874A9Du},  {"GammaIncF(2, 0.1f)", 0.1f, 0x3B9950F5u},
+        {"GammaIncF(2, 3.0f)", 3.0f, 0x3F4D049Eu},  {"GammaIncF(2, 12.5f)", 12.5f, 0x3F7FFCB4u},
+    };
+    for (const Item2& it : kGInc) {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_GammaIncF(2.0f, it.x, &v, &eb), XM_OK, "GammaIncF 正常点成功");
+        c.Check(FloatBits(v) == it.expect, it.name);
+        c.Check(eb.abs >= HalfUlpF32(v), "GammaIncF 的自报界含末位舍入项");
+    }
+    /* f32 档的"真精确"门槛：(n−1)! 必须能被 float 精确表示（24 位） */
+    {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_GammaF(11.0f, &v, &eb), XM_OK, "GammaF(11) 成功");
+        c.Check(eb.abs == 0.0 && eb.rel == 0.0, "GammaF(11) 在 f32 档真精确（10! < 2^24）");
+        c.Status(XmSpecial_GammaF(12.0f, &v, &eb), XM_OK, "GammaF(12) 成功");
+        c.Check(eb.abs > 0.0, "GammaF(12) 在 f32 档不是精确值（11! > 2^24）⇒ 界必须非零");
+        c.Check(eb.abs >= HalfUlpF32(v), "GammaF(12) 的界含末位舍入项");
+    }
+}
+
 } /* namespace */
 
 int XmTest_SpecialGamma_Run(void)
@@ -395,5 +515,6 @@ int XmTest_SpecialGamma_Run(void)
     RunCounterExample(c);
     RunReproducibility(c);
     RunErrBoundSemantics(c);
+    RunF32RoundingAndBounds(c);
     return c.Report("SpecialGamma");
 }

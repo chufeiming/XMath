@@ -44,6 +44,12 @@ double ToDouble(mpfr_srcptr v)
     return mpfr_get_d(v, MPFR_RNDN);
 }
 
+/// 把 MPFR 变量转成正确舍入的 float（**一次**舍入 ⇒ 无双重舍入）
+float ToFloat(mpfr_srcptr v)
+{
+    return mpfr_get_flt(v, MPFR_RNDN);
+}
+
 /// 单参 MPFR 函数的统一包装
 template <class F>
 double Apply1(F fn, double x)
@@ -227,6 +233,99 @@ double ErfRef(double x)
 double ErfcRef(double x)
 {
     return Apply1([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_erfc(r, a, rnd); }, x);
+}
+
+/* ── f32 档的参照（直接正确舍入到 float；口径说明见 SpecialRef.h）─────────── */
+
+namespace {
+
+/// 单参 MPFR 函数的 f32 统一包装（输入按 f32 口径设置，输出**一次**舍入到 float）
+template <class F>
+float Apply1F(F fn, float x)
+{
+    mpfr_t a;
+    mpfr_t r;
+    mpfr_init2(a, kRefPrec);
+    mpfr_init2(r, kRefPrec);
+    mpfr_set_flt(a, x, MPFR_RNDN);  /* float 在 256 位下精确可表示 */
+    fn(r, a, MPFR_RNDN);
+    const float out = ToFloat(r);
+    mpfr_clear(a);
+    mpfr_clear(r);
+    return out;
+}
+
+} /* namespace */
+
+float ExpRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_exp(r, a, rnd); }, x);
+}
+
+float LogRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_log(r, a, rnd); }, x);
+}
+
+float SinRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_sin(r, a, rnd); }, x);
+}
+
+float CosRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_cos(r, a, rnd); }, x);
+}
+
+float GammaRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_gamma(r, a, rnd); }, x);
+}
+
+float LGammaRefF(float x)
+{
+    /* ⚠ 与 LGammaRef 同理：负半轴必须用 mpfr_lgamma（给 log|Γ| 与符号） */
+    mpfr_t a;
+    mpfr_t r;
+    int sign = 1;
+    mpfr_init2(a, kRefPrec);
+    mpfr_init2(r, kRefPrec);
+    mpfr_set_flt(a, x, MPFR_RNDN);
+    mpfr_lgamma(r, &sign, a, MPFR_RNDN);
+    const float out = ToFloat(r);
+    mpfr_clear(a);
+    mpfr_clear(r);
+    return out;
+}
+
+float GammaIncRefF(float a, float x)
+{
+    mpfr_t ma;
+    mpfr_t mx;
+    mpfr_t upper;
+    mpfr_t gamma;
+    mpfr_t q;
+    mpfr_t p;
+    mpfr_init2(ma, kRefPrec);
+    mpfr_init2(mx, kRefPrec);
+    mpfr_init2(upper, kRefPrec);
+    mpfr_init2(gamma, kRefPrec);
+    mpfr_init2(q, kRefPrec);
+    mpfr_init2(p, kRefPrec);
+    mpfr_set_flt(ma, a, MPFR_RNDN);
+    mpfr_set_flt(mx, x, MPFR_RNDN);
+    mpfr_gamma_inc(upper, ma, mx, MPFR_RNDN);  /* 未正则化的 Γ(a,x) */
+    mpfr_gamma(gamma, ma, MPFR_RNDN);          /* Γ(a) */
+    mpfr_div(q, upper, gamma, MPFR_RNDN);       /* Q(a,x) */
+    mpfr_ui_sub(p, 1UL, q, MPFR_RNDN);          /* P(a,x) = 1 − Q(a,x) */
+    const float out = ToFloat(p);
+    mpfr_clear(ma);
+    mpfr_clear(mx);
+    mpfr_clear(upper);
+    mpfr_clear(gamma);
+    mpfr_clear(q);
+    mpfr_clear(p);
+    return out;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────

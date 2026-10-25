@@ -103,6 +103,33 @@ double ErfRef(double x);
 /// erfc(x) 的 MPFR 参照
 double ErfcRef(double x);
 
+/* ── f32 档的参照（**直接**正确舍入到 float，MPFR 256 位）─────────────────
+ * @note **为什么不能由 double 参照再转 float**：那是**双重舍入**（先舍到 53 位
+ *       再舍到 24 位）⇒ 真值恰落在 f32 中点邻域时可能与"直接舍入到 f32"不同
+ *       ⇒ 逐位断言会**偶发假红**。本组接口在 MPFR 里**一次**舍入到 float
+ *       （`mpfr_get_flt(RNDN)`）⇒ 判据无歧义。 */
+
+//// exp(x) 的 MPFR 参照（f32 档：正确舍入到 float）
+float ExpRefF(float x);
+
+/// log(x) 的 MPFR 参照（f32 档：x > 0）
+float LogRefF(float x);
+
+/// sin(x) 的 MPFR 参照（f32 档）
+float SinRefF(float x);
+
+/// cos(x) 的 MPFR 参照（f32 档）
+float CosRefF(float x);
+
+/// Γ(x) 的 MPFR 参照（f32 档）
+float GammaRefF(float x);
+
+/// log|Γ(x)| 的 MPFR 参照（f32 档）
+float LGammaRefF(float x);
+
+/// 正则化下不完全 Γ P(a,x) 的 MPFR 参照（f32 档）
+float GammaIncRefF(float a, float x);
+
 /// 正交多项式的 MPFR 参照（256 位前向三项递推，独立于被测的 Clenshaw 后向递推）
 /// @param[in] family 族（XmOrthoFamily）
 /// @param[in] n      阶数（n >= 0）

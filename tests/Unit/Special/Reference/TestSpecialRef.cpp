@@ -55,7 +55,9 @@
 #include "XMath/Special/Orthogonal.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -179,6 +181,157 @@ double NextPoint(uint64_t* state, double lo, double hi)
     z = z ^ (z >> 31);
     const double u = static_cast<double>(z >> 11) / 9007199254740992.0;  /* [0,1) */
     return lo + u * (hi - lo);
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * f32 档的逐位对账（7 个公共 f32 入口）
+ * -------------------------------------------------------------------------- */
+
+/// float 的位模式（逐位比较用；**不用**浮点 == 作逻辑判断：22 篇 §4）
+uint32_t FloatBits(float f)
+{
+    uint32_t b = 0;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+/// f32 档的半个 ulp（末位舍入项的尺度；f32 == 0 时取最小次正规数）
+double HalfUlpF32(float f)
+{
+    if (f == 0.0f) {
+        return static_cast<double>(std::numeric_limits<float>::denorm_min()) * 0.5;
+    }
+    int e = 0;
+    std::frexp(f, &e);
+    return std::ldexp(1.0, e - 25);
+}
+
+/// x 是否是**整数**（有界零判定：trunc 精确 ⇒ 整数的差恰为 0；22 篇 §4）
+bool IsIntegralArg(double x)
+{
+    return std::fabs(x - std::trunc(x)) <= 0.0;
+}
+
+/// x 是否落在 Γ 的 f32 档"真精确"区间（整数 1..11）⇒ 该区间的误差界合法地是 {0,0}
+bool IsExactFactorialArgF32(double x)
+{
+    if ((x < 1.0) || (x > 11.0)) {
+        return false;
+    }
+    return IsIntegralArg(x);
+}
+
+/// f32 档的逐点对账：逐位相等 + 自报界口径
+/// @note **逐位相等**是 f32 档的正确舍入判据（11 篇 §4.15）：参照值由 MPFR 256 位
+///       **直接**舍入到 float（`mpfr_get_flt(RNDN)`）⇒ 不存在双重舍入的歧义。
+/// @note 另断言**末位舍入项必须计入自报界**：`err.abs >= 0.5·ulp32(值)`
+///       （D-22 的有效上界 = max(abs, rel·|value|)；rel 分量是 f64 口径的 8u，
+///       对 f32 值比 0.5·ulp32 小约 2^24 倍 ⇒ 舍入项若不补，界就不成立）。
+///       ⚠ 例外：Γ 的 f32 档"真精确"区间（整数 1..11）误差界**合法地**是 {0, 0}
+///       ⇒ 该处由 `roundingTermRequired = false` 豁免。
+void CheckPointF32(xmt::Case& c, const char* what, float got, float ref, const XmErrBound& eb,
+                   UlpStats& stats, bool roundingTermRequired = true)
+{
+    c.Check(FloatBits(got) == FloatBits(ref), what);
+    if (roundingTermRequired) {
+        const double halfUlp = HalfUlpF32(got);
+        c.Check(eb.abs >= halfUlp, "f32 档的自报界含末位舍入项（>= 0.5·ulp32）");
+    }
+    const double effective = EffectiveBound(eb, static_cast<double>(got));
+    c.Check(std::isfinite(effective), "f32 档的有效上界有限");
+    c.Check(effective >= 0.0, "f32 档的有效上界非负");
+    const double d = static_cast<double>(xmref::UlpDistance(static_cast<double>(got),
+                                                             static_cast<double>(ref)));
+    if (d > stats.maxUlp) {
+        stats.maxUlp = d;
+        std::snprintf(stats.where, sizeof stats.where, "%s", what);
+    }
+}
+
+/// f32 档的 7 个公共入口的逐点对账（W-N5c：修 `DdToFloat` 的单次舍入缺陷后，
+/// f32 档由"单次舍入"升级为**正确舍入** ⇒ 判据是逐位相等）
+/// @note 样本域**刻意避开**已登记的既有缺口（11 篇与交付报告）：sin/cos 的归约
+///       有效域是 |x| <= 2^53；exp 的 f32 溢出门限约 88.7；Γ 的 f32 量程上限约 35。
+void RunF32Tier(xmt::Case& c, UlpStats& stats)
+{
+    const float kGrid[] = {0.5f,   -0.5f,  0.25f,   1.0f,   -1.0f,   0.1f,    -0.1f,
+                           3.0f,   -3.0f,  0.75f,   2.5f,   -2.5f,  1.0e-3f, -1.0e-3f,
+                           1.0e3f, -1.0e3f, 1.0e6f,  -1.0e6f, 1.0e15f, -1.0e15f};
+    const int kGridN = static_cast<int>(sizeof kGrid / sizeof kGrid[0]);
+
+    for (int i = 0; i < kGridN; ++i) {
+        const float x = kGrid[i];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+
+        c.Status(XmSpecial_SinF(x, &v, &eb), XM_OK, "SinF 正常点成功");
+        CheckPointF32(c, "SinF 与 MPFR 正确舍入的 f32 逐位相同", v, xmref::SinRefF(x), eb, stats);
+
+        c.Status(XmSpecial_CosF(x, &v, &eb), XM_OK, "CosF 正常点成功");
+        CheckPointF32(c, "CosF 与 MPFR 正确舍入的 f32 逐位相同", v, xmref::CosRefF(x), eb, stats);
+
+        if (x > 0.0f) {
+            c.Status(XmSpecial_LogF(x, &v, &eb), XM_OK, "LogF 正常点成功");
+            CheckPointF32(c, "LogF 与 MPFR 正确舍入的 f32 逐位相同", v, xmref::LogRefF(x), eb,
+                          stats);
+        }
+        if (x > -87.0f && x < 88.0f) {
+            c.Status(XmSpecial_ExpF(x, &v, &eb), XM_OK, "ExpF 正常点成功");
+            CheckPointF32(c, "ExpF 与 MPFR 正确舍入的 f32 逐位相同", v, xmref::ExpRefF(x), eb,
+                          stats);
+        }
+        if (x > 0.0f && x < 35.0f) {
+            c.Status(XmSpecial_GammaF(x, &v, &eb), XM_OK, "GammaF 正常点成功");
+            CheckPointF32(c, "GammaF 与 MPFR 正确舍入的 f32 逐位相同", v, xmref::GammaRefF(x), eb,
+                          stats, !IsExactFactorialArgF32(static_cast<double>(x)));
+        }
+        if (x != 0.0f && x > -20.0f && x < 1.0e6f &&
+            !(x < 0.0f && IsIntegralArg(static_cast<double>(x)))) {
+            c.Status(XmSpecial_LGammaF(x, &v, &eb), XM_OK, "LGammaF 正常点成功");
+            CheckPointF32(c, "LGammaF 与 MPFR 正确舍入的 f32 逐位相同", v, xmref::LGammaRefF(x), eb,
+                          stats);
+        }
+        if (x > 0.0f && x <= 100.0f) {
+            c.Status(XmSpecial_GammaIncF(2.0f, x, &v, &eb), XM_OK, "GammaIncF 正常点成功");
+            CheckPointF32(c, "GammaIncF 与 MPFR 正确舍入的 f32 逐位相同", v,
+                          xmref::GammaIncRefF(2.0f, x), eb, stats);
+        }
+    }
+
+    /* 可复现随机点集（splitmix64；与实现无关） */
+    uint64_t state = 0xF32C0FFEE0000001ULL;
+    for (int i = 0; i < 120; ++i) {
+        const float x = static_cast<float>(NextPoint(&state, -100.0, 100.0));
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_SinF(x, &v, &eb), XM_OK, "SinF 随机点成功");
+        CheckPointF32(c, "SinF 随机点与 MPFR 正确舍入的 f32 逐位相同", v, xmref::SinRefF(x), eb,
+                      stats);
+        c.Status(XmSpecial_CosF(x, &v, &eb), XM_OK, "CosF 随机点成功");
+        CheckPointF32(c, "CosF 随机点与 MPFR 正确舍入的 f32 逐位相同", v, xmref::CosRefF(x), eb,
+                      stats);
+        if (x > 0.0f) {
+            c.Status(XmSpecial_LogF(x, &v, &eb), XM_OK, "LogF 随机点成功");
+            CheckPointF32(c, "LogF 随机点与 MPFR 正确舍入的 f32 逐位相同", v, xmref::LogRefF(x),
+                          eb, stats);
+        }
+        if (x > -87.0f && x < 88.0f) {
+            c.Status(XmSpecial_ExpF(x, &v, &eb), XM_OK, "ExpF 随机点成功");
+            CheckPointF32(c, "ExpF 随机点与 MPFR 正确舍入的 f32 逐位相同", v, xmref::ExpRefF(x),
+                          eb, stats);
+        }
+        if (x > 0.0f && x < 35.0f) {
+            c.Status(XmSpecial_GammaF(x, &v, &eb), XM_OK, "GammaF 随机点成功");
+            CheckPointF32(c, "GammaF 随机点与 MPFR 正确舍入的 f32 逐位相同", v,
+                          xmref::GammaRefF(x), eb, stats, !IsExactFactorialArgF32(static_cast<double>(x)));
+            c.Status(XmSpecial_LGammaF(x, &v, &eb), XM_OK, "LGammaF 随机点成功");
+            CheckPointF32(c, "LGammaF 随机点与 MPFR 正确舍入的 f32 逐位相同", v,
+                          xmref::LGammaRefF(x), eb, stats);
+            c.Status(XmSpecial_GammaIncF(x, x, &v, &eb), XM_OK, "GammaIncF 随机点成功");
+            CheckPointF32(c, "GammaIncF 随机点与 MPFR 正确舍入的 f32 逐位相同", v,
+                          xmref::GammaIncRefF(x, x), eb, stats);
+        }
+    }
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -554,6 +707,15 @@ int XmTest_SpecialRef_ErrorFunction_Run(void)
     return c.Report("SpecialRefErrorFunction");
 }
 
+int XmTest_SpecialRef_F32_Run(void)
+{
+    xmt::Case c;
+    UlpStats stats;
+    RunF32Tier(c, stats);
+    std::printf("  [实测] f32 档最大 ULP 偏差 = %.0f @ %s\n", stats.maxUlp, stats.where);
+    return c.Report("SpecialRefF32");
+}
+
 int main(int argc, char** argv)
 {
     static const xmt::Suite kSuites[] = {
@@ -561,6 +723,7 @@ int main(int argc, char** argv)
         {"SpecialRefGamma", XmTest_SpecialRef_Gamma_Run},
         {"SpecialRefOrthogonal", XmTest_SpecialRef_Orthogonal_Run},
         {"SpecialRefErrorFunction", XmTest_SpecialRef_ErrorFunction_Run},
+        {"SpecialRefF32", XmTest_SpecialRef_F32_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc, argv);
 }

@@ -44,6 +44,7 @@ namespace {
 using xm::special::Dd;
 using xm::special::DdToDouble;
 using xm::special::DdToFloat;
+using xm::special::UlpSizeFloat;
 using xm::special::ddGammaIncCf;
 using xm::special::ddGammaIncSeries;
 using xm::special::ddLGammaPositive;
@@ -125,6 +126,14 @@ XmStatus GammaIncImpl(T a, T x, T* value, XmErrBound* err)
     const double absVal = std::fabs(static_cast<double>(v));
     err->abs = absVal * (trunc + kRoundingSlack * kUnitRoundoff);
     err->rel = kRoundingSlack * kUnitRoundoff;
+    if constexpr (std::is_same_v<T, float>) {
+        /* f32 档的**末位舍入**必须显式计入：rel 分量是 f64 口径的 8u，对 f32 值
+         * 而言比 0.5·ulp32 小约 2^24 倍 ⇒ 不补这一项，有效上界（D-22 的
+         * max(abs, rel·|value|)）会**小于实际误差** ⇒ f32 档的自报界不成立。
+         * ⚠ f64 档不需要这一项：rel = 8u 对 f64 值给出的 8u·|value| 已是
+         * 0.5·ulp64(value) 的 8 倍 ⇒ 末位舍入已被 rel 项覆盖。 */
+        err->abs += UlpSizeFloat(v) * 0.5;
+    }
     return XM_OK;
 }
 
