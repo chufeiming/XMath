@@ -65,13 +65,13 @@ constexpr BitGenEntry kBitGens[3] = {
 };
 
 /// 测一个比特发生器的 64 位产出吞吐
-/// @return ns / 64bit；失败（创建或产出失败）返回 -1（⇒ 调用方不产出读数）
-double measureBitGen64(XmStatsBitGenKind kind)
+/// @return false ⇒ 创建或产出失败（⇒ 调用方不产出读数）
+bool measureBitGen64(XmStatsBitGenKind kind, BenchReading& rd)
 {
     XmStatsBitGenerator bg{};
     bg.structSize = static_cast<uint32_t>(sizeof(XmStatsBitGenerator));
     if (XmStats_BitGenCreate(&bg, kind, kEntropy, kEntropyLen) != XM_OK) {
-        return -1.0;
+        return false;
     }
     Sink sink;
     int64_t bad = 0;
@@ -85,16 +85,16 @@ double measureBitGen64(XmStatsBitGenKind kind)
             sink.add(static_cast<double>(v & UINT64_C(0xFFFF)));
         }
     };
-    const double ns = bestPerOpNs(fn);
-    return (bad == 0) ? ns : -1.0;
+    rd = bestPerOpNs(fn);
+    return bad == 0;
 }
 
 /// 测一个分布采样器的每次采样耗时
 /// @param g    发生器（值语义；按引用传入以便复用同一实例）
 /// @param call 采样调用；返回采样值，失败时自行累加 bad
-/// @return ns / sample；失败返回 -1
+/// @return false ⇒ 采样失败（⇒ 调用方不产出读数）
 template <typename F>
-double measureSampler(XmStatsGenerator& g, F& call)
+bool measureSampler(XmStatsGenerator& g, F& call, BenchReading& rd)
 {
     Sink sink;
     int64_t bad = 0;
@@ -103,8 +103,8 @@ double measureSampler(XmStatsGenerator& g, F& call)
             sink.add(call(g, bad));
         }
     };
-    const double ns = bestPerOpNs(fn);
-    return (bad == 0) ? ns : -1.0;
+    rd = bestPerOpNs(fn);
+    return bad == 0;
 }
 
 /// 建一个分布层发生器（固定熵）
@@ -134,13 +134,14 @@ void runStatsBench(Report& rep)
 {
     /* ── B-15：PRNG 吞吐（ns/64bit + MB/s）─────────────────────────────── */
     for (const BitGenEntry& e : kBitGens) {
-        const double ns = measureBitGen64(e.kind);
-        if (ns <= 0.0) {
+        BenchReading rd;
+        if (!measureBitGen64(e.kind, rd)) {
             rep.addNote(std::string("B-15 ") + e.suite +
                         "：比特发生器创建或产出失败 ⇒ 未出读数");
             continue;
         }
-        rep.addTime("B-15", e.suite, ns);
+        const double ns = rd.nsPerOp;
+        rep.addTime("B-15", e.suite, rd);
         /* MB/s：每个 64 位值 = 8 字节 ⇒ 8e9 / ns 字节每秒 ⇒ 8000 / ns MB/s */
         rep.addMetric("B-15", (std::string(e.suite) + "_mbps").c_str(), 8000.0 / ns, "MB/s");
     }
@@ -162,9 +163,9 @@ void runStatsBench(Report& rep)
                     }
                     return out;
                 };
-                const double ns = measureSampler(gen, call);
-                if (ns > 0.0) {
-                    rep.addTime("B-16", "normal", ns);
+                BenchReading rd;
+                if (measureSampler(gen, call, rd)) {
+                    rep.addTime("B-16", "normal", rd);
                 } else {
                     rep.addNote("B-16 normal：采样失败 ⇒ 未出读数");
                 }
@@ -180,9 +181,9 @@ void runStatsBench(Report& rep)
                     }
                     return out;
                 };
-                const double ns = measureSampler(gen, call);
-                if (ns > 0.0) {
-                    rep.addTime("B-16", "gamma", ns);
+                BenchReading rd;
+                if (measureSampler(gen, call, rd)) {
+                    rep.addTime("B-16", "gamma", rd);
                 } else {
                     rep.addNote("B-16 gamma：采样失败 ⇒ 未出读数");
                 }
@@ -198,9 +199,9 @@ void runStatsBench(Report& rep)
                     }
                     return static_cast<double>(out);
                 };
-                const double ns = measureSampler(gen, call);
-                if (ns > 0.0) {
-                    rep.addTime("B-16", "poisson", ns);
+                BenchReading rd;
+                if (measureSampler(gen, call, rd)) {
+                    rep.addTime("B-16", "poisson", rd);
                 } else {
                     rep.addNote("B-16 poisson：采样失败 ⇒ 未出读数");
                 }
@@ -216,9 +217,9 @@ void runStatsBench(Report& rep)
                     }
                     return static_cast<double>(out);
                 };
-                const double ns = measureSampler(gen, call);
-                if (ns > 0.0) {
-                    rep.addTime("B-16", "binomial", ns);
+                BenchReading rd;
+                if (measureSampler(gen, call, rd)) {
+                    rep.addTime("B-16", "binomial", rd);
                 } else {
                     rep.addNote("B-16 binomial：采样失败 ⇒ 未出读数");
                 }

@@ -1,30 +1,37 @@
 # XMathBench 黄金基线（由 tools/gates/benchgate.py --update 生成）
-# 数据来源: bench-r4.txt
-# 生成时间: 2026-10-22T10:21:35Z（UTC）
-# XMathBench build=Release/GNU cpu=Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz cores=36 freq=undeclared membw=undeclared
+# 数据来源: bench-1.txt、bench-2.txt、bench-3.txt、bench-4.txt、bench-5.txt（5 个独立进程采样；基线值 = 逐套件中位数）
+# 生成时间: 2026-10-25T15:25:30Z（UTC）
+# XMathBench build=Release/GNU cpu=Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz cores=16 freq=undeclared membw=undeclared
+# loadavg 23.04 34.38 51.93 9/493 361388
 # format: <id>.<suite> | <suite> | <value> | <unit>
 # B-02.gamma_bound_ulp | gamma_bound_ulp | 10.6932262 | ulp
 # B-02.lgamma_bound_ulp | lgamma_bound_ulp | 7.213183271 | ulp
 # B-08.gl_fixed32_evals | gl_fixed32_evals | 48 | count
 # B-08.adaptive_evals | adaptive_evals | 153 | count
 # B-08.clenshaw_curtis_evals | clenshaw_curtis_evals | 48 | count
+# B-08.tanh_sinh_evals | tanh_sinh_evals | 229 | count
 # B-10.brent_iterations | brent_iterations | 7 | count
 # B-10.brent_bracket_width | brent_bracket_width | 5.009326287e-13 | count
-# B-11.rk45_total_ns | rk45_total_ns | 71177.3125 | ns
+# B-11.rk45_total_ns | rk45_total_ns | 77193.875 | ns
 # B-11.rk45_steps | rk45_steps | 100 | count
 # B-11.rk45_rhs_per_step | rk45_rhs_per_step | 7.15 | count
-# B-13.lu_64_gflops | lu_64_gflops | 0.4137841498 | gflops
-# B-13.qr_64_gflops | qr_64_gflops | 0.3889228268 | gflops
-# B-13.chol_64_gflops | chol_64_gflops | 1.214133411 | gflops
-# B-13.lu_128_gflops | lu_128_gflops | 0.4548296557 | gflops
-# B-13.qr_128_gflops | qr_128_gflops | 0.261256593 | gflops
-# B-13.chol_128_gflops | chol_128_gflops | 1.480849736 | gflops
-# B-13.lu_256_gflops | lu_256_gflops | 0.4032772943 | gflops
-# B-13.qr_256_gflops | qr_256_gflops | 0.0797141496 | gflops
-# B-13.chol_256_gflops | chol_256_gflops | 1.177880149 | gflops
-# B-13.lu_512_gflops | lu_512_gflops | 0.3248081736 | gflops
-# B-13.qr_512_gflops | qr_512_gflops | 0.05133387996 | gflops
-# B-13.chol_512_gflops | chol_512_gflops | 0.6038836187 | gflops
+# B-11.rk45_global_err | rk45_global_err | 1.796972904e-08 | 1
+# B-11.dop853_total_ns | dop853_total_ns | 42423.92188 | ns
+# B-11.dop853_steps | dop853_steps | 36 | count
+# B-11.dop853_rhs_per_step | dop853_rhs_per_step | 12.72222222 | count
+# B-11.dop853_global_err | dop853_global_err | 6.299446733e-08 | 1
+# B-13.lu_64_gflops | lu_64_gflops | 0.411401085 | gflops
+# B-13.qr_64_gflops | qr_64_gflops | 0.3472763716 | gflops
+# B-13.chol_64_gflops | chol_64_gflops | 0.8920661213 | gflops
+# B-13.lu_128_gflops | lu_128_gflops | 0.2981422973 | gflops
+# B-13.qr_128_gflops | qr_128_gflops | 0.2071437997 | gflops
+# B-13.chol_128_gflops | chol_128_gflops | 1.021730168 | gflops
+# B-13.lu_256_gflops | lu_256_gflops | 0.3628435042 | gflops
+# B-13.qr_256_gflops | qr_256_gflops | 0.08556784814 | gflops
+# B-13.chol_256_gflops | chol_256_gflops | 1.268817692 | gflops
+# B-13.lu_512_gflops | lu_512_gflops | 0.2887978238 | gflops
+# B-13.qr_512_gflops | qr_512_gflops | 0.08153496468 | gflops
+# B-13.chol_512_gflops | chol_512_gflops | 1.086133302 | gflops
 # B-17.orient2d_fallback_ratio | orient2d_fallback_ratio | 0.25 | ratio
 # B-17.orient2d_inconclusive_ratio | orient2d_inconclusive_ratio | 0 | ratio
 # B-17.incircle_fallback_ratio | incircle_fallback_ratio | 0.25 | ratio
@@ -35,100 +42,374 @@
 # B-18.delaunay_100_triangles | delaunay_100_triangles | 189 | count
 # B-18.delaunay_300_triangles | delaunay_300_triangles | 586 | count
 # B-18.delaunay_1000_triangles | delaunay_1000_triangles | 1978 | count
-# B-20.backend_max_bits | backend_max_bits | 64 | count
-# B-20.checked_add_i64 | checked_add_i64 | 3.121019363 | ns
-# B-20.checked_mul_i64 | checked_mul_i64 | 3.09560585 | ns
-# B-08 tanh_sinh：**本版未实现**（XM_QUAD_TANH_SINH 返回 XM_NOT_IMPLEMENTED）⇒ 未出读数（18 篇 §2 的第三腿待补）
+# B-20.backend_max_bits | backend_max_bits | 65536 | count
+# B-20.checked_add_i64 | checked_add_i64 | 3.191740036 | ns
+# B-20.checked_mul_i64 | checked_mul_i64 | 2.98528862 | ns
+# B-15.pcg64dxsm_mbps | pcg64dxsm_mbps | 1404.533159 | MB/s
+# B-15.xoshiro256pp_mbps | xoshiro256pp_mbps | 871.9433781 | MB/s
+# B-15.philox4x64_mbps | philox4x64_mbps | 691.8512624 | MB/s
+# B-21.ball_add_shrink | ball_add_shrink | -1.110223025e-15 | ratio
+# B-21.ball_mul_shrink | ball_mul_shrink | 0.2916666667 | ratio
+# B-21.interval_add_shrink | interval_add_shrink | -2.220446049e-16 | ratio
+# B-21.interval_mul_shrink | interval_mul_shrink | 0.2142857143 | ratio
+# B-22.stride_zero_copy | stride_zero_copy | 1 | bool
+# B-22.broadcast_zero_copy | broadcast_zero_copy | 1 | bool
+# B-22.slice_zero_copy | slice_zero_copy | 1 | bool
+# B-19.tape_n10 | tape_n10 | 12 | nodes
+# B-19.bytes_n10 | bytes_n10 | 96 | bytes
+# B-19.rbytes_n10 | rbytes_n10 | 192 | bytes
+# B-19.tape_n100 | tape_n100 | 102 | nodes
+# B-19.bytes_n100 | bytes_n100 | 816 | bytes
+# B-19.rbytes_n100 | rbytes_n100 | 1632 | bytes
+# B-19.tape_n1000 | tape_n1000 | 1002 | nodes
+# B-19.bytes_n1000 | bytes_n1000 | 8016 | bytes
+# B-19.rbytes_n1000 | rbytes_n1000 | 16032 | bytes
+# work | B-01.exp_scalar | iters=1024 reps=7 window_ns=1163656 agg=median
+# work | B-01.log_scalar | iters=1024 reps=7 window_ns=1446241 agg=median
+# work | B-01.sin_scalar | iters=1024 reps=7 window_ns=1560468 agg=median
+# work | B-01.cos_scalar | iters=1024 reps=7 window_ns=1564245 agg=median
+# work | B-01.tan_scalar | iters=1024 reps=7 window_ns=1643573 agg=median
+# work | B-01.asin_scalar | iters=16384 reps=7 window_ns=3243552 agg=median
+# work | B-01.acos_scalar | iters=16384 reps=7 window_ns=2863735 agg=median
+# work | B-01.atan_scalar | iters=16384 reps=7 window_ns=2636196 agg=median
+# work | B-01.atan2_scalar | iters=16384 reps=7 window_ns=3009674 agg=median
+# work | B-01.sinh_scalar | iters=1024 reps=7 window_ns=2093938 agg=median
+# work | B-01.cosh_scalar | iters=1024 reps=7 window_ns=2114686 agg=median
+# work | B-01.tanh_scalar | iters=1024 reps=7 window_ns=1216359 agg=median
+# work | B-01.pow_scalar | iters=1024 reps=7 window_ns=3234620 agg=median
+# work | B-02.gamma_scalar | iters=256 reps=7 window_ns=2199885 agg=median
+# work | B-02.lgamma_scalar | iters=256 reps=7 window_ns=1061260 agg=median
+# work | B-02.gammainc_scalar | iters=256 reps=7 window_ns=2492217 agg=median
+# work | B-03.besselj_nu0 | iters=1 reps=7 window_ns=3266164 agg=median
+# work | B-03.besselj_nu_half | iters=1 reps=7 window_ns=3351520 agg=median
+# work | B-03.bessely_nu0 | iters=1 reps=7 window_ns=5856551 agg=median
+# work | B-03.bessely_nu_half | iters=1 reps=7 window_ns=5524887 agg=median
+# work | B-03.besseli_nu0 | iters=256 reps=7 window_ns=1979181 agg=median
+# work | B-03.besseli_nu_half | iters=256 reps=7 window_ns=2411778 agg=median
+# work | B-03.besselk_nu0 | iters=1 reps=7 window_ns=7501704 agg=median
+# work | B-03.besselk_nu_half | iters=1 reps=7 window_ns=6496053 agg=median
+# work | B-04.hyp1f1_scalar | iters=1024 reps=7 window_ns=2776992 agg=median
+# work | B-04.hyp2f1_scalar | iters=256 reps=7 window_ns=2582746 agg=median
+# work | B-04.hyp2f2_scalar | iters=256 reps=7 window_ns=1024892 agg=median
+# work | B-05.legendre | iters=1024 reps=7 window_ns=1228118 agg=median
+# work | B-05.chebyshev | iters=4096 reps=7 window_ns=1913479 agg=median
+# work | B-05.jacobi | iters=1024 reps=7 window_ns=1210165 agg=median
+# work | B-05.hermite | iters=4096 reps=7 window_ns=1911375 agg=median
+# work | B-05.gegenbauer | iters=4096 reps=7 window_ns=3026711 agg=median
+# work | B-05.laguerre | iters=4096 reps=7 window_ns=3556680 agg=median
+# work | B-06.elliptic_k_scalar | iters=16384 reps=7 window_ns=1687905 agg=median
+# work | B-06.elliptic_e_scalar | iters=16384 reps=7 window_ns=1677208 agg=median
+# work | B-06.elliptic_pi_scalar | iters=256 reps=7 window_ns=1400183 agg=median
+# work | B-06.carlson_rf_scalar | iters=1024 reps=7 window_ns=1977727 agg=median
+# work | B-06.carlson_rd_scalar | iters=1024 reps=7 window_ns=2598044 agg=median
+# work | B-06.carlson_rj_scalar | iters=256 reps=7 window_ns=1121361 agg=median
+# work | B-07.zeta_pos_scalar | iters=16 reps=7 window_ns=1229138 agg=median
+# work | B-07.zeta_neg_scalar | iters=16 reps=7 window_ns=1327371 agg=median
+# work | B-07.eta_scalar | iters=16 reps=7 window_ns=1067769 agg=median
+# work | B-07.riemann_siegel_z_scalar | iters=256 reps=7 window_ns=2340172 agg=median
+# work | B-08.gl_fixed32 | iters=16 reps=7 window_ns=1474139 agg=median
+# work | B-08.adaptive | iters=4 reps=7 window_ns=1063906 agg=median
+# work | B-08.clenshaw_curtis | iters=64 reps=7 window_ns=2917010 agg=median
+# work | B-08.tanh_sinh | iters=64 reps=7 window_ns=2184173 agg=median
+# work | B-09.pchip_construct | iters=1024 reps=7 window_ns=2150802 agg=median
+# work | B-09.pchip_eval | iters=16384 reps=7 window_ns=1246445 agg=median
+# work | B-09.chebyshev_construct | iters=4 reps=7 window_ns=1177701 agg=median
+# work | B-09.chebyshev_eval | iters=1024 reps=7 window_ns=3332516 agg=median
+# work | B-09.cubic_spline_construct | iters=1024 reps=7 window_ns=2778759 agg=median
+# work | B-09.cubic_spline_eval | iters=16384 reps=7 window_ns=1146689 agg=median
+# work | B-09.bspline_construct | iters=64 reps=7 window_ns=3209430 agg=median
+# work | B-09.bspline_eval | iters=4096 reps=7 window_ns=2183698 agg=median
+# work | B-10.brent_root | iters=4096 reps=7 window_ns=1126076 agg=median
+# work | B-11.rk45_per_step | iters=16 reps=7 window_ns=1266794 agg=median
+# work | B-11.rk45_total_ns | iters=16 reps=7 window_ns=1266794 agg=median
+# work | B-11.dop853_per_step | iters=64 reps=7 window_ns=2747314 agg=median
+# work | B-11.dop853_total_ns | iters=64 reps=7 window_ns=2747314 agg=median
+# work | B-12.complex_step | iters=16384 reps=7 window_ns=2100023 agg=median
+# work | B-12.richardson | iters=4096 reps=7 window_ns=3160857 agg=median
+# work | B-12.chebyshev_fit | iters=64 reps=7 window_ns=3130238 agg=median
+# work | B-13.lu_64 | iters=4 reps=7 window_ns=1636243 agg=median
+# work | B-13.qr_64 | iters=4 reps=7 window_ns=3788432 agg=median
+# work | B-13.chol_64 | iters=16 reps=7 window_ns=1614505 agg=median
+# work | B-13.lu_128 | iters=1 reps=7 window_ns=4167325 agg=median
+# work | B-13.qr_128 | iters=1 reps=7 window_ns=16063700 agg=median
+# work | B-13.chol_128 | iters=4 reps=7 window_ns=2704355 agg=median
+# work | B-13.lu_256 | iters=1 reps=1 window_ns=30979446 agg=median
+# work | B-13.qr_256 | iters=1 reps=1 window_ns=288671945 agg=median
+# work | B-13.chol_256 | iters=1 reps=7 window_ns=4813387 agg=median
+# work | B-13.lu_512 | iters=1 reps=1 window_ns=334542465 agg=median
+# work | B-13.qr_512 | iters=1 reps=1 window_ns=1879874433 agg=median
+# work | B-13.chol_512 | iters=1 reps=1 window_ns=42292269 agg=median
+# work | B-14.svd_64 | iters=1 reps=7 window_ns=12881945 agg=median
+# work | B-14.svd_128 | iters=1 reps=1 window_ns=149216762 agg=median
+# work | B-14.svd_256 | iters=1 reps=1 window_ns=2482727552 agg=median
+# work | B-17.orient2d_well_conditioned | iters=65536 reps=7 window_ns=1625761 agg=median
+# work | B-17.orient2d_near_degenerate | iters=16384 reps=7 window_ns=3626062 agg=median
+# work | B-17.incircle_well_conditioned | iters=16384 reps=7 window_ns=1091328 agg=median
+# work | B-17.incircle_near_cocircular | iters=1024 reps=7 window_ns=1226132 agg=median
+# work | B-18.hull_1000 | iters=16 reps=7 window_ns=2931352 agg=median
+# work | B-18.hull_10000 | iters=1 reps=7 window_ns=2395546 agg=median
+# work | B-18.hull_100000 | iters=1 reps=1 window_ns=39947268 agg=median
+# work | B-18.delaunay_100 | iters=4 reps=7 window_ns=3110969 agg=median
+# work | B-18.delaunay_300 | iters=1 reps=7 window_ns=6579700 agg=median
+# work | B-18.delaunay_1000 | iters=1 reps=1 window_ns=73059047 agg=median
+# work | B-20.add_63bit | iters=65536 reps=7 window_ns=2943563 agg=median
+# work | B-20.mul_32bit | iters=16384 reps=7 window_ns=1568879 agg=median
+# work | B-20.add_256bit | iters=65536 reps=7 window_ns=3096118 agg=median
+# work | B-20.add_1024bit | iters=16384 reps=7 window_ns=1113549 agg=median
+# work | B-20.checked_add_i64 | iters=1048576 reps=7 window_ns=3669509 agg=median
+# work | B-20.checked_mul_i64 | iters=1048576 reps=7 window_ns=2897811 agg=median
+# work | B-15.pcg64dxsm | iters=262144 reps=7 window_ns=1393848 agg=median
+# work | B-15.xoshiro256pp | iters=262144 reps=7 window_ns=2216833 agg=median
+# work | B-15.philox4x64 | iters=262144 reps=7 window_ns=3022178 agg=median
+# work | B-16.normal | iters=16384 reps=7 window_ns=2762442 agg=median
+# work | B-16.gamma | iters=16384 reps=7 window_ns=3704181 agg=median
+# work | B-16.poisson | iters=16384 reps=7 window_ns=2144525 agg=median
+# work | B-16.binomial | iters=4096 reps=7 window_ns=1088895 agg=median
+# work | B-21.ball_add | iters=65536 reps=7 window_ns=2226183 agg=median
+# work | B-21.ball_mul | iters=65536 reps=7 window_ns=2490777 agg=median
+# work | B-21.interval_add | iters=65536 reps=7 window_ns=1613070 agg=median
+# work | B-21.interval_mul | iters=65536 reps=7 window_ns=2725911 agg=median
+# work | B-22.stride_traverse | iters=64 reps=7 window_ns=1160544 agg=median
+# work | B-22.broadcast_traverse | iters=256 reps=7 window_ns=3750862 agg=median
+# work | B-22.slice_traverse | iters=1024 reps=7 window_ns=3910798 agg=median
+# work | B-19.forward_n10 | iters=16384 reps=7 window_ns=3856360 agg=median
+# work | B-19.reverse_n10 | iters=4096 reps=7 window_ns=2283165 agg=median
+# work | B-19.forward_n100 | iters=1024 reps=7 window_ns=1841570 agg=median
+# work | B-19.reverse_n100 | iters=256 reps=7 window_ns=1307553 agg=median
+# work | B-19.forward_n1000 | iters=64 reps=7 window_ns=1203102 agg=median
+# work | B-19.reverse_n1000 | iters=64 reps=7 window_ns=3189925 agg=median
 # B-09 fmm：**本版未实现**（XM_INTERP_FMM 返回 XM_NOT_IMPLEMENTED）⇒ 未出读数（18 篇 §2 的第三形态待补）
+# B-11：**阶数不在本基准拟合**（公共面无定步长旋钮 ⇒ 容差阶梯会测到控制器而非方法）⇒ 阶数由层内断言承担（10 篇 §4.6 锚点 13–16）；LSODA / ARK-IMEX 本版未实现 ⇒ 不出读数
 # B-18 delaunay_10000 / delaunay_100000：**未测**——本层 Delaunay 的空腔检索是线性扫描全部三角形，实测 n=100 约 1.1 ms、n=300 约 42 ms、n=1000 约 0.87 s ⇒ n=1e4 需约 10⁴ s、n=1e5 需约 10⁵ s，单次运行不可接受 ⇒ 待 L10 侧引入空间索引（或缩减 18 篇 §2 的规模口径）后再补
-# B-20 256 位：**本构型不可表示**（内置后端幅值上限 64 位；构造返回 XM_UNSUPPORTED）⇒ 未出读数（待 GMP 后端编译进来后补测）
-# B-20 1024 位：**本构型不可表示**（内置后端幅值上限 64 位；构造返回 XM_UNSUPPORTED）⇒ 未出读数（待 GMP 后端编译进来后补测）
-# B-15 / B-16（L8 统计：PRNG 吞吐 / 分布采样）：**层未落地** ⇒ 无可测对象⇒ 基准待补（不编造读数）
-# B-19（L9 自动微分：前向 / 反向）：**层未落地** ⇒ 无可测对象 ⇒ 基准待补
-# B-21（横切-V：球算术 / 区间算术）：**层未落地** ⇒ 无可测对象 ⇒ 基准待补
-# B-22（L11 平台：数组视图的 stride / 广播 / 切片）：**层未落地** ⇒ 无可测对象⇒ 基准待补
+# B-16 normal（正态）：**拒绝率不可观测** —— L8 公共面未暴露任何拒绝计数（`XmStats_*` 分布入口只写采样值）⇒ 未出读数（缺口已登记：26 篇 A-118）
+# B-16 gamma（伽马）：**拒绝率不可观测** —— L8 公共面未暴露任何拒绝计数（`XmStats_*` 分布入口只写采样值）⇒ 未出读数（缺口已登记：26 篇 A-118）
+# B-16 poisson（泊松）：**拒绝率不可观测** —— L8 公共面未暴露任何拒绝计数（`XmStats_*` 分布入口只写采样值）⇒ 未出读数（缺口已登记：26 篇 A-118）
+# B-16 binomial（二项）：**拒绝率不可观测** —— L8 公共面未暴露任何拒绝计数（`XmStats_*` 分布入口只写采样值）⇒ 未出读数（缺口已登记：26 篇 A-118）
+# B-21 interval_mul_shrink：**可能为负（= 膨胀），这是如实读数** —— 区间乘法的结果宽度是**四个端点乘积的跨度**，与「两个宽度之和」没有恒等关系：两个区间都远离零时跨度可**远大于**宽度之和（例：`[0,10] × [0,10]` ⇒ 结果宽度 100、朴素宽度 20 ⇒ 收缩率 −4）
+# B-21：收缩率口径 = **1 − 结果宽度 / 朴素宽度**（0 = 与朴素包围盒等宽、正 = 收缩、负 = 膨胀）；球算术取直径 2×半径，区间算术取宽度 hi−lo
+# B-22 stride：转置视图的 `data` 与源视图**同址** ⇒ 零拷贝证据 = 1
+# B-22 broadcast：广播视图的 `data` 与源视图**同址** ⇒ 零拷贝证据 = 1
+# B-22 slice：切片视图的 `data` **落在源缓冲内部的正确偏移** ⇒ 零拷贝证据 = 1
+# caliber | clock=CLOCK_MONOTONIC_RAW agg=median reps=7 window_ns=1000000 workload=iters pin=none
+# noise_global | 5.50487
+# noise | B-01.acos_scalar | 1.4993
+# noise | B-01.asin_scalar | 0.817548
+# noise | B-01.atan2_scalar | 1.00927
+# noise | B-01.atan_scalar | 1.12305
+# noise | B-01.cos_scalar | 1.26216
+# noise | B-01.cosh_scalar | 1.3222
+# noise | B-01.exp_scalar | 0.806206
+# noise | B-01.log_scalar | 1.43091
+# noise | B-01.pow_scalar | 0.438161
+# noise | B-01.sin_scalar | 0.989341
+# noise | B-01.sinh_scalar | 1.36311
+# noise | B-01.tan_scalar | 1.41654
+# noise | B-01.tanh_scalar | 1.08229
+# noise | B-02.gamma_scalar | 0.81329
+# noise | B-02.gammainc_scalar | 0.625362
+# noise | B-02.lgamma_scalar | 0.864777
+# noise | B-03.besseli_nu0 | 0.402616
+# noise | B-03.besseli_nu_half | 0.577698
+# noise | B-03.besselj_nu0 | 0.211395
+# noise | B-03.besselj_nu_half | 0.280341
+# noise | B-03.besselk_nu0 | 0.877354
+# noise | B-03.besselk_nu_half | 0.288596
+# noise | B-03.bessely_nu0 | 0.246973
+# noise | B-03.bessely_nu_half | 0.320944
+# noise | B-04.hyp1f1_scalar | 0.32314
+# noise | B-04.hyp2f1_scalar | 0.418066
+# noise | B-04.hyp2f2_scalar | 0.453535
+# noise | B-05.chebyshev | 0.216663
+# noise | B-05.gegenbauer | 0.125964
+# noise | B-05.hermite | 0.243537
+# noise | B-05.jacobi | 0.19696
+# noise | B-05.laguerre | 0.303016
+# noise | B-05.legendre | 0.4027
+# noise | B-06.carlson_rd_scalar | 0.250859
+# noise | B-06.carlson_rf_scalar | 0.308434
+# noise | B-06.carlson_rj_scalar | 0.281054
+# noise | B-06.elliptic_e_scalar | 0.226167
+# noise | B-06.elliptic_k_scalar | 0.205698
+# noise | B-06.elliptic_pi_scalar | 0.212225
+# noise | B-07.eta_scalar | 0.436656
+# noise | B-07.riemann_siegel_z_scalar | 0.392642
+# noise | B-07.zeta_neg_scalar | 0.304006
+# noise | B-07.zeta_pos_scalar | 0.203258
+# noise | B-08.adaptive | 0.0837355
+# noise | B-08.clenshaw_curtis | 0.086147
+# noise | B-08.gl_fixed32 | 0.243866
+# noise | B-08.tanh_sinh | 0.0374903
+# noise | B-09.bspline_construct | 0.0947086
+# noise | B-09.bspline_eval | 2.17967
+# noise | B-09.chebyshev_construct | 0.227311
+# noise | B-09.chebyshev_eval | 1.32672
+# noise | B-09.cubic_spline_construct | 0.273545
+# noise | B-09.cubic_spline_eval | 1.7246
+# noise | B-09.pchip_construct | 0.377207
+# noise | B-09.pchip_eval | 0.316989
+# noise | B-10.brent_root | 0.527201
+# noise | B-11.dop853_per_step | 0.513808
+# noise | B-11.rk45_per_step | 1.18711
+# noise | B-12.chebyshev_fit | 0.304234
+# noise | B-12.complex_step | 1.60742
+# noise | B-12.richardson | 1.72716
+# noise | B-13.chol_128 | 0.400723
+# noise | B-13.chol_256 | 1.02621
+# noise | B-13.chol_512 | 0.403215
+# noise | B-13.chol_64 | 1.02628
+# noise | B-13.lu_128 | 0.726424
+# noise | B-13.lu_256 | 1.54812
+# noise | B-13.lu_512 | 1.30667
+# noise | B-13.lu_64 | 0.96559
+# noise | B-13.qr_128 | 2.56247
+# noise | B-13.qr_256 | 0.908998
+# noise | B-13.qr_512 | 0.812798
+# noise | B-13.qr_64 | 0.820938
+# noise | B-14.svd_128 | 1.51449
+# noise | B-14.svd_256 | 3.55119
+# noise | B-14.svd_64 | 0.908857
+# noise | B-15.pcg64dxsm | 0.404272
+# noise | B-15.philox4x64 | 0.578985
+# noise | B-15.xoshiro256pp | 0.521801
+# noise | B-16.binomial | 0.296806
+# noise | B-16.gamma | 0.26073
+# noise | B-16.normal | 0.425144
+# noise | B-16.poisson | 0.147053
+# noise | B-17.incircle_near_cocircular | 0.51119
+# noise | B-17.incircle_well_conditioned | 2.85818
+# noise | B-17.orient2d_near_degenerate | 0.428399
+# noise | B-17.orient2d_well_conditioned | 2.85343
+# noise | B-18.delaunay_100 | 0.692143
+# noise | B-18.delaunay_1000 | 2.86637
+# noise | B-18.delaunay_300 | 1.26258
+# noise | B-18.hull_1000 | 0.300024
+# noise | B-18.hull_10000 | 0.559533
+# noise | B-18.hull_100000 | 5.50487
+# noise | B-19.forward_n10 | 2.20331
+# noise | B-19.forward_n100 | 3.03908
+# noise | B-19.forward_n1000 | 1.48153
+# noise | B-19.reverse_n10 | 2.27517
+# noise | B-19.reverse_n100 | 1.5044
+# noise | B-19.reverse_n1000 | 2.52642
+# noise | B-20.add_1024bit | 0.980136
+# noise | B-20.add_256bit | 2.7832
+# noise | B-20.add_63bit | 0.727729
+# noise | B-20.mul_32bit | 1.28368
+# noise | B-21.ball_add | 0.233024
+# noise | B-21.ball_mul | 0.599897
+# noise | B-21.interval_add | 0.135747
+# noise | B-21.interval_mul | 0.320168
+# noise | B-22.broadcast_traverse | 2.30323
+# noise | B-22.slice_traverse | 0.416185
+# noise | B-22.stride_traverse | 0.78175
 # 数据行单位统一为 ns（基线与采样统一单位后再比）
-B-01.acos_scalar | acos_scalar | 153.5438843 | ns
-B-01.asin_scalar | asin_scalar | 169.3933716 | ns
-B-01.atan2_scalar | atan2_scalar | 156.4840698 | ns
-B-01.atan_scalar | atan_scalar | 133.7615356 | ns
-B-01.cos_scalar | cos_scalar | 1385.950195 | ns
-B-01.cosh_scalar | cosh_scalar | 1653.193359 | ns
-B-01.exp_scalar | exp_scalar | 1001.337891 | ns
-B-01.log_scalar | log_scalar | 1270.980469 | ns
-B-01.pow_scalar | pow_scalar | 2394.896484 | ns
-B-01.sin_scalar | sin_scalar | 1235.333984 | ns
-B-01.sinh_scalar | sinh_scalar | 1672.338867 | ns
-B-01.tan_scalar | tan_scalar | 1358.725586 | ns
-B-01.tanh_scalar | tanh_scalar | 874.7004395 | ns
-B-02.gamma_scalar | gamma_scalar | 7240.3125 | ns
-B-02.gammainc_scalar | gammainc_scalar | 8831.003906 | ns
-B-02.lgamma_scalar | lgamma_scalar | 3295.09668 | ns
-B-03.besseli_nu0 | besseli_nu0 | 5688.699219 | ns
-B-03.besseli_nu_half | besseli_nu_half | 6086.386719 | ns
-B-03.besselj_nu0 | besselj_nu0 | 2868582 | ns
-B-03.besselj_nu_half | besselj_nu_half | 2963778 | ns
-B-03.besselk_nu0 | besselk_nu0 | 4079297 | ns
-B-03.besselk_nu_half | besselk_nu_half | 4312238 | ns
-B-03.bessely_nu0 | bessely_nu0 | 5637648 | ns
-B-03.bessely_nu_half | bessely_nu_half | 5659381 | ns
-B-04.hyp1f1_scalar | hyp1f1_scalar | 2160.322266 | ns
-B-04.hyp2f1_scalar | hyp2f1_scalar | 7795.425781 | ns
-B-04.hyp2f2_scalar | hyp2f2_scalar | 2503.729492 | ns
-B-05.chebyshev | chebyshev | 484.4489746 | ns
-B-05.gegenbauer | gegenbauer | 777.6652832 | ns
-B-05.hermite | hermite | 472.4008789 | ns
-B-05.jacobi | jacobi | 1059.133789 | ns
-B-05.laguerre | laguerre | 816.145752 | ns
-B-05.legendre | legendre | 766.8049316 | ns
-B-06.carlson_rd_scalar | carlson_rd_scalar | 2673.527344 | ns
-B-06.carlson_rf_scalar | carlson_rf_scalar | 1775.342773 | ns
-B-06.carlson_rj_scalar | carlson_rj_scalar | 4654.9375 | ns
-B-06.elliptic_e_scalar | elliptic_e_scalar | 103.0828247 | ns
-B-06.elliptic_k_scalar | elliptic_k_scalar | 107.7189331 | ns
-B-06.elliptic_pi_scalar | elliptic_pi_scalar | 5313.4375 | ns
-B-07.eta_scalar | eta_scalar | 74199 | ns
-B-07.riemann_siegel_z_scalar | riemann_siegel_z_scalar | 9482.300781 | ns
-B-07.zeta_neg_scalar | zeta_neg_scalar | 82201.875 | ns
-B-07.zeta_pos_scalar | zeta_pos_scalar | 74010.75 | ns
-B-08.adaptive | adaptive | 323877.5 | ns
-B-08.clenshaw_curtis | clenshaw_curtis | 53988.8125 | ns
-B-08.gl_fixed32 | gl_fixed32 | 102628.0625 | ns
-B-09.chebyshev_construct | chebyshev_construct | 241293.5625 | ns
-B-09.chebyshev_eval | chebyshev_eval | 2848.545898 | ns
-B-09.cubic_spline_construct | cubic_spline_construct | 2429.143555 | ns
-B-09.cubic_spline_eval | cubic_spline_eval | 63.09197998 | ns
-B-09.pchip_construct | pchip_construct | 1555.776367 | ns
-B-09.pchip_eval | pchip_eval | 63.46917725 | ns
-B-10.brent_root | brent_root | 214.0129395 | ns
-B-11.rk45_per_step | rk45_per_step | 711.773125 | ns
-B-12.chebyshev_fit | chebyshev_fit | 50769.20312 | ns
-B-12.complex_step | complex_step | 96.57678223 | ns
-B-12.richardson | richardson | 688.2880859 | ns
-B-13.chol_128 | chol_128 | 472060.5 | ns
-B-13.chol_256 | chol_256 | 4747856 | ns
-B-13.chol_512 | chol_512 | 74085869 | ns
-B-13.chol_64 | chol_64 | 71970.125 | ns
-B-13.lu_128 | lu_128 | 3073901 | ns
-B-13.lu_256 | lu_256 | 27734789 | ns
-B-13.lu_512 | lu_512 | 275481015 | ns
-B-13.lu_64 | lu_64 | 422352.25 | ns
-B-13.qr_128 | qr_128 | 10702898 | ns
-B-13.qr_256 | qr_256 | 280622969 | ns
-B-13.qr_512 | qr_512 | 3486137631 | ns
-B-13.qr_64 | qr_64 | 898701 | ns
-B-14.svd_128 | svd_128 | 231252652 | ns
-B-14.svd_256 | svd_256 | 2650802557 | ns
-B-14.svd_64 | svd_64 | 23696031 | ns
-B-17.incircle_near_cocircular | incircle_near_cocircular | 1025.432617 | ns
-B-17.incircle_well_conditioned | incircle_well_conditioned | 63.34008789 | ns
-B-17.orient2d_near_degenerate | orient2d_near_degenerate | 234.7924805 | ns
-B-17.orient2d_well_conditioned | orient2d_well_conditioned | 23.29963684 | ns
-B-18.delaunay_100 | delaunay_100 | 798695.75 | ns
-B-18.delaunay_1000 | delaunay_1000 | 64209047 | ns
-B-18.delaunay_300 | delaunay_300 | 6150750 | ns
-B-18.hull_1000 | hull_1000 | 175101.1875 | ns
-B-18.hull_10000 | hull_10000 | 2391310 | ns
-B-18.hull_100000 | hull_100000 | 33917565 | ns
-B-20.add_63bit | add_63bit | 36.01535034 | ns
-B-20.mul_32bit | mul_32bit | 90.44885254 | ns
+B-01.acos_scalar | acos_scalar | 194.3483276 | ns
+B-01.asin_scalar | asin_scalar | 190.1280518 | ns
+B-01.atan2_scalar | atan2_scalar | 177.8907471 | ns
+B-01.atan_scalar | atan_scalar | 172.7868042 | ns
+B-01.cos_scalar | cos_scalar | 1509.824219 | ns
+B-01.cosh_scalar | cosh_scalar | 2227.078125 | ns
+B-01.exp_scalar | exp_scalar | 1145.748047 | ns
+B-01.log_scalar | log_scalar | 1416.670898 | ns
+B-01.pow_scalar | pow_scalar | 2754.492188 | ns
+B-01.sin_scalar | sin_scalar | 1494.192383 | ns
+B-01.sinh_scalar | sinh_scalar | 2128.088867 | ns
+B-01.tan_scalar | tan_scalar | 1604.724609 | ns
+B-01.tanh_scalar | tanh_scalar | 1157.245117 | ns
+B-02.gamma_scalar | gamma_scalar | 8421.273438 | ns
+B-02.gammainc_scalar | gammainc_scalar | 9492.804688 | ns
+B-02.lgamma_scalar | lgamma_scalar | 4096.378906 | ns
+B-03.besseli_nu0 | besseli_nu0 | 5960.222656 | ns
+B-03.besseli_nu_half | besseli_nu_half | 6338.285156 | ns
+B-03.besselj_nu0 | besselj_nu0 | 3033986 | ns
+B-03.besselj_nu_half | besselj_nu_half | 3093152 | ns
+B-03.besselk_nu0 | besselk_nu0 | 4640710 | ns
+B-03.besselk_nu_half | besselk_nu_half | 4908837 | ns
+B-03.bessely_nu0 | bessely_nu0 | 6184663 | ns
+B-03.bessely_nu_half | bessely_nu_half | 6004942 | ns
+B-04.hyp1f1_scalar | hyp1f1_scalar | 2472.370117 | ns
+B-04.hyp2f1_scalar | hyp2f1_scalar | 8030.460938 | ns
+B-04.hyp2f2_scalar | hyp2f2_scalar | 3134.007812 | ns
+B-05.chebyshev | chebyshev | 508.3986816 | ns
+B-05.gegenbauer | gegenbauer | 759.3740234 | ns
+B-05.hermite | hermite | 516.9406738 | ns
+B-05.jacobi | jacobi | 1142.848633 | ns
+B-05.laguerre | laguerre | 846.2595215 | ns
+B-05.legendre | legendre | 947.2287598 | ns
+B-06.carlson_rd_scalar | carlson_rd_scalar | 2905.995117 | ns
+B-06.carlson_rf_scalar | carlson_rf_scalar | 1816.166992 | ns
+B-06.carlson_rj_scalar | carlson_rj_scalar | 5480.082031 | ns
+B-06.elliptic_e_scalar | elliptic_e_scalar | 109.2706299 | ns
+B-06.elliptic_k_scalar | elliptic_k_scalar | 109.9001465 | ns
+B-06.elliptic_pi_scalar | elliptic_pi_scalar | 5514.890625 | ns
+B-07.eta_scalar | eta_scalar | 88324.5625 | ns
+B-07.riemann_siegel_z_scalar | riemann_siegel_z_scalar | 11075.07422 | ns
+B-07.zeta_neg_scalar | zeta_neg_scalar | 101483.125 | ns
+B-07.zeta_pos_scalar | zeta_pos_scalar | 86080.5625 | ns
+B-08.adaptive | adaptive | 319673.5 | ns
+B-08.clenshaw_curtis | clenshaw_curtis | 55137.90625 | ns
+B-08.gl_fixed32 | gl_fixed32 | 114959.125 | ns
+B-08.tanh_sinh | tanh_sinh | 34113.8125 | ns
+B-09.bspline_construct | bspline_construct | 50616.45312 | ns
+B-09.bspline_eval | bspline_eval | 485.3195801 | ns
+B-09.chebyshev_construct | chebyshev_construct | 296271.25 | ns
+B-09.chebyshev_eval | chebyshev_eval | 3288.630859 | ns
+B-09.cubic_spline_construct | cubic_spline_construct | 2723.751953 | ns
+B-09.cubic_spline_eval | cubic_spline_eval | 72.03210449 | ns
+B-09.pchip_construct | pchip_construct | 1853.388672 | ns
+B-09.pchip_eval | pchip_eval | 75.97210693 | ns
+B-10.brent_root | brent_root | 253.7885742 | ns
+B-11.dop853_per_step | dop853_per_step | 1178.442274 | ns
+B-11.rk45_per_step | rk45_per_step | 770.54125 | ns
+B-12.chebyshev_fit | chebyshev_fit | 51694.875 | ns
+B-12.complex_step | complex_step | 129.0025024 | ns
+B-12.richardson | richardson | 820.3239746 | ns
+B-13.chol_128 | chol_128 | 726876.25 | ns
+B-13.chol_256 | chol_256 | 5202978 | ns
+B-13.chol_512 | chol_512 | 46645177 | ns
+B-13.chol_64 | chol_64 | 97953.875 | ns
+B-13.lu_128 | lu_128 | 4655609 | ns
+B-13.lu_256 | lu_256 | 37500154 | ns
+B-13.lu_512 | lu_512 | 313312670 | ns
+B-13.lu_64 | lu_64 | 496122.75 | ns
+B-13.qr_128 | qr_128 | 15481973 | ns
+B-13.qr_256 | qr_256 | 293250256 | ns
+B-13.qr_512 | qr_512 | 3066411632 | ns
+B-13.qr_64 | qr_64 | 1058370.25 | ns
+B-14.svd_128 | svd_128 | 206555961 | ns
+B-14.svd_256 | svd_256 | 3587796655 | ns
+B-14.svd_64 | svd_64 | 15912787 | ns
+B-15.pcg64dxsm | pcg64dxsm | 6.558479309 | ns
+B-15.philox4x64 | philox4x64 | 11.56317902 | ns
+B-15.xoshiro256pp | xoshiro256pp | 9.174907684 | ns
+B-16.binomial | binomial | 281.0644531 | ns
+B-16.gamma | gamma | 220.8175049 | ns
+B-16.normal | normal | 162.6346436 | ns
+B-16.poisson | poisson | 147.5388794 | ns
+B-17.incircle_near_cocircular | incircle_near_cocircular | 1320.931641 | ns
+B-17.incircle_well_conditioned | incircle_well_conditioned | 79.59985352 | ns
+B-17.orient2d_near_degenerate | orient2d_near_degenerate | 249.9980469 | ns
+B-17.orient2d_well_conditioned | orient2d_well_conditioned | 27.10334778 | ns
+B-18.delaunay_100 | delaunay_100 | 832993 | ns
+B-18.delaunay_1000 | delaunay_1000 | 87473571 | ns
+B-18.delaunay_300 | delaunay_300 | 6821152 | ns
+B-18.hull_1000 | hull_1000 | 205484.3125 | ns
+B-18.hull_10000 | hull_10000 | 2776339 | ns
+B-18.hull_100000 | hull_100000 | 59786608 | ns
+B-19.forward_n10 | forward_n10 | 300.3793945 | ns
+B-19.forward_n100 | forward_n100 | 2155.402344 | ns
+B-19.forward_n1000 | forward_n1000 | 21261.32812 | ns
+B-19.reverse_n10 | reverse_n10 | 743.9289551 | ns
+B-19.reverse_n100 | reverse_n100 | 5220.898438 | ns
+B-19.reverse_n1000 | reverse_n1000 | 58626.03125 | ns
+B-20.add_1024bit | add_1024bit | 86.81988525 | ns
+B-20.add_256bit | add_256bit | 56.42294312 | ns
+B-20.add_63bit | add_63bit | 45.87521362 | ns
+B-20.mul_32bit | mul_32bit | 98.96191406 | ns
+B-21.ball_add | ball_add | 36.95230103 | ns
+B-21.ball_mul | ball_mul | 39.11715698 | ns
+B-21.interval_add | interval_add | 23.6756897 | ns
+B-21.interval_mul | interval_mul | 42.67114258 | ns
+B-22.broadcast_traverse | broadcast_traverse | 4.235149384 | ns
+B-22.slice_traverse | slice_traverse | 4.409193039 | ns
+B-22.stride_traverse | stride_traverse | 4.074375153 | ns

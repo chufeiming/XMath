@@ -244,9 +244,9 @@ void benchB17(Report& rep)
                 sink.add(static_cast<double>(r.sign));
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addTime("B-17", "orient2d_well_conditioned", ns);
+            rep.addTime("B-17", "orient2d_well_conditioned", rd);
         } else {
             rep.addNote("B-17 orient2d_well_conditioned：调用失败 ⇒ 未出读数");
         }
@@ -269,9 +269,9 @@ void benchB17(Report& rep)
                 sink.add(static_cast<double>(r.sign));
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addTime("B-17", "orient2d_near_degenerate", ns);
+            rep.addTime("B-17", "orient2d_near_degenerate", rd);
         } else {
             rep.addNote("B-17 orient2d_near_degenerate：调用失败 ⇒ 未出读数");
         }
@@ -294,9 +294,9 @@ void benchB17(Report& rep)
                 sink.add(static_cast<double>(r.sign));
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addTime("B-17", "incircle_well_conditioned", ns);
+            rep.addTime("B-17", "incircle_well_conditioned", rd);
         } else {
             rep.addNote("B-17 incircle_well_conditioned：调用失败 ⇒ 未出读数");
         }
@@ -319,9 +319,9 @@ void benchB17(Report& rep)
                 sink.add(static_cast<double>(r.sign));
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addTime("B-17", "incircle_near_cocircular", ns);
+            rep.addTime("B-17", "incircle_near_cocircular", rd);
         } else {
             rep.addNote("B-17 incircle_near_cocircular：调用失败 ⇒ 未出读数");
         }
@@ -394,13 +394,13 @@ void benchConvexHull(Report& rep, int64_t n)
             sink.add(static_cast<double>(out.vertexCount));
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
     if (bad != 0) {
         rep.addNote("B-18 hull_" + std::to_string(n) + "：构造失败 ⇒ 未出读数");
         return;
     }
     const std::string suite = "hull_" + std::to_string(n);
-    rep.addTime("B-18", suite.c_str(), ns);
+    rep.addTime("B-18", suite.c_str(), rd);
     rep.addMetric("B-18", (suite + "_vertices").c_str(), static_cast<double>(vertexCount), "count");
 }
 
@@ -447,13 +447,13 @@ void benchDelaunay(Report& rep, int64_t n)
             sink.add(static_cast<double>(out.triangleCount));
         }
     };
-    const double ns = bestPerOpNs(fn);
+    const BenchReading rd = bestPerOpNs(fn);
     if (bad != 0) {
         rep.addNote("B-18 delaunay_" + std::to_string(n) + "：构造失败 ⇒ 未出读数");
         return;
     }
     const std::string suite = "delaunay_" + std::to_string(n);
-    rep.addTime("B-18", suite.c_str(), ns);
+    rep.addTime("B-18", suite.c_str(), rd);
     rep.addMetric("B-18", (suite + "_triangles").c_str(), static_cast<double>(triangleCount),
                   "count");
     if (triangleCount > queried) {

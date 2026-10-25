@@ -101,8 +101,9 @@ void releasePairs(std::vector<XmBigInt>& as, std::vector<XmBigInt>& bs)
     bs.clear();
 }
 
-/// 大整数加法：返回耗时（ns）；失败返回 -1
-double measureAdd(const std::vector<XmBigInt>& as, const std::vector<XmBigInt>& bs)
+/// 大整数加法：测量加法路径并产出完整读数
+/// @return false ⇒ 有调用失败 ⇒ 不产出读数
+bool measureAdd(const std::vector<XmBigInt>& as, const std::vector<XmBigInt>& bs, BenchReading& rd)
 {
     Sink sink;
     int64_t bad = 0;
@@ -119,12 +120,13 @@ double measureAdd(const std::vector<XmBigInt>& as, const std::vector<XmBigInt>& 
             XmBigInt_Release(out);
         }
     };
-    const double ns = bestPerOpNs(fn);
-    return (bad == 0) ? ns : -1.0;
+    rd = bestPerOpNs(fn);
+    return bad == 0;
 }
 
-/// 大整数乘法：返回耗时（ns）；失败返回 -1
-double measureMul(const std::vector<XmBigInt>& as, const std::vector<XmBigInt>& bs)
+/// 大整数乘法：测量乘法路径并产出完整读数
+/// @return false ⇒ 有调用失败 ⇒ 不产出读数
+bool measureMul(const std::vector<XmBigInt>& as, const std::vector<XmBigInt>& bs, BenchReading& rd)
 {
     Sink sink;
     int64_t bad = 0;
@@ -141,8 +143,8 @@ double measureMul(const std::vector<XmBigInt>& as, const std::vector<XmBigInt>& 
             XmBigInt_Release(out);
         }
     };
-    const double ns = bestPerOpNs(fn);
-    return (bad == 0) ? ns : -1.0;
+    rd = bestPerOpNs(fn);
+    return bad == 0;
 }
 
 /// 在给定位宽上测一次加法
@@ -157,12 +159,13 @@ bool measureAddAt(int32_t bits, uint64_t seed, const char* suite, Report& rep)
     if (!buildPairs(ha, hb, as, bs)) {
         return false;
     }
-    const double ns = measureAdd(as, bs);
+    BenchReading rd;
+    const bool ok = measureAdd(as, bs, rd);
     releasePairs(as, bs);
-    if (ns <= 0.0) {
+    if (!ok) {
         return false;
     }
-    rep.addTime("B-20", suite, ns);
+    rep.addTime("B-20", suite, rd);
     return true;
 }
 
@@ -181,12 +184,13 @@ bool measureMulAt(int32_t bits, uint64_t seed, const char* suite, Report& rep)
     if (!buildPairs(ha, hb, as, bs)) {
         return false;
     }
-    const double ns = measureMul(as, bs);
+    BenchReading rd;
+    const bool ok = measureMul(as, bs, rd);
     releasePairs(as, bs);
-    if (ns <= 0.0) {
+    if (!ok) {
         return false;
     }
-    rep.addTime("B-20", suite, ns);
+    rep.addTime("B-20", suite, rd);
     return true;
 }
 
@@ -243,9 +247,9 @@ void runArithBench(Report& rep)
                 sink.add(static_cast<double>(out));
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addMetric("B-20", "checked_add_i64", ns, "ns");
+            rep.addMetric("B-20", "checked_add_i64", rd, "ns");
         } else {
             rep.addNote("B-20 checked_add_i64：调用失败 ⇒ 未出读数");
         }
@@ -264,9 +268,9 @@ void runArithBench(Report& rep)
                 sink.add(static_cast<double>(out));
             }
         };
-        const double ns = bestPerOpNs(fn);
+        const BenchReading rd = bestPerOpNs(fn);
         if (bad == 0) {
-            rep.addMetric("B-20", "checked_mul_i64", ns, "ns");
+            rep.addMetric("B-20", "checked_mul_i64", rd, "ns");
         } else {
             rep.addNote("B-20 checked_mul_i64：调用失败 ⇒ 未出读数");
         }

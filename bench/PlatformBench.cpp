@@ -53,15 +53,16 @@ constexpr int64_t kSliceCount = 32;
 
 /// 遍历一个 2 维视图的全部元素：返回 ns/元素（失败返回 -1）
 /// @param view 视图（dtype 必须是 F64）
-double measureTraversalNsPerElement(const XmArrayView& view)
+/// @return false ⇒ 视图形状不可用（⇒ 调用方不产出读数）
+bool measureTraversal(const XmArrayView& view, BenchReading& rd)
 {
     if (view.ndim != 2) {
-        return -1.0;
+        return false;
     }
     const int64_t rows = view.dims[0];
     const int64_t cols = view.dims[1];
     if (rows <= 0 || cols <= 0) {
-        return -1.0;
+        return false;
     }
     const double* base = static_cast<const double*>(view.data);
     const int64_t s0 = view.strides[0];
@@ -78,11 +79,8 @@ double measureTraversalNsPerElement(const XmArrayView& view)
             }
         }
     };
-    const double ns = bestPerOpNs(fn);
-    if (bad != 0) {
-        return -1.0;
-    }
-    return ns / static_cast<double>(rows * cols);
+    rd = bestPerOpNs(fn);
+    return bad == 0;
 }
 
 }  // namespace
@@ -114,9 +112,10 @@ void runPlatformBench(Report& rep)
         if (XmPlatform_ArrayPermute(&v2d, order, &vT) != XM_OK) {
             rep.addNote("B-22 stride：转置视图构造失败 ⇒ 未出读数");
         } else {
-            const double ns = measureTraversalNsPerElement(vT);
-            if (ns > 0.0) {
-                rep.addTime("B-22", "stride_traverse", ns);
+            BenchReading rd;
+            if (measureTraversal(vT, rd)) {
+                rep.addTimeScaled("B-22", "stride_traverse", rd,
+                                  1.0 / static_cast<double>(vT.dims[0] * vT.dims[1]));
                 const int same = (vT.data == v2d.data) ? 1 : 0;
                 rep.addMetric("B-22", "stride_zero_copy", static_cast<double>(same), "bool");
                 rep.addNote("B-22 stride：转置视图的 `data` 与源视图"
@@ -142,9 +141,10 @@ void runPlatformBench(Report& rep)
             if (XmPlatform_ArrayBroadcastTo(&v1d, dims2, 2, &vB) != XM_OK) {
                 rep.addNote("B-22 broadcast：广播视图构造失败 ⇒ 未出读数");
             } else {
-                const double ns = measureTraversalNsPerElement(vB);
-                if (ns > 0.0) {
-                    rep.addTime("B-22", "broadcast_traverse", ns);
+                BenchReading rd;
+                if (measureTraversal(vB, rd)) {
+                    rep.addTimeScaled("B-22", "broadcast_traverse", rd,
+                                      1.0 / static_cast<double>(vB.dims[0] * vB.dims[1]));
                     const int same = (vB.data == v1d.data) ? 1 : 0;
                     rep.addMetric("B-22", "broadcast_zero_copy", static_cast<double>(same), "bool");
                     rep.addNote("B-22 broadcast：广播视图的 `data` 与源视图"
@@ -168,9 +168,10 @@ void runPlatformBench(Report& rep)
         if (XmPlatform_ArraySlice(&v2d, starts, counts, &vS) != XM_OK) {
             rep.addNote("B-22 slice：切片视图构造失败 ⇒ 未出读数");
         } else {
-            const double ns = measureTraversalNsPerElement(vS);
-            if (ns > 0.0) {
-                rep.addTime("B-22", "slice_traverse", ns);
+            BenchReading rd;
+            if (measureTraversal(vS, rd)) {
+                rep.addTimeScaled("B-22", "slice_traverse", rd,
+                                  1.0 / static_cast<double>(vS.dims[0] * vS.dims[1]));
                 /* 切片的 `data` 应落在源缓冲内部（偏移 = 行起点 × 列数 + 列起点） */
                 const void* expected =
                     static_cast<const void*>(&buf[kSliceStart * kCols + kSliceStart]);
