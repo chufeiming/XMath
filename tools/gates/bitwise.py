@@ -31,7 +31,7 @@ XMath — 工业级数学库内核引擎
    本工具对清单**只读不写**（清单自 rewrite 即假绿）。清单初始为空。
    **基线（docs/BITWISE/*.txt）则相反**：它是门禁自己的比对对象，工具**只在
    「合规比对通过」（A 与 B 逐字节一致）时**按 `--write` 写——基线缺失 ⇒ 新建；
-   基线已存在且与本次构建有差异 ⇒ **重写**（"有意变更 ⇒ 重拍基线"是唯一合法
+   基线已存在且与本次构建有差异 ⇒ **重写**（"有意变更 \u21d2 重拍基线"是唯一合法
    路径）；**合规比对失败 ⇒ 拒绝写**（不把"两份构型不一致"的状态固化成基线）。
 
    **测量面的口径（两条，缺一不可）**：① 公共头（include/XMath/**/*.h）里**声明**的
@@ -73,7 +73,7 @@ XMath — 工业级数学库内核引擎
       `-ffp-contract=off` **逐字节相同** ⇒ **旧版 `opt3-fma` 对照构型没有
       FMA** ⇒ 对照恒等 ⇒ **假绿** ⇒ ⇒ 对照构型改为**显式** `-mfma`（x86）/
       `/arch:AVX2`（MSVC x86），并**扫 canary 汇编**证明 FMA 已落地
-      （没落地 ⇒ 判红，不是"没差异 ⇒ 通过"）。
+      （没落地 ⇒ 判红，不是"没差异 \u21d2 通过"）。
    ② **覆盖面审计机械化**：每个已实现的公共数值入口**必须**落在「测量面」或
       「形态不支持清单」之一 ⇒ `n_silent_drops` **恒为 0** ⇒ 静默丢弃不可能
       复活；形态不支持者**全量列出并附理由**。
@@ -597,7 +597,7 @@ def shape_reasons(cand: Candidate) -> List[str]:
     if cand.n_array_params:
         reasons.append("含数组形参 %d 个（数组不是标量形态）" % cand.n_array_params)
     if has_d and has_f:
-        reasons.append("混档（同时含 double 与 float 形参）⇒ 两档都不合规")
+        reasons.append("混档（同时含 double 与 float 形参）\u21d2 两档都不合规")
     elif has_d:
         if cand.n_double_out != 1:
             reasons.append("f64 档 double 标量值出参 %d 个（须恰好 1 个）"
@@ -611,7 +611,7 @@ def shape_reasons(cand: Candidate) -> List[str]:
         if cand.n_float_in < 1:
             reasons.append("f32 档无 float 入参（须 ≥ 1 个同档入参）")
     else:
-        reasons.append("无数值形参（形参仅 int/句柄/结构体等）⇒ 非数值入口")
+        reasons.append("无数值形参（形参仅 int/句柄/结构体等）\u21d2 非数值入口")
     return reasons
 
 
@@ -1330,7 +1330,7 @@ def run_cmd(argv: Sequence[str], cwd: Optional[str] = None,
 
 
 def find_compiler() -> Optional[Compiler]:
-    """找一个可用的 C++ 编译器。找不到 ⇒ 门禁 SKIPPED（不是通过）。"""
+    """找一个可用的 C++ 编译器。找不到 \u21d2 门禁 SKIPPED（不是通过）。"""
     names: List[str] = []
     env = os.environ.get("XM_CXX") or os.environ.get("CXX")
     if env:
@@ -1767,7 +1767,7 @@ class FamilyDiff(NamedTuple):
 
 
 def aggregate_by_family(items: Sequence[DiffItem], width: int) -> List[FamilyDiff]:
-    """把差异项**逐族**聚合（width = 64 ⇒ f64 档；32 ⇒ f32 档）。"""
+    """把差异项**逐族**聚合（width = 64 \u21d2 f64 档；32 \u21d2 f32 档）。"""
     n_points: Dict[str, int] = {}
     funcs: Dict[str, Set[str]] = {}
     max_ulp: Dict[str, Optional[int]] = {}
@@ -1962,7 +1962,7 @@ def check_f32_source(lines: Sequence[str]) -> F32SrcResult:
 #   ⇒ 该函数已删除；基线处置的**唯一真源**是 decide_baseline_action（见下）。
 
 def decide_scan_surface(n_probeable: int) -> Optional[int]:
-    """扫描面为空 ⇒ 退出码 2（SKIPPED，**不等于通过**）。"""
+    """扫描面为空 \u21d2 退出码 2（SKIPPED，**不等于通过**）。"""
     return EXIT_SKIP if n_probeable == 0 else None
 
 
@@ -1987,7 +1987,7 @@ def decide_selfproof(flags_a: Sequence[str], flags_b: Sequence[str],
 #   的目标码**逐字节相同** ⇒ 对照恒等 ⇒ **假绿**，而门禁当时**照样绿灯**
 #   （合规比对 A vs B 通过 ⇒ 判 OK）。
 #   ⇒ 判据必须是**机械的**：**扫描 canary 汇编里有没有 FMA 指令**。
-#   ⇒ 没有 ⇒ 对照**无意义** ⇒ 判红（不是"没差异 ⇒ 通过"）。
+#   ⇒ 没有 ⇒ 对照**无意义** ⇒ 判红（不是"没差异 \u21d2 通过"）。
 
 def detect_fma(asm_text: str, machine: Optional[str] = None) -> bool:
     """汇编文本里**有没有** FMA 指令（对照构型落地的机械判据）。
@@ -2024,7 +2024,7 @@ def baseline_path(root: str, key: str) -> str:
 
 
 def f32_baseline_path(root: str, key: str) -> str:
-    """f32 档基线路径（rev4）：**独立文件** ⇒ 不污染 f64 档三份基线的语义。"""
+    """f32 档基线路径（rev4）：**独立文件** \u21d2 不污染 f64 档三份基线的语义。"""
     return os.path.join(root, BASELINE_REL.replace("/", os.sep),
                         "%s.txt" % F32_BASELINE_NAMES[key])
 
@@ -2200,9 +2200,9 @@ def run_gate(root: str, write: bool, keep_temp: bool,
     print("    数值入口 %d = 测量面 %d（f64 档 %d + f32 档 %d）+ 形态不支持 %d"
           % (disc.n_numeric, disc.n_measured, len(cands64), len(cands32),
              disc.n_numeric - disc.n_measured))
-    print("    非数值入口（无数值形参 ⇒ 不在数值测量口径内）%d（**同样全量列出**）"
+    print("    非数值入口（无数值形参 \u21d2 不在数值测量口径内）%d（**同样全量列出**）"
           % disc.n_non_numeric)
-    print("    ★ 静默丢弃 %d 个（数值入口 − 测量面 − 形态不支持）⇒ %s"
+    print("    ★ 静默丢弃 %d 个（数值入口 − 测量面 − 形态不支持）\u21d2 %s"
           % (disc.n_silent_drops,
              "合格（必须为 0）" if disc.n_silent_drops == 0 else "**不合格**"))
     if unsupported:
@@ -2349,8 +2349,8 @@ def run_gate(root: str, write: bool, keep_temp: bool,
               % ("是" if fma_landed else "否"))
         print("    C 构型旗串: %s" % " ".join(config_all_flags(comp.family, "C")))
         if decide_fma_selfproof(fma_landed) != EXIT_PASS:
-            print("  ERROR 对照构型未落地 FMA ⇒ 对照恒等 ⇒ **假绿** ⇒ 判红（不是通过）")
-            print("        ⇒ 对照构型必须**显式**打开 FMA 指令集"
+            print("  ERROR 对照构型未落地 FMA \u21d2 对照恒等 \u21d2 **假绿** \u21d2 判红（不是通过）")
+            print("        \u21d2 对照构型必须**显式**打开 FMA 指令集"
                   "（x86: -mfma / /arch:AVX2；aarch64: FMA 是基线指令）")
             return EXIT_FAIL
         print("    结论: FMA 已落地（对照构型有意义）")
@@ -2860,9 +2860,9 @@ def selftest() -> int:
     #   函数**主流程一次都不调** ⇒ S5 钉的是**死代码**（"看起来被测、其实没
     #   生效"的判据，工具里最容易骗过人的一种）⇒ 该函数已删除。
     #   本例改钉**主流程真正走的路径**：拿微型库跑 run_gate，直接看退出码。
-    expect(EXIT_USAGE == 3, "S5：基线缺失且未 --write ⇒ 退出码必须是 3")
+    expect(EXIT_USAGE == 3, "S5：基线缺失且未 --write \u21d2 退出码必须是 3")
     expect(decide_baseline_action(False, True, False, 0) == "missing",
-           "S5：基线缺失且未 --write ⇒ 处置决策为 missing（主流程据此返回 3）")
+           "S5：基线缺失且未 --write \u21d2 处置决策为 missing（主流程据此返回 3）")
     if comp is None:
         print("selftest SKIPPED S5 端到端：找不到 C++ 编译器（未跑，不是通过）")
     else:
@@ -2873,7 +2873,7 @@ def selftest() -> int:
                 rc_write = run_gate(mini, True, False)
                 rc_exist = run_gate(mini, False, False)
             expect(rc_missing == EXIT_USAGE,
-                   "S5：基线缺失且未 --write ⇒ 退出码 3（实得 %d）" % rc_missing)
+                   "S5：基线缺失且未 --write \u21d2 退出码 3（实得 %d）" % rc_missing)
             expect(rc_write == EXIT_PASS,
                    "S5：允许 --write 时不因缺基线判红（实得 %d）" % rc_write)
             expect(rc_exist == EXIT_PASS,
@@ -2981,17 +2981,17 @@ def selftest() -> int:
     #   文案却让使用者「用 --write 重写基线」⇒ 文案承诺的流程不可达。
     #   本例把该路径钉成可测判据，避免它再次退化。
     expect(decide_baseline_action(False, True, False, 0) == "missing",
-           "S11：基线缺失且未 --write ⇒ 报缺失")
+           "S11：基线缺失且未 --write \u21d2 报缺失")
     expect(decide_baseline_action(True, True, False, 0) == "create",
-           "S11：基线缺失 + 允许写 + 合规通过 ⇒ 新建")
+           "S11：基线缺失 + 允许写 + 合规通过 \u21d2 新建")
     expect(decide_baseline_action(True, False, False, 0) == "refuse",
-           "S11：基线缺失 + 合规比对失败 ⇒ 拒绝新建（不固化不一致态）")
+           "S11：基线缺失 + 合规比对失败 \u21d2 拒绝新建（不固化不一致态）")
     expect(decide_baseline_action(True, True, True, 0) == "same",
-           "S11：基线存在且无差异 ⇒ 一致")
+           "S11：基线存在且无差异 \u21d2 一致")
     expect(decide_baseline_action(True, True, True, 10) == "overwrite",
-           "S11：★ 基线存在 + 有差异 + 允许写 + 合规通过 ⇒ **重写**（修复点）")
+           "S11：★ 基线存在 + 有差异 + 允许写 + 合规通过 \u21d2 **重写**（修复点）")
     expect(decide_baseline_action(True, False, True, 10) == "diff",
-           "S11：基线存在 + 合规比对失败 ⇒ 判红且不重写")
+           "S11：基线存在 + 合规比对失败 \u21d2 判红且不重写")
     expect(decide_baseline_action(False, True, True, 10) == "diff",
            "S11：只读模式下不得重写基线")
     # ★ 2026-10-24 补的**两个格**（复核 V-1 的变异实测发现输入空间有洞）：
@@ -3000,9 +3000,9 @@ def selftest() -> int:
     #   （只读模式下把"无差异"误判成"有差异"）⇒ 主流程会打印「与基线**不一致**
     #   （差异 0 项）」并返回 EXIT_FAIL ⇒ **假红**（没有真差异却判红）。
     expect(decide_baseline_action(False, True, True, 0) == "same",
-           "S11：基线存在 + 无差异 + 只读模式 ⇒ 一致（不得误判成有差异）")
+           "S11：基线存在 + 无差异 + 只读模式 \u21d2 一致（不得误判成有差异）")
     expect(decide_baseline_action(False, False, True, 0) == "same",
-           "S11：基线存在 + 无差异 + 只读模式 + 合规失败 ⇒ 仍是一致（无差异即无差异）")
+           "S11：基线存在 + 无差异 + 只读模式 + 合规失败 \u21d2 仍是一致（无差异即无差异）")
     # **阳性对照**：只读模式下「无差异」与「有差异」必须给出**不同**判定 ⇒
     # 证明这两个格不是恒返回同一个值（否则上面两条断言可能一起"假绿"）。
     expect(decide_baseline_action(False, True, True, 0)
@@ -3043,7 +3043,7 @@ def selftest() -> int:
         cands64, unsup64 = d13.cands, d13.unsupported
         f32b = [c for c in cands64 if c.is_f32]
         expect(len(f32b) == 0,
-               "S13 阴性对照：无 f32 入口的夹具 ⇒ f32 读数必须为 0（实得 %d）"
+               "S13 阴性对照：无 f32 入口的夹具 \u21d2 f32 读数必须为 0（实得 %d）"
                % len(f32b))
 
         # ── S14 保守对照：夹具不可定位（声明了但无实现）⇒ 跳过而非编造 ────
@@ -3069,10 +3069,10 @@ def selftest() -> int:
         finally:
             globals()["ENABLE_F32"] = True
         expect(len(f32m) == 0,
-               "S15 变异自证：关掉 f32 支持 ⇒ f32 测量面读数必须变为 0（实得 %d）"
+               "S15 变异自证：关掉 f32 支持 \u21d2 f32 测量面读数必须变为 0（实得 %d）"
                % len(f32m))
         expect("XmDemo_SquareF" in um,
-               "S15 变异自证：关掉 f32 支持 ⇒ 该入口必须落到「形态不支持」清单"
+               "S15 变异自证：关掉 f32 支持 \u21d2 该入口必须落到「形态不支持」清单"
                "（可见，不得静默丢弃）")
         # 阳性对照：打开时读数**非零** ⇒ 上面那条不是恒真
         expect(len(f32c) != len(f32m),
@@ -3160,10 +3160,10 @@ def selftest() -> int:
            "S18：跨符号距离必须巨大")
     expect(f32_ulp_distance(0x7FC00000, 0x3F800000) is None,
            "S18：NaN 不可比 => None")
-    expect(decide_f32_deviation_budget(0) == 0, "S18：n=0 ⇒ 预算 0")
-    expect(decide_f32_deviation_budget(90) == 1, "S18：n=90 ⇒ 预算 1")
+    expect(decide_f32_deviation_budget(0) == 0, "S18：n=0 \u21d2 预算 0")
+    expect(decide_f32_deviation_budget(90) == 1, "S18：n=90 \u21d2 预算 1")
     expect(decide_f32_deviation_budget(10 ** 9) == 953,
-           "S18：n=10^9 ⇒ 预算 953（= floor(n×2^-20)）")
+           "S18：n=10^9 \u21d2 预算 953（= floor(n×2^-20)）")
 
     def _mk32(fn: str, vhex: str, refhex: str) -> str:
         return ("%s|3f800000|st=0|v=%s|a=0000000000000000|r=0000000000000000"
@@ -3172,22 +3172,22 @@ def selftest() -> int:
     ref1 = "3ff0000000000000"                  # 1.0 的 f64 位模式
     r_exact = check_f32_source([_mk32("F", "3f800000", ref1)])
     expect(r_exact.n_pairs == 1 and r_exact.n_exact == 1 and r_exact.t1_ok
-           and r_exact.t2_ok, "S18：逐位全等 ⇒ T1/T2 都通过")
+           and r_exact.t2_ok, "S18：逐位全等 \u21d2 T1/T2 都通过")
     r_ulp1 = check_f32_source([_mk32("F", "3f800001", ref1)])
     expect(r_ulp1.n_ulp1 == 1 and r_ulp1.t1_ok,
            "S18：Δ=1 ulp32 不违反 T1（容得下双重舍入）")
     expect(r_ulp1.t2_ok,
-           "S18：n=1 时 1 个偏离点仍在预算 1 内 ⇒ T2 通过")
+           "S18：n=1 时 1 个偏离点仍在预算 1 内 \u21d2 T2 通过")
     r_two = check_f32_source([_mk32("F", "3f800001", ref1),
                               _mk32("G", "3f800001", ref1)])
     expect(not r_two.t2_ok,
-           "S18：2 个偏离点超出预算 1 ⇒ T2 判红（抓系统性偏差）")
+           "S18：2 个偏离点超出预算 1 \u21d2 T2 判红（抓系统性偏差）")
     r_far = check_f32_source([_mk32("F", "3f800005", ref1)])
     expect(not r_far.t1_ok and len(r_far.violations) == 1,
-           "S18：Δ=5 ulp32 ⇒ T1 判红")
+           "S18：Δ=5 ulp32 \u21d2 T1 判红")
     r_noref = check_f32_source([_mk32("F", "3f800000", "NA")])
     expect(r_noref.n_no_ref == 1 and r_noref.n_pairs == 0,
-           "S18：没有同源参考 ⇒ 记为不可比，不编造读数")
+           "S18：没有同源参考 \u21d2 记为不可比，不编造读数")
 
     # ── S19 f32 端到端（需要编译器）：夹具的 f32 与 f64 **必然同源** ──────
     if comp is None:
@@ -3245,9 +3245,9 @@ def selftest() -> int:
 
     # ── S21 FMA 落地自证的判定：没落地 ⇒ 判红（假绿防护）─────────────────
     expect(decide_fma_selfproof(True) == EXIT_PASS,
-           "S21：FMA 已落地 ⇒ 对照有意义 ⇒ 判据通过")
+           "S21：FMA 已落地 \u21d2 对照有意义 \u21d2 判据通过")
     expect(decide_fma_selfproof(False) == EXIT_FAIL,
-           "S21：FMA 未落地 ⇒ 对照恒等（假绿）⇒ 必须判红")
+           "S21：FMA 未落地 \u21d2 对照恒等（假绿）\u21d2 必须判红")
 
     # ── S22 逐族读数：族归并 + ulp 距离 + 聚合表 ───────────────────────────
     expect(family_of("XmSpecial_Sin") == "XmSpecial",
@@ -3263,17 +3263,17 @@ def selftest() -> int:
     expect(value_ulp_distance("X|v=3f800000", "X|v=3f800001", 32) == 1,
            "S22：f32 档相邻位模式的 ulp 距离为 1")
     expect(value_ulp_distance(la, lb, 32) is None,
-           "S22：位宽不符 ⇒ 不可比（不得硬算）")
+           "S22：位宽不符 \u21d2 不可比（不得硬算）")
     rows = aggregate_by_family([DiffItem("changed", la, lb),
                                 DiffItem("changed", lc, lc2)], 64)
-    expect(len(rows) == 2, "S22：两个族 ⇒ 两行读数（实得 %d）" % len(rows))
+    expect(len(rows) == 2, "S22：两个族 \u21d2 两行读数（实得 %d）" % len(rows))
     expect(any(r.family == "XmSpecial" and r.n_points == 1 and r.n_funcs == 1
                and r.max_ulp == 1 for r in rows),
            "S22：XmSpecial 行的点数/函数数/最大 ulp 正确")
     expect(any(r.family == "XmVerify" and r.n_points == 1 for r in rows),
            "S22：XmVerify 行正确（逐族不混）")
     expect(aggregate_by_family([], 64) == [],
-           "S22：无差异 ⇒ 空表（不得凭空造族）")
+           "S22：无差异 \u21d2 空表（不得凭空造族）")
 
     # ── S23 覆盖面归属**完备性**：每个入口都必须有归属 + 理由 ───────────────
     # ★ 这条是「静默丢弃必须为 0」的**回归夹具**：若有人把「无数值形参」或
@@ -3344,7 +3344,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                          "拒绝写（不把不一致状态固化成基线）。已存在的基线在合规通过"
                          "且与本次构建有差异时会被**覆盖重写**（有意变更 \u21d2 重拍基线，"
                          "是唯一合法路径）。**f32 档基线另有一道写入门禁**：只有"
-                         "「f32 同源比对通过」才允许写 ⇒ f32 档有系统性偏差时拒绝"
+                         "「f32 同源比对通过」才允许写 \u21d2 f32 档有系统性偏差时拒绝"
                          "把结果拍成基线。" % BASELINE_REL)
     ap.add_argument("--selftest", action="store_true",
                     help="只跑判据自测（正反例），不构建探针")
