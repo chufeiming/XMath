@@ -82,6 +82,12 @@
  *  变更:
  *      2026-10-24  rev1  初版（W-I：L1 完整不可约因式分解 —— Berlekamp +
  *                     Cantor–Zassenhaus；公共面只增不改）
+ *      2026-10-25  rev2  W-N6c：整改 `XmNumberTheory_PolyFactor` 的**失败路径
+ *                     写出参**违规（26 篇 A-171 的 L1 一条）：① 查询模式先写
+ *                     `*count`、后复制首项系数（可 `XM_OOM`）；② 填充模式先把
+ *                     `factors[i]` 拷进调用方数组、后复制首项系数 ⇒ 失败时留下
+ *                     半成品 ⇒ 改为**内部工作区算完 → 最后一次性提交**
+ *                     （22 篇 §3.1）。**公共签名与 ABI 零漂移**（只改实现）
  *============================================================================*/
 #include "NumberTheory/Internal/Alloc.hpp"
 #include "NumberTheory/Internal/Field.hpp"
@@ -2030,46 +2036,59 @@ XmStatus XmNumberTheory_PolyFactor(const XmPoly a, XmPoly* factors, int32_t cap,
     }
     SortFactors(&factorList);
     const int32_t need = static_cast<int32_t>(factorList.Size());
-    if (cap == 0) {
-        /* 查询模式：写需求数与首项系数；**不写** `factors` */
-        *count = need;
-        XmBigInt num = nullptr;
-        XmBigInt den = nullptr;
-        st = XmBigInt_Copy(lcNum, &num);
-        if (!XM_SUCCEEDED(st)) {
-            (void)XmBigInt_Release(lcNum);
-            (void)XmBigInt_Release(lcDen);
-            FreeFactorList(&factorList);
-            return st;
-        }
-        st = XmBigInt_Copy(lcDen, &den);
-        (void)XmBigInt_Release(lcNum);
-        (void)XmBigInt_Release(lcDen);
-        if (!XM_SUCCEEDED(st)) {
-            (void)XmBigInt_Release(num);
-            FreeFactorList(&factorList);
-            return st;
-        }
-        *leadNum = num;
-        *leadDen = den;
-        FreeFactorList(&factorList);
-        return XM_OK;
-    }
-    if (cap < need) {
-        /* 容量不足：只写需求数；`factors` 与 `leadNum` / `leadDen` **不写** */
+
+    /* ★ 22 篇 §3.1（通用判据，D-105）：失败路径**一律不写任何调用方出参**。
+     *   ⇒ 原实现有两处违规：
+     *     ① **查询模式**（`cap == 0`）：先写 `*count = need`，**之后**才复制首项
+     *        系数（可 `XM_OOM`）⇒ 失败时 `*count` 已被改写；
+     *     ② **填充模式**：先把 `factors[i]` 拷进调用方的数组，**之后**才复制首项
+     *        系数（可 `XM_OOM`）⇒ 失败时调用方数组里留下**半成品**因子。
+     *   ⇒ 正解：**内部工作区算完 → 最后一次性提交**。
+     *
+     *   ⚠ **容量不足（`XM_OVERFLOW`）的判定必须排在复制之前**：它是 E1 例外
+     *     （写需求数），且失败码必须恒为 `XM_OVERFLOW` ⇒ 若把复制提到它前面，
+     *     分配失败会把 `XM_OVERFLOW` 顶成 `XM_OOM` ⇒ 调用方拿不到需求数、
+     *     两段式退化。故 `cap > 0 && cap < need` 先行短路。 */
+    if ((cap > 0) && (cap < need)) {
+        /* 容量不足：只写需求数（E1）；`factors` 与 `leadNum` / `leadDen` **不写** */
         *count = need;
         FreeFactorList(&factorList);
         (void)XmBigInt_Release(lcNum);
         (void)XmBigInt_Release(lcDen);
         return XM_OVERFLOW;
     }
+
+    /* 内部工作区：首项系数（分子 / 分母）——此步可能 `XM_OOM` */
+    XmBigInt num = nullptr;
+    XmBigInt den = nullptr;
+    st = XmBigInt_Copy(lcNum, &num);
+    if (XM_SUCCEEDED(st)) {
+        st = XmBigInt_Copy(lcDen, &den);
+    }
+    (void)XmBigInt_Release(lcNum);
+    (void)XmBigInt_Release(lcDen);
+    if (!XM_SUCCEEDED(st)) {
+        (void)XmBigInt_Release(num);
+        FreeFactorList(&factorList);
+        return st; /* 失败：`factors` / `*count` / `*leadNum` / `*leadDen` 一字未动 */
+    }
+
+    if (cap == 0) {
+        /* 查询模式：写需求数与首项系数；**不写** `factors` */
+        *count = need;
+        *leadNum = num;
+        *leadDen = den;
+        FreeFactorList(&factorList);
+        return XM_OK;
+    }
+
     /* 全部成功后才写调用方的数组（失败不留半成品） */
     XmI_Buffer<XmPoly> handles;
     st = handles.Resize(static_cast<size_t>(need));
     if (!XM_SUCCEEDED(st)) {
+        (void)XmBigInt_Release(num);
+        (void)XmBigInt_Release(den);
         FreeFactorList(&factorList);
-        (void)XmBigInt_Release(lcNum);
-        (void)XmBigInt_Release(lcDen);
         return st;
     }
     for (int32_t i = 0; i < need; ++i) {
@@ -2079,38 +2098,16 @@ XmStatus XmNumberTheory_PolyFactor(const XmPoly a, XmPoly* factors, int32_t cap,
             for (int32_t j = 0; j < i; ++j) {
                 XmI_PolyHandleFree(handles[static_cast<size_t>(j)]);
             }
+            (void)XmBigInt_Release(num);
+            (void)XmBigInt_Release(den);
             FreeFactorList(&factorList);
-            (void)XmBigInt_Release(lcNum);
-            (void)XmBigInt_Release(lcDen);
             return st;
         }
         handles[static_cast<size_t>(i)] = handle;
     }
+    /* ★ 一次性提交：此后再无任何可能失败的调用 */
     for (int32_t i = 0; i < need; ++i) {
         factors[i] = handles[static_cast<size_t>(i)];
-    }
-    XmBigInt num = nullptr;
-    XmBigInt den = nullptr;
-    st = XmBigInt_Copy(lcNum, &num);
-    if (!XM_SUCCEEDED(st)) {
-        for (int32_t j = 0; j < need; ++j) {
-            XmI_PolyHandleFree(handles[static_cast<size_t>(j)]);
-        }
-        FreeFactorList(&factorList);
-        (void)XmBigInt_Release(lcNum);
-        (void)XmBigInt_Release(lcDen);
-        return st;
-    }
-    st = XmBigInt_Copy(lcDen, &den);
-    (void)XmBigInt_Release(lcNum);
-    (void)XmBigInt_Release(lcDen);
-    if (!XM_SUCCEEDED(st)) {
-        (void)XmBigInt_Release(num);
-        for (int32_t j = 0; j < need; ++j) {
-            XmI_PolyHandleFree(handles[static_cast<size_t>(j)]);
-        }
-        FreeFactorList(&factorList);
-        return st;
     }
     *count = need;
     *leadNum = num;

@@ -19,20 +19,31 @@
  *      **R3 负路径用哨兵证明"失败不写出参"**：出参先塞一个**合法**的旧句柄，失败
  *      后检查它**原封不动**（22 篇 §3.1）⇒ 只有哨兵仍在，才说明失败路径没写
  *      半成品；用空指针当哨兵测不出"写了空指针"这一类破坏。
+ *
+ *      **R4 OOM 注入锚要能命中"末尾那一次"分配（2026-10-25 rev2 增补）**：
+ *      「全部失败」只能命中**最早**的分配点 ⇒ 命中不到**末尾**那一次 ⇒ 而末尾那
+ *      一次正是要钉的**写序**（首项系数的两次复制排在「写调用方出参」**之后**）。
+ *      ⇒ 本文件自带的注入器比先例多一维：**第几次分配请求失败**。
  *------------------------------------------------------------------------------
- *  依赖:   framework/case、arith/bigint、numtheory/poly、numtheory/polyfactor
+ *  依赖:   framework/case、arith/bigint、core/mem、numtheory/poly、numtheory/polyfactor
  *  导出:   XmTest_NumberTheoryPoly_Run
  *  不变量: ① 每次断言对 asserts 恰 +1；② 失败数 > 0 ⇒ 返回码非 0；
  *          ③ 本套件不持有全局可变状态
- *  线程:   单线程（测试工具）
+ *  线程:   单线程（测试工具；`XmMem_SetAllocator` 是进程级写 ⇒ 不得并行）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-23  rev1  初版（R7-WA：L1 数论第二批切片 —— 多项式套件）
+ *      2026-10-25  rev2  W-N6c：补 **§3.1 回归锚**（26 篇 A-171 的 L1 一条）：
+ *                         `XmNumberTheory_PolyFactor` 的 `XM_OOM` 路径 ⇒
+ *                         `factors[]` / `*count` / `*leadNum` / `*leadDen`
+ *                         **逐字节**保持调用方原值（无半成品因子）；查询模式与
+ *                         填充模式**各扫一遍**分配失败点。**断言数净增，零删除**
  *============================================================================*/
 #include "Framework/Case.h"
 #include "NumberTheoryTestUtil.hpp"
 
 #include "XMath/Arith/BigInt.h"
+#include "XMath/Core/Mem.h"
 #include "XMath/NumberTheory/Field.h"
 #include "XMath/NumberTheory/Poly.h"
 #include "XMath/NumberTheory/PolyFactor.h"
@@ -40,9 +51,91 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
+
+/* ── 分配器注入（OOM 注入锚）────────────────────────────────────────────────
+ * ★ 手法沿用仓内先例 `tests/Unit/NumberTheory/TestNumberTheoryAllocFailure.cpp`：
+ *   `XmMem_SetAllocator` 是**进程级**写 ⇒ 策略开关放在**调用方的栈上**、经 `user`
+ *   传给分配器 ⇒ 无文件作用域可变状态（22 篇 §5）；离开作用域由 RAII 守卫**还原**。
+ * ★ 本文件比先例多一维：**第几次分配请求失败**（`failAt`）——「全部失败」只能命中
+ *   **最早**的分配点，命中不到「**末尾**那一次」⇒ 而末尾那一次正是本单要钉的
+ *   **写序**（首项系数的两次复制排在「写调用方出参」之后）。
+ */
+
+//// 注入分配器的行为策略（**放在调用方的栈上**；无文件作用域可变状态）
+struct OomPolicy {
+    size_t allocCount; ///< 注入期间已发生的分配请求次数（**含** realloc；释放不计）
+    size_t failAt;     ///< 第几次分配请求失败（0 = 不按次数失败）
+};
+
+/// 注入的分配器：释放路径（size == 0）**照常放行**，否则计数并按策略失败
+/// @note 释放必须放行：否则失败路径上「释放已分配的块」会变成泄漏（ASan 当场判红）。
+void* OomAlloc(void* ptr, size_t size, void* user)
+{
+    OomPolicy* pol = static_cast<OomPolicy*>(user);
+    if (size == 0u) {
+        std::free(ptr);
+        return nullptr;
+    }
+    if (pol != nullptr) {
+        ++pol->allocCount;
+        if ((pol->failAt != 0u) && (pol->allocCount == pol->failAt)) {
+            return nullptr; /* 注入的失败点 ⇒ XmMem_Alloc / XmMem_Realloc 返回 XM_OOM */
+        }
+    }
+    if (ptr != nullptr) {
+        return std::realloc(ptr, size);
+    }
+    return std::malloc(size);
+}
+
+/// 分配器守卫：RAII ⇒ 离开作用域必还原（`XmMem_SetAllocator` 是进程级写）
+class OomGuard {
+public:
+    explicit OomGuard(OomPolicy& policy) : policy_(&policy)
+    {
+        XmMem_SetAllocator(&OomAlloc, policy_);
+    }
+    ~OomGuard()
+    {
+        XmMem_SetAllocator(nullptr, nullptr); /* 还原默认分配器（并清掉 user 上下文） */
+    }
+    OomGuard(const OomGuard&) = delete;
+    OomGuard& operator=(const OomGuard&) = delete;
+
+private:
+    OomPolicy* policy_;
+};
+
+/// 出参的哨兵字节模式：`0xA5` 交替 ⇒ 与「全 0」可区分（能分辨「写了 0」与「根本没写」）
+const unsigned char kOutSentinelByte = 0xA5u;
+
+/// 把一块内存**逐字节**填成哨兵模式
+void FillOutSentinel(void* dst, size_t bytes)
+{
+    std::memset(dst, static_cast<int>(kOutSentinelByte), bytes);
+}
+
+/// 两块内存是否逐字节相同
+bool OutSameBytes(const void* a, const void* b, size_t bytes)
+{
+    return std::memcmp(a, b, bytes) == 0;
+}
+
+/// 逐字节相等的断言（**无容差**：整数 / 位精确比较；来源等级：本仓契约）
+/// @note tolSrc 内嵌在失败文本里（21 篇 §3.1 的 tolSrc 纪律：连「无容差」的判据
+///       也要写清凭什么判）——判据来源 = 22 篇 §3.1「失败路径出参保持调用方原值」。
+void CheckOutSameBytes(xmt::Case& c, bool cond, const char* what)
+{
+    char msg[420];
+    std::snprintf(msg, sizeof msg,
+                  "%s [tolSrc: 出参逐字节相等（无容差；整数/位精确比较）；来源等级：本仓契约 22 篇 §3.1]",
+                  what);
+    c.Check(cond, msg);
+}
 
 /* ── 参照一：int64 精确多项式（与被测的 BigInt 有理路径完全独立）─────────────── */
 
@@ -2504,6 +2597,138 @@ extern "C" int XmTest_NumberTheoryPoly_Run(void)
             }
             std::snprintf(msg, sizeof msg, "确定性: 同一输入重复分解 10 次的因子列表与首项系数逐字节相同");
             c.Check(allSame, msg);
+            (void)XmNumberTheory_PolyRelease(a);
+        }
+
+        /* ── §3.1 回归锚（W-N6c；26 篇 A-171 的 L1 一条）：`XM_OOM` 失败路径
+         *   **不得**改写任何调用方出参（22 篇 §3.1 通则；`XM_OOM` **不属** E1
+         *   「写需求数」/ E2「唯一诊断出参」两处例外）。
+         *   ★ 手法：注入分配器 ⇒ **逐个分配失败点扫描** ⇒ 每个失败点都必须
+         *     「返回 XM_OOM 且出参逐字节保持调用方原值」。
+         *   ★ 两种模式各扫一遍：① **查询模式**（`cap == 0`）——违规点是把
+         *     `*count` 写在首项系数的复制**之前**；② **填充模式**——违规点是把
+         *     `factors[i]` 写进调用方数组**之后**才复制首项系数（⇒ 半成品）。 */
+        {
+            const int64_t oomCoeffs[3] = {-1, 0, 1}; /* x^2-1 ⇒ 两个一次因子 */
+            XmPoly a = nullptr;
+            c.Status(XmNumberTheory_PolyFromI64(oomCoeffs, 3, &a), XM_OK,
+                     "OOM 锚：构造输入 x^2-1");
+
+            /* ① 查询模式（`cap == 0`）：`*count` / `*leadNum` / `*leadDen` 不得被改写 */
+            {
+                size_t total = 0u;
+                {
+                    OomPolicy policy{0u, 0u};
+                    OomGuard guard(policy);
+                    int32_t cnt = 0;
+                    XmBigInt ln = nullptr;
+                    XmBigInt ld = nullptr;
+                    c.Status(XmNumberTheory_PolyFactor(a, nullptr, 0, &cnt, &ln, &ld), XM_OK,
+                             "OOM 锚：PolyFactor 查询模式计数趟（分配器不失败）成功");
+                    total = policy.allocCount;
+                    (void)XmBigInt_Release(ln);
+                    (void)XmBigInt_Release(ld);
+                }
+                c.Check(total > 0u, "OOM 锚：计数趟确实发生了分配请求（否则扫描是空转）");
+                size_t hit = 0u;
+                for (size_t n = 1u; n <= total; ++n) {
+                    OomPolicy policy{0u, n};
+                    OomGuard guard(policy);
+                    int32_t cnt = 0;
+                    FillOutSentinel(&cnt, sizeof cnt);
+                    XmBigInt ln = nullptr;
+                    XmBigInt ld = nullptr;
+                    unsigned char snapCnt[sizeof(int32_t)];
+                    unsigned char snapLn[sizeof(XmBigInt)];
+                    unsigned char snapLd[sizeof(XmBigInt)];
+                    std::memcpy(snapCnt, &cnt, sizeof snapCnt);
+                    std::memcpy(snapLn, &ln, sizeof snapLn);
+                    std::memcpy(snapLd, &ld, sizeof snapLd);
+                    const XmStatus st = XmNumberTheory_PolyFactor(a, nullptr, 0, &cnt, &ln, &ld);
+                    if (st == XM_OOM) {
+                        ++hit;
+                        CheckOutSameBytes(c, OutSameBytes(snapCnt, &cnt, sizeof snapCnt),
+                                          "PolyFactor 查询模式的 XM_OOM 路径：*count 逐字节未被改动");
+                        CheckOutSameBytes(c, OutSameBytes(snapLn, &ln, sizeof snapLn),
+                                          "PolyFactor 查询模式的 XM_OOM 路径：*leadNum 逐字节未被改动");
+                        CheckOutSameBytes(c, OutSameBytes(snapLd, &ld, sizeof snapLd),
+                                          "PolyFactor 查询模式的 XM_OOM 路径：*leadDen 逐字节未被改动");
+                    }
+                }
+                c.Check(hit > 0u, "OOM 锚：PolyFactor 查询模式的扫描**真的**触发了 XM_OOM（非空转）");
+            }
+
+            /* ② 填充模式：`factors[]` / `*count` / `*leadNum` / `*leadDen` 不得被改写 */
+            {
+                size_t total = 0u;
+                {
+                    OomPolicy policy{0u, 0u};
+                    OomGuard guard(policy);
+                    XmPoly factors[8];
+                    for (int32_t i = 0; i < 8; ++i) {
+                        factors[i] = nullptr;
+                    }
+                    int32_t cnt = 0;
+                    XmBigInt ln = nullptr;
+                    XmBigInt ld = nullptr;
+                    c.Status(XmNumberTheory_PolyFactor(a, factors, 8, &cnt, &ln, &ld), XM_OK,
+                             "OOM 锚：PolyFactor 填充模式计数趟（分配器不失败）成功");
+                    total = policy.allocCount;
+                    for (int32_t i = 0; i < 8; ++i) {
+                        if (factors[i] != nullptr) {
+                            (void)XmNumberTheory_PolyRelease(factors[i]);
+                        }
+                    }
+                    (void)XmBigInt_Release(ln);
+                    (void)XmBigInt_Release(ld);
+                }
+                c.Check(total > 0u, "OOM 锚：计数趟确实发生了分配请求（否则扫描是空转）");
+                size_t hit = 0u;
+                for (size_t n = 1u; n <= total; ++n) {
+                    OomPolicy policy{0u, n};
+                    OomGuard guard(policy);
+                    XmPoly factors[8];
+                    for (int32_t i = 0; i < 8; ++i) {
+                        factors[i] = nullptr;
+                    }
+                    int32_t cnt = 0;
+                    FillOutSentinel(&cnt, sizeof cnt);
+                    XmBigInt ln = nullptr;
+                    XmBigInt ld = nullptr;
+                    unsigned char snapF[sizeof factors];
+                    unsigned char snapCnt[sizeof(int32_t)];
+                    unsigned char snapLn[sizeof(XmBigInt)];
+                    unsigned char snapLd[sizeof(XmBigInt)];
+                    std::memcpy(snapF, factors, sizeof snapF);
+                    std::memcpy(snapCnt, &cnt, sizeof snapCnt);
+                    std::memcpy(snapLn, &ln, sizeof snapLn);
+                    std::memcpy(snapLd, &ld, sizeof snapLd);
+                    const XmStatus st = XmNumberTheory_PolyFactor(a, factors, 8, &cnt, &ln, &ld);
+                    if (st == XM_OOM) {
+                        ++hit;
+                        CheckOutSameBytes(c, OutSameBytes(snapF, factors, sizeof snapF),
+                                          "PolyFactor 填充模式的 XM_OOM 路径：factors[] 逐字节未被改动（无半成品）");
+                        CheckOutSameBytes(c, OutSameBytes(snapCnt, &cnt, sizeof snapCnt),
+                                          "PolyFactor 填充模式的 XM_OOM 路径：*count 逐字节未被改动");
+                        CheckOutSameBytes(c, OutSameBytes(snapLn, &ln, sizeof snapLn),
+                                          "PolyFactor 填充模式的 XM_OOM 路径：*leadNum 逐字节未被改动");
+                        CheckOutSameBytes(c, OutSameBytes(snapLd, &ld, sizeof snapLd),
+                                          "PolyFactor 填充模式的 XM_OOM 路径：*leadDen 逐字节未被改动");
+                    }
+                    /* ⚠ **失败路径上不释放调用方数组里的因子句柄**：修前实现把那批
+                     *   句柄**既交给了调用方、又在失败路径上自己释放了** ⇒ 调用方
+                     *   拿到的是**悬垂指针** ⇒ 释放它就是 double free ⇒ 这里
+                     *   **故意不释放**（修后实现根本不写这个数组 ⇒ 无泄漏）。 */
+                    if (ln != nullptr) {
+                        (void)XmBigInt_Release(ln);
+                    }
+                    if (ld != nullptr) {
+                        (void)XmBigInt_Release(ld);
+                    }
+                }
+                c.Check(hit > 0u, "OOM 锚：PolyFactor 填充模式的扫描**真的**触发了 XM_OOM（非空转）");
+            }
+
             (void)XmNumberTheory_PolyRelease(a);
         }
 
