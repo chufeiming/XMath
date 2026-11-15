@@ -51,6 +51,14 @@
  *      2026-10-24  rev2  补登记 `@retval XM_UNSUPPORTED`（26 篇 A-144 反向判据）：6 个域
  *                     算术入口补上「扩次数 `k > 64`」的触发条件；并订正 `FieldNewFpk` 既有
  *                     一条 `@retval` 的触发条件（原措辞写 p 的幅值，实现实际按扩次数判定）
+ *      2026-11-15  rev3  **@retval 对账**（W-R12-RVF-NT：retvallist rev5 修好成员调用
+ *                     解析后，长期盲区露出的本头 8 条）：补登记 5 条（`FieldDiscreteLog`
+ *                     的 `XM_UNSUPPORTED`；`FieldPolyDivMod` / `FieldPolyIsIrreducible` 的
+ *                     `XM_NUMERIC`；`FieldPolyGcd` / `FieldPolyIsIrreducible` 的
+ *                     `XM_INVALID_STATE`），并订正 2 条 `XM_BAD_PARAM` 的触发条件
+ *                     （`structSize` 不匹配**不是** `XM_BAD_PARAM`，而是**版本不匹配** ⇒
+ *                     `XM_INVALID_STATE`，05 篇 §5 契约口径）。**只改注释** ⇒ 公共面
+ *                     签名 / 枚举值 / 结构体字段一字未动 ⇒ ABI 零漂移。
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_FIELD_H
 #define XMATH_NUMBERTHEORY_FIELD_H
@@ -265,6 +273,8 @@ XmStatus XmNumberTheory_FieldFermatPow(const XmFieldCtx* ctx, const uint32_t* a,
  * @retval XM_CONVERGENCE 子群阶超过 `XM_FIELD_DLOG_MAX_ORDER`（**预算耗尽**，
  *                      与「能力缺失」的 `XM_UNSUPPORTED` 可区分），或在给定阶界内
  *                      **无解**（`a` 不在 `<g>` 生成的子群里）。
+ * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）
+ *                      —— 与本族其余入口**同一条**校验（`XmI_FieldCheckCtx`）。
  * @retval XM_OOM        内存分配失败。
  * @note **受限实现，不得用于密码学**：算法是 BSGS（Baby-Step Giant-Step），工作量
  *       由 `O(√N)` 界定 ⇒ **可预算**；本库**不实现** Pollard rho / index calculus
@@ -347,6 +357,9 @@ XmStatus XmNumberTheory_FieldPolyMul(const XmFPolyView* a, const XmFPolyView* b,
  * @retval XM_BAD_PARAM a / b / q / r 为空。
  * @retval XM_INVALID_STATE 视图 / 缓冲的 `structSize` 不匹配。
  * @retval XM_DOMAIN    两视图的特征素数不一致，或系数越界（≥ p），或 b 为零多项式。
+ * @retval XM_NUMERIC   除数的**声明末位系数**为 0 ⇒ 其首项系数在 `F_p` 上不可逆
+ *                      （`XmFPolyView` 只要求「每项落在 `[0, p)`」，**允许**保留末尾
+ *                      零系数 ⇒ 该分支**运行时可达**）。
  * @retval XM_OVERFLOW  容量不足（此时写入需求数；**不写**数据）。
  * @retval XM_OOM       内存分配失败。
  * @note 恒有 `a = q · b + r` 且 `deg(r) < deg(b)`（模 p 意义下唯一）。
@@ -362,7 +375,10 @@ XmStatus XmNumberTheory_FieldPolyDivMod(const XmFPolyView* a, const XmFPolyView*
  * @param[in]  b   右操作数（视图）。
  * @param[out] out 输出缓冲（两段式）。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM a / b / out 为空，或视图 / 缓冲的 `structSize` 不匹配。
+ * @retval XM_BAD_PARAM a / b / out 为空。
+ * @retval XM_INVALID_STATE 视图 / 缓冲的 `structSize` 不匹配（**版本不匹配** ——
+ *                 调用方按另一版头编译 ⇒ **不是**「参数值非法」⇒ 与 `XM_BAD_PARAM`
+ *                 分开；05 篇 §5 契约口径）。
  * @retval XM_DOMAIN    两视图的特征素数不一致，或系数越界（≥ p）。
  * @retval XM_OVERFLOW  容量不足（此时 `out->count` 写入**需求数**）。
  * @retval XM_OOM       内存分配失败。
@@ -392,8 +408,13 @@ XmStatus XmNumberTheory_FieldPolyEval(const XmFPolyView* a, uint32_t x, uint32_t
  * @param[in]  a              多项式（视图）。
  * @param[out] is_irreducible 结果：0（可约）或 1（不可约）（失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
- * @retval XM_BAD_PARAM a / is_irreducible 为空，或视图的 `structSize` 不匹配。
+ * @retval XM_BAD_PARAM a / is_irreducible 为空。
+ * @retval XM_INVALID_STATE 视图的 `structSize` 不匹配（**版本不匹配** ⇒ **不是**
+ *                 「参数值非法」⇒ 与 `XM_BAD_PARAM` 分开；05 篇 §5 契约口径）。
  * @retval XM_DOMAIN    系数越界（≥ p）。
+ * @retval XM_NUMERIC   视图的**声明末位系数**为 0 ⇒ Rabin 判据的取模除数首项系数
+ *                      在 `F_p` 上不可逆（视图**允许**保留末尾零系数 ⇒ 该分支
+ *                      **运行时可达**）。
  * @retval XM_OOM       内存分配失败。
  * @note 判据（Rabin）：`f` 不可约 ⟺ `x^(p^d) ≡ x (mod f)` 且对 `d` 的每个素因子
  *       `ℓ` 有 `gcd(x^(p^(d/ℓ)) - x, f) = 1`（`d = deg f`）。

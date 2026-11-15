@@ -1064,7 +1064,9 @@ void FreeFactorList(XmI_Buffer<XmPolyOpaque>* list)
 /**
  * 把一条**首一、平方自由**的有理系数多项式分解成首一不可约因子（`Q[x]`）
  * @param[in]  g   首一、平方自由的多项式（`Q[x]`）
- * @param[out] out 因子列表（首一不可约因子；调用方负责释放）
+ * @param[out] out 因子列表（首一不可约因子；**调用方负责释放**——**包括失败时**：
+ *                     递归分解中前几个分组已成功推进 `out` 而后一个分组失败时，
+                     `out` 里仍持有这些因子 ⇒ 调用方在失败出口必须逐个释放）
  */
 XmStatus FactorSquareFreeMonic(const XmPolyOpaque* g, XmI_Buffer<XmPolyOpaque>* out);
 
@@ -1405,6 +1407,7 @@ XmStatus GroupPieces(uint32_t p, const XmI_Buffer<FPoly>& pieces, const XmPolyOp
         }
         return XM_NUMERIC; /* 不存在合法划分 ⇒ 内部不自洽 */
     }
+    size_t pushed = 0u;
     for (int32_t i = 0; i < ws.factorCount; ++i) {
         XmPolyOpaque copy = {};
         const XmStatus st = XmI_PolyCopy(&ws.factors[i], &copy);
@@ -1412,6 +1415,12 @@ XmStatus GroupPieces(uint32_t p, const XmI_Buffer<FPoly>& pieces, const XmPolyOp
             for (int32_t j = 0; j < ws.factorCount; ++j) {
                 XmI_PolyFree(&ws.factors[j]);
             }
+            /* ★ 已推入 `out` 的那几份必须释放：`XmI_Buffer` 的析构**只**回收内存块，
+               **不**回收元素持有的系数数组 ⇒ 不释放即泄漏（纯释放 ⇒ 不改分配序列）。*/
+            for (size_t j = 0; j < pushed; ++j) {
+                XmI_PolyFree(&(*out)[j]);
+            }
+            out->Clear();
             return st;
         }
         const XmStatus pst = out->PushBack(copy);
@@ -1420,8 +1429,13 @@ XmStatus GroupPieces(uint32_t p, const XmI_Buffer<FPoly>& pieces, const XmPolyOp
             for (int32_t j = 0; j < ws.factorCount; ++j) {
                 XmI_PolyFree(&ws.factors[j]);
             }
+            for (size_t j = 0; j < pushed; ++j) {
+                XmI_PolyFree(&(*out)[j]);
+            }
+            out->Clear();
             return pst;
         }
+        ++pushed;
         XmI_PolyFree(&ws.factors[i]);
     }
     return XM_OK;
@@ -1610,12 +1624,18 @@ XmStatus FactorSquareFreeMonic(const XmPolyOpaque* g, XmI_Buffer<XmPolyOpaque>* 
         }
     }
     if (n == 1) {
-        XmPolyOpaque single;
+        XmPolyOpaque single = {};
         XmStatus st = XmI_PolyCopy(g, &single);
         if (!XM_SUCCEEDED(st)) {
             return st;
         }
-        return out->PushBack(single);
+        st = out->PushBack(single);
+        if (!XM_SUCCEEDED(st)) {
+            /* ★ `XmI_Buffer` 不回收元素持有的系数数组 ⇒ 推入失败必须自行释放。*/
+            XmI_PolyFree(&single);
+            return st;
+        }
+        return XM_OK;
     }
     if (n > kFactorMaxDeg) {
         return XM_UNSUPPORTED; /* 次数超出模多项式的次数上限（能力边界） */
@@ -1710,19 +1730,43 @@ XmStatus FactorSquareFreeMonic(const XmPolyOpaque* g, XmI_Buffer<XmPolyOpaque>* 
             if (!XM_SUCCEEDED(st)) {
                 return st;
             }
-            return out->PushBack(single);
+            st = out->PushBack(single);
+            if (!XM_SUCCEEDED(st)) {
+                /* ★ 同上：推入失败必须自行释放 `single`。*/
+                XmI_PolyFree(&single);
+                return st;
+            }
+            return XM_OK;
         }
         /* ⑤ 分组：把碎片分成若干组，每组对应**一个**有理因子
            （有理因子在模 `p` 下分裂时，单片重构取回的是伪因子 ⇒ 必须分组） */
         XmI_Buffer<XmPolyOpaque> groups;
         st = GroupPieces(p, pieces, g, bounds.aBound, bounds.bBound, &groups);
         if (!XM_SUCCEEDED(st)) {
+            /* ★ `groups` 里可能已持有因子（`XmI_Buffer` 的析构**不**回收元素持有的
+               系数数组）⇒ 换素数重试前必须逐个释放（纯释放 ⇒ 不改分配序列）。*/
+            FreeFactorList(&groups);
+            if (st == XM_OOM) {
+                /* ★ **资源不足不是「本素数不适用」** ⇒ 不得被 `continue` 洗成换素数
+                   重试（03 篇 §5「失败码必须按成因可区分」+ §5.1.1：`XM_OOM` = 内存不足、
+                   `XM_UNSUPPORTED` = 能力边界 ⇒ 两者对调用方的处置完全不同：前者该加
+                   预算或换机器，后者该改参数或换后端）⇒ 内存不足必须**如实上报**，
+                   不得被重试掩盖成「这个素数不行」。 */
+                (void)XmBigInt_Release(bounds.aBound);
+                (void)XmBigInt_Release(bounds.bBound);
+                XmI_PolyFree(&ip);
+                return st;
+            }
             /* 本模数下找不到合法划分（或组合预算耗尽）⇒ 换素数重试 */
             continue;
         }
         if ((groups.Size() == 1u) && (XmI_PolyDegree(&groups.Data()[0]) == deg)) {
             /* 唯一的一组就是原式 ⇒ 原式在 `Q[x]` 上**不可约**（不可再递归，否则自环） */
             st = out->PushBack(groups.Data()[0]);
+            if (!XM_SUCCEEDED(st)) {
+                /* ★ 推入失败：`groups` 的元素内存必须自行释放（`Clear()` 只回收长度）。*/
+                XmI_PolyFree(&groups.Data()[0]);
+            }
             groups.Clear(); /* 所有权已移交给 `out` ⇒ 不再释放 */
             (void)XmBigInt_Release(bounds.aBound);
             (void)XmBigInt_Release(bounds.bBound);
@@ -1883,6 +1927,9 @@ XmStatus XmNumberTheory_PolyFactor(const XmPoly a, XmPoly* factors, int32_t cap,
     XmPoly monoHandle = nullptr;
     st = XmI_PolyHandleNew(&mono, &monoHandle);
     if (!XM_SUCCEEDED(st)) {
+        /* ★ `XmI_PolyHandleNew` **接管** `mono` 的系数数组 ⇒ 失败时数组仍在 `mono` 里
+           ⇒ 必须由本处释放（否则首一化工作区泄漏；纯释放 ⇒ 不改分配序列）。*/
+        XmI_PolyFree(&mono);
         (void)XmBigInt_Release(lcNum);
         (void)XmBigInt_Release(lcDen);
         return st;
@@ -1938,6 +1985,14 @@ XmStatus XmNumberTheory_PolyFactor(const XmPoly a, XmPoly* factors, int32_t cap,
         XmI_Buffer<XmPolyOpaque> partFactors;
         st = FactorSquareFreeMonic(part, &partFactors);
         if (!XM_SUCCEEDED(st)) {
+            /* ★ `FactorSquareFreeMonic` 的契约是「`out` 由**调用方**释放」⇒ **失败时
+               `out` 也可能已持有部分因子**（递归分解里：前几个分组已成功推进 `out`，
+               后一个分组失败 ⇒ 整条路径返回失败，但已推进的因子**仍然在 `out` 里**）
+               ⇒ 本失败出口**必须**逐个释放，否则这些因子（连同其系数数组与
+               `XmBigInt` 句柄）**无人回收**（as 实测：OOM 注入路径上每次命中泄漏
+               一份一次因子的副本 ⇒ `NumberTheoryPoly` 套件 3840 B / 300 次）。
+               纯释放 ⇒ 不改分配序列。 */
+            FreeFactorList(&partFactors);
             for (int32_t j = 0; j < gotCount; ++j) {
                 XmI_PolyHandleFree(partBuf[static_cast<size_t>(j)]);
             }

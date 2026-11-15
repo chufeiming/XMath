@@ -61,6 +61,13 @@
  *      2026-10-24  rev3  补登记 `@retval XM_NUMERIC`（26 篇 A-144 反向判据）：逐条读
  *                     实现判读后补 3 条（含触发条件）；另 5 条判为**静态可达性过近似**
  *                     （经由层内 helper 理论可达、实际不可达）⇒ **不补**（公共承诺面不扩大）
+ *      2026-11-15  rev4  **@retval 对账**（W-R12-RVF-NT：retvallist rev5 修好成员调用
+ *                     解析后，长期盲区露出的本头 6 条）：补登记 4 条（`PolyRationalRoots`
+ *                     的 `XM_DOMAIN` / `XM_UNSUPPORTED` / `XM_NUMERIC`，`PolySquareFree`
+ *                     的 `XM_NUMERIC`），每条写清**触发条件**；另 2 条（`PolySquareFree`
+ *                     的 `XM_DOMAIN` / `XM_UNSUPPORTED`）判为**静态可达性过近似** ⇒ 登记
+ *                     进 `tools/gates/retvallist-exempt.txt`，**不**写进公共头（公共
+ *                     承诺面不扩大）。**只改注释** ⇒ 公共面签名一字未动 ⇒ ABI 零漂移。
  *============================================================================*/
 #ifndef XMATH_NUMBERTHEORY_POLYFACTOR_H
 #define XMATH_NUMBERTHEORY_POLYFACTOR_H
@@ -135,9 +142,15 @@ XmStatus XmNumberTheory_PolyResultant(const XmPoly a, const XmPoly b, XmBigInt* 
  * @param[out] count 根的个数（查询模式恒被写入；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / nums / dens / count 为空，或 cap < 0。
+ * @retval XM_DOMAIN     a 为**零多项式**（每个数都是根 ⇒ 无有限解；05 篇 §5 的能力
+ *                       边界登记）。
+ * @retval XM_UNSUPPORTED 常数项或首项系数**装不进 64 位**（有理根定理的候选集按
+ *                       `int64` 枚举 ⇒ 能力边界，**不是** `XM_DOMAIN`；05 篇 §5）。
  * @retval XM_OVERFLOW   容量不足（此时 `*count` 写入**需求数**，`nums` / `dens`
  *                       **不写**）。
  * @retval XM_OOM        内存分配失败。
+ * @retval XM_NUMERIC    清分母时中间量（各分母的**最小公倍数**）**超出公共整数表示
+ *                       的幅值边界** ⇒ 算得动但装不下。
  * @note 查询模式（cap == 0）**不是失败**：返回 XM_OK 并写出需求数（与
  *       `XmBigInt_ToStr` 的房规一致）。
  * @note 每个**不同的**有理根报告**一次**（重数不展开 ⇒ 可用平方自由分解另行得到）。
@@ -145,6 +158,8 @@ XmStatus XmNumberTheory_PolyResultant(const XmPoly a, const XmPoly b, XmBigInt* 
  * @note 依据**有理根定理**：既约分数根 `p/q` 必满足 `p | 常数项` 且
  *       `q | 首项系数` ⇒ 候选集有限且可枚举。
  * @note 输出**按根的数值升序**排列（比较走欧几里得分数比较 ⇒ 全程整数）。
+ * @warning 成功时 `nums[i]` / `dens[i]` 是**新建**的 `XmBigInt` 句柄，调用方必须
+ *          自行 `XmBigInt_Release`（本层**不**接管调用方原有的句柄）。
  * @see XmNumberTheory_PolySquareFree()
  */
 XmStatus XmNumberTheory_PolyRationalRoots(const XmPoly a, XmBigInt* nums, XmBigInt* dens,
@@ -160,6 +175,8 @@ XmStatus XmNumberTheory_PolyRationalRoots(const XmPoly a, XmBigInt* nums, XmBigI
  * @retval XM_BAD_PARAM a / parts / count 为空，或 cap < 0。
  * @retval XM_OVERFLOW   容量不足（此时 `*count` 写入**需求数**，`parts` **不写**）。
  * @retval XM_OOM        内存分配失败。
+ * @retval XM_NUMERIC    清分母时中间量（各分母的**最小公倍数**）**超出公共整数表示
+ *                       的幅值边界** ⇒ 算得动但装不下。
  * @note 查询模式（cap == 0）**不是失败**：返回 XM_OK 并写出需求数。
  * @note **语义**：`parts[i]` 是「重数**恰为** `i + 1`」的所有不可约因子的乘积
  *       （Yun 的 `z_i` 约定）⇒ **`∏ parts[i]^(i+1)` 精确等于 `a`**（整体有理因子留在
@@ -171,6 +188,8 @@ XmStatus XmNumberTheory_PolyRationalRoots(const XmPoly a, XmBigInt* nums, XmBigI
  *       逐个处理（05 篇 §4.2 纪律 8 的第一步）。
  * @note 常数多项式 ⇒ 分解为空（count = 0）；此时恒等式 `∏ parts[i]^(i+1) == a`
  *       **不成立**（空乘积 = 1，常数的内容不在分解里）。
+ * @warning 成功时 `parts[i]` 是**新建**句柄；调用方必须用
+ *          `XmNumberTheory_PolyRelease` 逐个释放（本层**不**释放调用方原有的句柄）。
  * @see XmNumberTheory_PolyRationalRoots()
  */
 XmStatus XmNumberTheory_PolySquareFree(const XmPoly a, XmPoly* parts, int32_t cap,
@@ -182,8 +201,9 @@ XmStatus XmNumberTheory_PolySquareFree(const XmPoly a, XmPoly* parts, int32_t ca
  * @param[out] factors  因子数组（**新建**句柄；每个是**首一**不可约因子；失败时不写）。
  * @param[in]  cap      缓冲容量（因子个数；**0 ⇒ 查询模式**）。
  * @param[out] count    因子个数（查询模式恒被写入；失败时不写）。
- * @param[out] leadNum  首项系数的分子（失败时不写）。
- * @param[out] leadDen  首项系数的分母（**恒正**；失败时不写）。
+ * @param[out] leadNum  首项系数的分子（**新建**句柄；所有权在调用方；失败时不写）。
+ * @param[out] leadDen  首项系数的分母（**新建**句柄；所有权在调用方；**恒正**；
+ *                       失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM   a / count / leadNum / leadDen 为空，或 cap < 0，或
  *                        cap > 0 而 factors 为空。
@@ -222,6 +242,8 @@ XmStatus XmNumberTheory_PolySquareFree(const XmPoly a, XmPoly* parts, int32_t ca
  *       **奇素数**（`p = 2` 退化：`x^4+1 ≡ (x+1)^4 (mod 2)`，不属上述两种形态）。
  * @warning 成功时 `factors[i]` 是**新建**句柄；调用方必须用
  *          `XmNumberTheory_PolyRelease` 逐个释放（本层**不**释放调用方原有的句柄）。
+ * @warning 成功时 `leadNum` / `leadDen` 是**新建**的 `XmBigInt` 句柄，调用方必须
+ *          自行 `XmBigInt_Release`（本层**不**接管调用方原有的句柄）。
  * @see XmNumberTheory_PolySquareFree(), XmNumberTheory_PolyGcd()
  */
 XmStatus XmNumberTheory_PolyFactor(const XmPoly a, XmPoly* factors, int32_t cap,
