@@ -274,7 +274,8 @@ XmStatus XmNumberTheory_FieldFermatPow(const XmFieldCtx* ctx, const uint32_t* a,
  *                      与「能力缺失」的 `XM_UNSUPPORTED` 可区分），或在给定阶界内
  *                      **无解**（`a` 不在 `<g>` 生成的子群里）。
  * @retval XM_UNSUPPORTED 域上下文的扩次数 `k` 超出本构型的定长缓冲容量边界（`k > 64`）
- *                      —— 与本族其余入口**同一条**校验（`XmI_FieldCheckCtx`）。
+ *                      —— 与本族其余入口**同一条**校验（域上下文的扩次数上界；
+ *                      ★ **公共头不得出现内部符号名** ⇒ 这里只写校验口径，不写内部函数名）。
  * @retval XM_OOM        内存分配失败。
  * @note **受限实现，不得用于密码学**：算法是 BSGS（Baby-Step Giant-Step），工作量
  *       由 `O(√N)` 界定 ⇒ **可预算**；本库**不实现** Pollard rho / index calculus
