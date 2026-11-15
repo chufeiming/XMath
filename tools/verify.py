@@ -34,6 +34,14 @@ XMath — 工业级数学库内核引擎
         5) 脚本不存在的**后续批次**门禁一律跳过并明确报 SKIPPED。
 线程:   单线程（离线工具）
 变更:
+   2026-11-15  rev6  bench 门禁的**登记形态**改为**自采样**（受审计变更，负责人裁定）：
+                        门禁自带 `--build-dir` 分支（自己跑基准采样），而登记命令此前
+                        **从未用过它** ⇒ 门禁在任何机器上都恒 rc=2（SKIPPED）⇒
+                        空洞的成因是**接线遗漏**，不是机器噪声 ⇒ 现登记
+                        `--build-dir build/release --samples 3 --aggregate median`
+                        （构型 release ⇒ 与基线 `build=Release/GNU` 同构型；跨采样聚合
+                        median ⇒ 与基线的「逐套件中位数」同口径）；★ **阈值 0.15 与
+                        required=false 均未动**（26 篇 A-242 / 28 篇 D-128）。
    2026-10-24  rev5  登记 covermatrix 门禁（required=true）⇒ 已落地门禁 16 → 17 件
                         （required 14 → 15 件）；订正 covermatrix 条目 note 里的
                         **非层区段指认**（原写 20 篇「XMath 的四条超越点」—— 实为
@@ -363,7 +371,10 @@ GATES: Tuple[Gate, ...] = (
         script="gates/benchgate.py",
         args=("--root", ".",
               "--baseline", "docs/BENCH/current-bench.txt",
-              "--threshold", "0.15"),
+              "--threshold", "0.15",
+              "--build-dir", "build/release",
+              "--samples", "3",
+              "--aggregate", "median"),
         required=False,
         note="G6 性能回归（18 篇 §1.2/§1.4/§4.2）：解析 xmath_bench 文本表"
              "（B-xx | suite | value | unit），单位统一换算 ns 后逐套件比**回退比例**"
@@ -374,12 +385,24 @@ GATES: Tuple[Gate, ...] = (
              "退出码 0/1/2/3（**采样文件 / --input 输入 / 基线 缺失 ⇒ 2 = 未跑不等于通过**）。"
              "**CI 只调 verify.py --only bench，不得在 workflow 里写本脚本路径**"
              "（会触发清单唯一性检查判红）。"
+             "**2026-11-15 R12 收口期订正（受审计变更，负责人裁定）**：本门禁**自带采样能力**"
+             "（`--build-dir` ⇒ 门禁自己跑基准采样，见 `tools/gates/benchgate.py` 的自采样"
+             "分支），而**登记命令此前没有用它** ⇒ 每次都落在「缺省发现路径下无 bench-*.txt」"
+             "⇒ **恒为 rc=2 SKIPPED 的空洞**（26 篇 A-113 的空洞表 bench 行）⇒ 现把登记"
+             "命令**改为自采样形态**：`--build-dir build/release --samples 3 --aggregate median`。"
+             "**口径（先写口径，再写数字）**：① 构型取 **release**（CMake 预设自述「性能门禁"
+             "唯一有效构型」）⇒ 与基线的 `build=Release/GNU` **同构型**；② 跨采样聚合取"
+             "**median** ⇒ 与基线的「逐套件中位数」**同口径**（基线 = 12 次独立进程采样的中位数）；"
+             "③ 采样**串行**执行（并发会互相抢核 ⇒ 读数互相污染）。"
+             "**未改的**：阈值 `0.15` 与 `required=false` **均未动**（阈值是受审计变更，且"
+             "不为转绿而放宽）。"
              "**当前 required=false（受审计的空洞登记）**：基线**已在库**"
-             "（docs/BENCH/current-bench.txt，84 个套件）⇒ 门禁仍报 rc=2 SKIPPED 的真因是"
-             "**缺当次配对采样文件**（缺省发现路径下的 bench-*.txt），**不是**基线缺失；"
-             "且本机实测**同树两次独立采样的逐键相对极差 >15% 者 35/84、"
-             "最大 106.87%（B-13.chol_512）** ⇒ 机器噪声本身已超 15% 阈值 ⇒ 本机"
-             "只能作「漂移告警」不能作绝对闸门 ⇒ 维持 required=false；"
+             "（docs/BENCH/current-bench.txt，**110 个套件**；R12 收口期在 master 树用"
+             "release 构型重拍）⇒ 门禁在**有 build/release 的机器上可真跑出读数**"
+             "（R12 实测：110 项，红 0 / 告警 8 / 通过 102，rc=0）；但本机实测**同树两次独立"
+             "采样的逐键相对极差 >15% 者 110/110**（最小 24.33% / 中位 37.83% / 最大 50.94%）"
+             "⇒ **机器噪声本身已超 15% 阈值** ⇒ 本机只能作「漂移告警」不能作绝对闸门 ⇒ "
+             "维持 required=false；"
              "翻转条件 = 在**负载可控**的机器上取得「同树两次采样极差 < 阈值」的证据，"
              "并把该机采样接进门禁（26 篇 A-113 / §2.3.1 空洞表 bench 行）",
         overrides={},
