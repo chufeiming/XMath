@@ -14,6 +14,10 @@
 #           2026-10-24  rev5  W-K1（DOP853 落地）：登记新实现 TU
 #                             src/Numeric/Ode/Dop853.cpp（12 级显式 RK 8(5,3)
 #                             + 7 阶稠密输出），本层 24 个实现 TU
+#           2026-11-15  rev6  W-R12-ARK（ARK/IMEX 落地）：登记新实现 TU
+#                             src/Numeric/Ode/ArkImex.cpp（线性隐式型基对：
+#                             步首 Jacobian + 稠密 LU + 步长加倍误差估计
+#                             + 求解循环），本层 25 个实现 TU
 # ==============================================================================
 
 # 本层实现源文件清单（每行一个相对 src/ 的路径）。
@@ -46,6 +50,7 @@ set(XM_SRC_L6_NUMERIC
     src/Numeric/Ode/StepControl.cpp
     src/Numeric/Ode/Rk45.cpp
     src/Numeric/Ode/Dop853.cpp
+    src/Numeric/Ode/ArkImex.cpp
     src/Numeric/Ode/DenseOutput.cpp
     src/Numeric/Ode/Events.cpp
     src/Numeric/Ode/Solve.cpp

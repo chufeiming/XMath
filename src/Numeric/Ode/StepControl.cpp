@@ -45,6 +45,11 @@
  *      **实现、限幅、安全因子、拒步满阶路径全部共用** ⇒ 不存在两套控制器
  *      各自漂移的可能。RK45 档（d = 25、幂 4 与 1）与改造前**逐位一致**
  *      （同一表达式、同一求和顺序）。
+ *
+ *      **R7 阶标度仍是「参数」，不是「第二套控制器」**：新增的 ARK/IMEX 档（阶标度
+ *      1/3）**没有**另写一套控制器 ⇒ 只多了① 一个「9 次根」档位（3 次根做两次）
+ *      与② 一个「随档走的满阶指数分子」（`StepExponents.fullOrderPow`）⇒ 实现、
+ *      限幅、安全因子、拒步满阶路径**全部共用**（R6 的纪律延续）。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、numeric/internal/XmI_Numeric.h
  *  导出:   xm::numeric::StepControlFactor、xm::numeric::StepControlRejectFactor、
@@ -59,6 +64,11 @@
  *      2026-10-24  rev3  W-K1：阶标度**参数化**（`StepExponents`：根次数 + 两个
  *                      整数幂）⇒ DOP853 路径复用**同一套**控制器（阶标度 1/6）；
  *                      新增 6 次根（纯算术）以支持 30 次根档；RK45 档逐位不变
+ *      2026-11-15  rev2  W-R12-ARK（ARK/IMEX 路径落地）：① 拒步路径的**满阶指数
+ *                      分子随档走**（移入 `StepExponents.fullOrderPow`）⇒ ARK/IMEX
+ *                      的 1/3 档可用**同一套**控制器；**RK45 / DOP853 两档取值
+ *                      逐位不变**（25,4,1,5 与 30,4,1,5）；② 新增 **3 次根**与
+ *                      **9 次根档**（纯算术，无超越函数；03 篇 §6.2）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -84,17 +94,24 @@ constexpr int32_t kCurrentPow = 4;
 /// PI 的历史误差指数 k2 = 1/25 = 0.04（以 25 次根的幂次数表达）
 constexpr int32_t kHistoryPow = 1;
 
-/// 拒步路径的满阶缩放指数 1/(p+1) = 5/25 = 0.2（p = 误差估计阶 5）
+/// 拒步路径的满阶指数分子（指数 = fullOrderPow / rootDegree）
+/// @note **随档走**（W-R12-ARK 档位化）：原先它是文件级常量 5，对 rootDegree = 25
+///       成立、对 rootDegree = 30 也恰好成立（5/30 = 1/6）⇒ 但 ARK/IMEX 档需要
+///       **1/3**（rootDegree = 9 ⇒ 分子 3）⇒ 分子必须**随档**给出 ⇒ 移入
+///       `StepExponents`（层内私有 ⇒ 公共 ABI 零漂移）⇒ RK45 / DOP853 两档的
+///       **取值逐位不变**（25,4,1,5 与 30,4,1,5）。
 constexpr int32_t kFullOrderPow = 5;
 
 /// RK45 路径的指数档（误差估计的局部阶为 5 ⇒ 阶标度 1/5 = 4/25 + 1/25）
 /// @note DOP853 路径用**同一套控制器**，只把阶标度换成 1/6（根次数 30、幂 4 与 1）
 ///       ⇒ 见 `XmI_OdeDop853.h` 的 `StepExponents` 与 `Dop853.cpp` 的档位定义。
-constexpr StepExponents kRk45Exponents = {25, kCurrentPow, kHistoryPow};
+///       ARK/IMEX 路径用**同一套控制器**，只把阶标度换成 1/3（根次数 9、幂 2 与 1）。
+constexpr StepExponents kRk45Exponents = {25, kCurrentPow, kHistoryPow, kFullOrderPow};
 
-/// 结构约束（10 篇 §4.6）：PI 的两指数之和 = 1/(p+1) 的阶标度 ⇒ 编译期钉死
-static_assert(kCurrentPow + kHistoryPow == kFullOrderPow,
-              "PI 的两指数之和必须等于 1/(p+1) 的阶标度（10 篇 §4.6）");
+/// 结构约束（10 篇 §4.6）：PI 的两指数之和 = 满阶指数 ⇒ 编译期钉死
+static_assert(kRk45Exponents.currentPow + kRk45Exponents.historyPow ==
+                  kRk45Exponents.fullOrderPow,
+              "PI 的两指数之和必须等于满阶指数（10 篇 §4.6）");
 
 /// 因子限幅区间
 constexpr double kMinFactor = 0.2;
@@ -189,11 +206,52 @@ double SixthRoot(double x)
     return std::ldexp(g, q);
 }
 
-/// 按「根次数」取 d 次根（纯算术；本层只用 25 与 30 两个档）
+/// 3 次根（纯算术实现：frexp 分解 + 牛顿迭代，不调用任何超越函数）
+/// @param[in] x 正数
+/// @return x^(1/3)；x <= 0 时返回 0
+/// @note 与盒式头 R4 的 5 / 6 次根同构：指数分解 exp2 = 3q + r（r ∈ [0,3)）⇒
+///       目标值落在 [0.5, 4)；牛顿迭代 g ← (2g + target/g²)/3。
+double ThirdRoot(double x)
+{
+    if (!(x > 0.0)) {
+        return 0.0;
+    }
+    int exp2 = 0;
+    const double mant = std::frexp(x, &exp2);  /* x = mant·2^exp2，mant ∈ [0.5, 1) */
+    /* 指数分解 exp2 = 3q + r（r ∈ [0,3)）：C++ 的整数除法向零取整，负指数需修正 */
+    int q = exp2 / 3;
+    int r = exp2 - (3 * q);
+    if (r < 0) {
+        r += 3;
+        q -= 1;
+    }
+    const double target = mant * std::ldexp(1.0, r);  /* ∈ [0.5, 4) */
+    /* 牛顿迭代：g ← (2g + target/g²)/3（一阶展开作初值，二次收敛） */
+    double g = 1.0 + ((target - 1.0) / 3.0);
+    if (!(g > 0.0)) {
+        g = 1.0;
+    }
+    for (int32_t i = 0; i < 64; ++i) {
+        const double g2 = g * g;
+        const double next = ((2.0 * g) + (target / g2)) / 3.0;
+        if (!(next > 0.0)) {
+            break;
+        }
+        const double delta = std::fabs(next - g);
+        g = next;
+        if (delta <= (2.0 * kUnitRoundoff * g)) {
+            break;
+        }
+    }
+    /* x^(1/3) = target^(1/3)·2^q */
+    return std::ldexp(g, q);
+}
+
+/// 按「根次数」取 d 次根（纯算术；本层用 25 / 30 / 6 / 9 四个档）
 /// @param[in] x     正数
-/// @param[in] degree 根次数（25 或 30；其余 ⇒ 0）
+/// @param[in] degree 根次数（25 / 30 / 6 / 9；其余 ⇒ 0）
 /// @return x^(1/degree)；x <= 0 或档位未知时返回 0
-/// @note 25 = 5²、30 = 5·6 ⇒ 都可由 5 次根与 6 次根复合得到（无超越函数）。
+/// @note 25 = 5²、30 = 5·6、9 = 3² ⇒ 都可由 5 / 6 / 3 次根复合得到（无超越函数）。
 double RootByDegree(double x, int32_t degree)
 {
     if (degree == 25) {
@@ -201,6 +259,12 @@ double RootByDegree(double x, int32_t degree)
     }
     if (degree == 30) {
         return SixthRoot(FifthRoot(x));  /* x^(1/5) 再 ^(1/6) = x^(1/30) */
+    }
+    if (degree == 6) {
+        return SixthRoot(x);             /* x^(1/6) */
+    }
+    if (degree == 9) {
+        return ThirdRoot(ThirdRoot(x));  /* x^(1/3) 再 ^(1/3) = x^(1/9) */
     }
     return 0.0;
 }
@@ -263,11 +327,11 @@ void StepControlRejectFactorEx(double err, const StepExponents& ex, double* fact
         *factor = kMinFactor;
         return;
     }
-    /* 满阶指数 1/(p+1)：以根次数 d 的整数幂表达（RK45 档 d = 25 ⇒ 幂 5 ⇒ 1/5；
-     * DOP853 档 d = 30 ⇒ 幂 5 ⇒ 1/6） */
+    /* 满阶指数：以根次数 d 的整数幂表达（RK45 档 d = 25 ⇒ 分子 5 ⇒ 1/5；
+     * DOP853 档 d = 30 ⇒ 分子 5 ⇒ 1/6；ARK/IMEX 档 d = 9 ⇒ 分子 3 ⇒ 1/3） */
     const double u = RootByDegree(err, ex.rootDegree);
     double inv = 1.0;
-    for (int32_t i = 0; i < kFullOrderPow; ++i) {
+    for (int32_t i = 0; i < ex.fullOrderPow; ++i) {
         inv *= u;
     }
     const double f = kSafety / inv;

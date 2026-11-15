@@ -93,10 +93,14 @@ XmStatus SolveOdeDop853(const XmOdeOptions* opt, XmOdeResult* result, XmOdeStopR
 /// @note 因子 = safety · err^(−currentPow/rootDegree) · errPrev^(−historyPow/rootDegree)
 ///       ⇒ 两指数之和 = (currentPow + historyPow)/rootDegree = 1/(p+1)（10 篇 §4.6
 ///       的结构约束；p = 嵌入解的阶）。
+/// @note **拒步路径的满阶指数分子随档走**（`fullOrderPow`）：拒步因子用
+///       err^(−fullOrderPow/rootDegree) ⇒ 该分子必须**随档**给出（否则 ARK/IMEX
+///       的 1/3 档会被套成 5/9）⇒ 它由**调用方**给出 ⇒ 控制器实现**逐位不变**。
 struct StepExponents {
-    int32_t rootDegree; ///< 分数次幂的根次数 d（指数以 d 次根的整数幂表达）
-    int32_t currentPow; ///< 当前误差指数 k1 = currentPow / rootDegree
-    int32_t historyPow; ///< 历史误差指数 k2 = historyPow / rootDegree
+    int32_t rootDegree;   ///< 分数次幂的根次数 d（指数以 d 次根的整数幂表达）
+    int32_t currentPow;   ///< 当前误差指数 k1 = currentPow / rootDegree
+    int32_t historyPow;   ///< 历史误差指数 k2 = historyPow / rootDegree
+    int32_t fullOrderPow; ///< 拒步路径的满阶指数分子：指数 = fullOrderPow / rootDegree
 };
 
 /// PI 步长控制因子（**接受步**路径；指数档由调用方给出）

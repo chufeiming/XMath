@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   TestNumericOde.cpp
  *  模块:   tests/Unit/Numeric（L6 数值方法层） / ode
- *  职责:   RK45 求解的精度、步数不变量、稠密输出、事件定位与负路径断言
+ *  职责:   RK45 / DOP853 / **ARK-IMEX** 三条求解路径的精度、步数不变量、收敛阶
+ *          实测、稠密输出、事件定位与负路径断言
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -42,6 +43,16 @@
  *      ⇒ 插值值真的非有限 ⇒ 库真的返回 `XM_NUMERIC` ⇒ **不是**注入返回码。
  *      比较走 `xmt::UlpDistance(...) == 0`（逐位相同）⇒ **无容差**；来源：
  *      22 篇 §3.1 的判据是**字节级等同**（不是数值近似）。
+ *
+ *      **ARK/IMEX 路径的六组断言（W-R12-ARK）**：① 精度与 **RHS 计数恒等式**
+ *      （1 + (6n+6)·(接受步 + 拒步) + 2）；② **收敛阶实测**（白盒定步长；
+ *      **两个问题 × 两组步长序列 = 8 个读数**；步长序列与 R11 探针同序列 ⇒ 可
+ *      交叉对照）+ **误差估计（步长减半差 / 3）的局部阶实测**；③ **刚性问题**
+ *      的精度与 **L-稳定性抽查**（z = −1000h 远在显式稳定域之外 ⇒ 不炸）；
+ *      ④ **失败路径**（n 超 O(n²) 上界 / 非有限初值 / 步长下溢 / 回调失败 /
+ *      步数上限）⇒ 逐条断言**失败不写出参**（哨兵值不变）与诊断出参的阶段口径；
+ *      ⑤ 稠密输出（步端 / 步内 / 域外）；⑥ 事件定位（符号变化可检出、切向零点
+ *      不可检出）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Case.h、XMath/Numeric/Ode.h、Numeric/Internal/XmI_Numeric.h
  *  导出:   XmTest_NumericOde_Run
@@ -68,10 +79,17 @@
  *                      ⇒ 数值行为零变化** ⇒ 本组断言是**钉住行为**，不是「修前红」
  *                      的证据。另：盒式头「不变量」里「失败路径……但写停止原因」
  *                      的**过宽措辞**一并订正为阶段口径。
+ *      2026-11-15  rev6  W-R12-ARK（ARK/IMEX 路径落地）：新增六组 ARK/IMEX 断言
+ *                      （精度 + RHS 计数恒等式 / 收敛阶实测 8 读数 + 误差估计
+ *                      局部阶 / 刚性问题精度 + L-稳定性抽查 / 失败路径不写出参 /
+ *                      稠密输出 / 事件定位）；「ARK-IMEX 判未实现」的负例改为
+ *                      「LSODA 判未实现」（ARK-IMEX 已落地）；**RK45 与 DOP853
+ *                      的既有断言逐条未改** ⇒ 既有行为逐位不变。
  *============================================================================*/
 #include "Framework/Case.h"
 
 #include "Numeric/Internal/XmI_Numeric.h"
+#include "Numeric/Ode/XmI_OdeArkImex.h"
 #include "Numeric/Ode/XmI_OdeDop853.h"
 
 #include "XMath/Core/Precision.h"
@@ -374,21 +392,21 @@ void RunNegPath(xmt::Case& c)
     nanOpt.tEnd = std::numeric_limits<double>::quiet_NaN();
     c.Status(XmNumeric_SolveOde(&nanOpt, &res, &reason), XM_BAD_PARAM, "NaN 时刻判坏参数");
 
-    /* 仍未实现的格式：明确拒绝（DOP853 已于 W-K1 落地 ⇒ 不再判未实现） */
+    /* 仍未实现的格式：明确拒绝（DOP853 已于 W-K1 落地 ⇒ 不再判未实现；
+     * ARK-IMEX 已于 W-R12-ARK 落地 ⇒ 也不再判未实现 ⇒ 只剩 LSODA） */
     XmOdeOptions lsoda = opt;
     lsoda.method = static_cast<uint8_t>(XM_ODE_LSODA);
     c.Status(XmNumeric_SolveOde(&lsoda, &res, &reason), XM_UNSUPPORTED, "LSODA 判未实现");
-    XmOdeOptions ark = opt;
-    ark.method = static_cast<uint8_t>(XM_ODE_ARK_IMEX);
-    c.Status(XmNumeric_SolveOde(&ark, &res, &reason), XM_UNSUPPORTED, "ARK-IMEX 判未实现");
     XmOdeOptions bogus = opt;
     bogus.method = static_cast<uint8_t>(9);
     c.Status(XmNumeric_SolveOde(&bogus, &res, &reason), XM_UNSUPPORTED, "枚举外的格式判未实现");
 
-    /* 刚性声明：明确拒绝（本版只实现非刚性显式格式） */
+    /* 刚性声明：显式非刚性格式（RK45）明确拒绝；**ARK/IMEX 路径接受**
+     *   （见 RunArkImexNegPath 的第 ⑥ 条） */
     XmOdeOptions stiff = opt;
     stiff.stiffHint = 1;
-    c.Status(XmNumeric_SolveOde(&stiff, &res, &reason), XM_UNSUPPORTED, "刚性声明判不支持");
+    c.Status(XmNumeric_SolveOde(&stiff, &res, &reason), XM_UNSUPPORTED,
+             "刚性声明在显式非刚性格式上判不支持");
 
     /* 容量不足 ⇒ XM_OVERFLOW 并写需求数 */
     XmOdeResult small = res;
@@ -966,6 +984,477 @@ void RunDenseOutParamContract(xmt::Case& c)
     }
 }
 
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * ARK/IMEX 路径（W-R12-ARK）：精度 / 收敛阶 / 刚性 / 失败路径 / 稠密 / 事件
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/// ARK/IMEX 路径的选项构造（与 MakeOpts 同口径，只换 method）
+void MakeOptsArk(XmOdeOptions* opt, XmOdeRhs rhs, const double* y0, double t0, double tEnd)
+{
+    MakeOpts(opt, rhs, y0, t0, tEnd);
+    opt->method = static_cast<uint8_t>(XM_ODE_ARK_IMEX);
+}
+
+/// y' = −1000·(y − t)（刚性线性问题）
+/// @note 解析闭式：y' + 1000·y = 1000·t ⇒ 特解 y_p = t − 0.001（校验：
+///       y_p' + 1000·y_p = 1 + 1000t − 1 = 1000t ✓）⇒
+///       **y(t) = t − 0.001 + 0.001·e^{−1000t}**（y(0) = 0 ⇒ C = 0.001）
+///       ⇒ t = 0.01 处 y = 0.009 + 0.001·e^{−10}（**有理闭式 + 常量**，
+///       不调用超越函数）。
+/// @note ⚠ 2026-11-15 订正：初版把特解写成 t − 0.01 ⇒ 参考值差了 10 倍
+///       （实测：数值解 0.0090000453863 对参考值 4.54e−07 ⇒ 相对差 2e4 ⇒
+///       判红）；正解是 t − 0.001（上面的代回校验）⇒ 参考值 0.0090000453999。
+/// @note 右端项对 y **线性** ⇒ 中心差分给出的 Jacobian **恰为** −1000（无差分误差）。
+XmStatus RhsStiff(double t, const double* y, double* dy, void* userData)
+{
+    (void)userData;
+    dy[0] = -1000.0 * (y[0] - t);
+    return XM_OK;
+}
+
+/// y' = −1000·y（L-稳定性抽查：z = −1000·h 远在显式方法的稳定域之外）
+XmStatus RhsStiffDecay(double t, const double* y, double* dy, void* userData)
+{
+    (void)t;
+    (void)userData;
+    dy[0] = -1000.0 * y[0];
+    return XM_OK;
+}
+
+/// 相邻两个误差的收敛阶（log₂）
+double ConvergenceOrder(double e1, double e2)
+{
+    return std::log(e1 / e2) / std::log(2.0);
+}
+
+/// ARK/IMEX 的**白盒定步长**推进（实测收敛阶用）
+/// @note 直接调用层内原语 `ArkImexStep` ⇒ 量的是**方法本身**的阶（不含控制器
+///       自适应过程的残留）⇒ 与 DOP853 的 `Dop853FixedRun` 同构。
+XmStatus ArkImexFixedRun(double h, int64_t nSteps, XmOdeRhs rhs, const double* y0, double* yEnd)
+{
+    xm::numeric::ArkImexWorkspace ws = {};
+    XmStatus st = xm::numeric::ArkImexWorkspaceCreate(1, &ws);
+    if (st != XM_OK) {
+        return st;
+    }
+    double y[1] = {y0[0]};
+    double yNext[1] = {0.0};
+    double t = 0.0;
+    for (int64_t s = 0; s < nSteps; ++s) {
+        double errOut[1] = {0.0};
+        st = xm::numeric::ArkImexStep(t, y, h, rhs, nullptr, 1, &ws, yNext, errOut);
+        if (st != XM_OK) {
+            xm::numeric::ArkImexWorkspaceDestroy(&ws);
+            return st;
+        }
+        y[0] = yNext[0];
+        t += h;
+    }
+    xm::numeric::ArkImexWorkspaceDestroy(&ws);
+    *yEnd = y[0];
+    return XM_OK;
+}
+
+/// ARK/IMEX 的**白盒单步 + 嵌入对估计量**（实测误差估计的阶用）
+/// @note 口径与实现的求解循环一致：一次单步推进，同时取 2 阶解与嵌入对估计量
+///       Δ = 2 阶解 − 一阶嵌入解（O(h²)）。
+XmStatus ArkImexStepEstimateRun(double t, const double* y, double h, XmOdeRhs rhs, double* yEnd,
+                                 double* delta)
+{
+    xm::numeric::ArkImexWorkspace ws = {};
+    XmStatus st = xm::numeric::ArkImexWorkspaceCreate(1, &ws);
+    if (st != XM_OK) {
+        return st;
+    }
+    double yOut[1] = {0.0};
+    double err[1] = {0.0};
+    st = xm::numeric::ArkImexStep(t, y, h, rhs, nullptr, 1, &ws, yOut, err);
+    xm::numeric::ArkImexWorkspaceDestroy(&ws);
+    if (st != XM_OK) {
+        return st;
+    }
+    *yEnd = yOut[0];
+    *delta = err[0];
+    return XM_OK;
+}
+
+/// ARK/IMEX 断言 17：`y' = −y` 积到 t = 1 ⇒ 与解析解 e^{−1} 的相对差 ≤ rtol；
+///        RHS 计数口径恒等式；cert / err 的语义
+void RunArkImexAccuracy(xmt::Case& c)
+{
+    const double kExpMinus1 = 0.36787944117144232159552377016146086744581113103177;
+    const double y0[1] = {1.0};
+    double y[1] = {kSentinel};
+    XmOdeOptions opt = {};
+    MakeOptsArk(&opt, &RhsNegExp, y0, 0.0, 1.0);
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = y;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "ARK/IMEX 求解 y'=−y 成功");
+    c.Rel("y(1) = e^{−1}：相对差 ≤ rtol", y[0], kExpMinus1, opt.rtol,
+          "来源：10 篇 §6 锚点 17（相对差 ≤ rtol，默认 rtol = 1e-10）+ 解析闭式 e^{−1}");
+    c.Check(res.steps > 0, "ARK/IMEX 接受步数 > 0");
+    /* RHS 计数口径：一次尝试 = 1 个子步 × (2n + 2) 次（n = 1 ⇒ 4）；
+     * 初始求值 1 次；稠密输出（两次端点求值）**恰好构造一次** ⇒ +2。 */
+    c.Check(res.rhsEvals == (1 + (4 * (res.steps + res.rejected)) + 2),
+            "RHS 计数口径恒为 1 + (2n+2)·(接受步 + 拒步) + 2（n = 1 ⇒ 2n+2 = 4）");
+    c.Check(reason == XM_ODE_END_TIME, "停止原因为积分到目标时刻");
+    c.Check(std::fabs(res.tEnd - 1.0) <= 1.0e-15, "终止时刻为 1（与目标时刻的差 ≤ 1e-15）");
+    c.Check(res.cert == XM_CERT_UNVERIFIED, "cert 恒为 UNVERIFIED（全局误差不可认证）");
+    c.Check(res.err.abs >= 0.0 && Xm_IsFinite(res.err.abs), "E1 舍入量是有限非负值");
+    c.Check(res.errEstimateAbs > 0.0, "全局截断误差估计为正（不得为 0）");
+    c.Check(res.eventTime != res.eventTime, "无事件时事件时刻为 NaN");
+    XmNumeric_OdeResultFree(&res);
+}
+
+/// ARK/IMEX 断言 18：① 步长减半检验 ② **收敛阶实测**（白盒定步长；两个问题 ×
+///        两组步长序列 = 8 个读数）③ **误差估计（嵌入对）的阶实测**
+void RunArkImexOrderContract(xmt::Case& c)
+{
+    /* ① 步长减半检验：同一问题以 rtol/4 重跑，两次解的差 ≤ 阶数 × 容差 */
+    const double y0[1] = {1.0};
+    double yA[1] = {0.0};
+    double yB[1] = {0.0};
+    XmOdeOptions optA = {};
+    MakeOptsArk(&optA, &RhsNegExp, y0, 0.0, 1.0);
+    optA.rtol = 1.0e-8;
+    optA.atol = 1.0e-10;
+    XmOdeResult resA = {};
+    resA.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resA.y = yA;
+    resA.yCap = 1;
+    resA.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&optA, &resA, &reason), XM_OK, "ARK/IMEX 在 rtol=1e-8 下求解成功");
+    XmOdeOptions optB = optA;
+    optB.rtol = optA.rtol / 4.0;
+    optB.atol = optA.atol / 4.0;
+    XmOdeResult resB = {};
+    resB.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resB.y = yB;
+    resB.yCap = 1;
+    resB.n = 1;
+    c.Status(XmNumeric_SolveOde(&optB, &resB, &reason), XM_OK, "ARK/IMEX 在 rtol=rtol/4 下求解成功");
+    const double kExpMinus1 = 0.36787944117144232159552377016146086744581113103177;
+    const double diff = std::fabs(yB[0] - yA[0]);
+    c.Check(diff <= (8.0 * optB.rtol * kExpMinus1),
+            "步长减半检验：两次解的差 ≤ 阶数(2) × 容差的宽松上界（10 篇 §6 锚点 18①）");
+    const double errA = std::fabs(yA[0] - kExpMinus1);
+    const double errB = std::fabs(yB[0] - kExpMinus1);
+    c.Check(errB <= errA, "收紧容差 4 倍 ⇒ 误差不劣化（rtol/4 的解不比 rtol 的差）");
+    XmNumeric_OdeResultFree(&resA);
+    XmNumeric_OdeResultFree(&resB);
+
+    /* ② 收敛阶实测（白盒定步长；**终点必须被 h 整除**，否则比较的是不同终点的解）
+     *    问题 A：y' = −y（解析解 e^{−t}，T = 2）
+     *    问题 B：y' = y²（解析解 1/(1−t)，T = 0.4）
+     *    步长序列与 R11 探针（10 篇 §4.6.2 (5)）**同序列** ⇒ 两组读数可对照。 */
+    const double kExpMinus2 = 0.13533528323661269189399949497248440340763154590958;
+    const double hsA1[3] = {0.4, 0.2, 0.1};
+    const int64_t nsA1[3] = {5, 10, 20};
+    double eA1[3] = {0.0, 0.0, 0.0};
+    for (int32_t k = 0; k < 3; ++k) {
+        double yEnd = 0.0;
+        c.Status(ArkImexFixedRun(hsA1[k], nsA1[k], &RhsNegExp, y0, &yEnd), XM_OK,
+                 "ARK/IMEX 定步长推进成功（问题 A）");
+        eA1[k] = std::fabs(yEnd - kExpMinus2);
+    }
+    c.Check(eA1[2] > 0.0, "定步长误差非零（否则阶数判据空转）");
+    const double pA1a = ConvergenceOrder(eA1[0], eA1[1]);
+    const double pA1b = ConvergenceOrder(eA1[1], eA1[2]);
+    c.Check(pA1a >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 A 序列一");
+    c.Check(pA1b >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 A 序列二");
+
+    const double hsA2[3] = {0.2, 0.1, 0.05};
+    const int64_t nsA2[3] = {10, 20, 40};
+    double eA2[3] = {0.0, 0.0, 0.0};
+    for (int32_t k = 0; k < 3; ++k) {
+        double yEnd = 0.0;
+        c.Status(ArkImexFixedRun(hsA2[k], nsA2[k], &RhsNegExp, y0, &yEnd), XM_OK,
+                 "ARK/IMEX 定步长推进成功（问题 A 第二序列）");
+        eA2[k] = std::fabs(yEnd - kExpMinus2);
+    }
+    const double pA2a = ConvergenceOrder(eA2[0], eA2[1]);
+    const double pA2b = ConvergenceOrder(eA2[1], eA2[2]);
+    c.Check(pA2a >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 A 序列三");
+    c.Check(pA2b >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 A 序列四");
+
+    const double hsB1[3] = {0.2, 0.1, 0.05};
+    const int64_t nsB1[3] = {2, 4, 8};
+    const double kSquare04 = 1.0 / 0.6;  /* 1/(1−0.4)（有理闭式） */
+    double eB1[3] = {0.0, 0.0, 0.0};
+    for (int32_t k = 0; k < 3; ++k) {
+        double yEnd = 0.0;
+        c.Status(ArkImexFixedRun(hsB1[k], nsB1[k], &RhsSquare, y0, &yEnd), XM_OK,
+                 "ARK/IMEX 定步长推进成功（问题 B）");
+        eB1[k] = std::fabs(yEnd - kSquare04);
+    }
+    c.Check(eB1[2] > 0.0, "定步长误差非零（否则阶数判据空转）");
+    const double pB1a = ConvergenceOrder(eB1[0], eB1[1]);
+    const double pB1b = ConvergenceOrder(eB1[1], eB1[2]);
+    c.Check(pB1a >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 B 序列一");
+    c.Check(pB1b >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 B 序列二");
+
+    const double hsB2[3] = {0.1, 0.05, 0.025};
+    const int64_t nsB2[3] = {4, 8, 16};
+    double eB2[3] = {0.0, 0.0, 0.0};
+    for (int32_t k = 0; k < 3; ++k) {
+        double yEnd = 0.0;
+        c.Status(ArkImexFixedRun(hsB2[k], nsB2[k], &RhsSquare, y0, &yEnd), XM_OK,
+                 "ARK/IMEX 定步长推进成功（问题 B 第二序列）");
+        eB2[k] = std::fabs(yEnd - kSquare04);
+    }
+    const double pB2a = ConvergenceOrder(eB2[0], eB2[1]);
+    const double pB2b = ConvergenceOrder(eB2[1], eB2[2]);
+    c.Check(pB2a >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 B 序列三");
+    c.Check(pB2b >= 1.5, "实测收敛阶 ≥ 1.5（声明阶 2，ε = 0.5）：问题 B 序列四");
+
+    /* ③ 误差估计（**嵌入对** Δ = 2 阶解 − 一阶嵌入解）的阶实测：Δ ∝ h² ⇒ 阶 2
+     *    （= 方法的**全局**误差阶 ⇒ 容差语义与 RK45 / DOP853 一致） */
+    double yEnd = 0.0;
+    double delta = 0.0;
+    c.Status(ArkImexStepEstimateRun(0.0, y0, 0.2, &RhsNegExp, &yEnd, &delta), XM_OK,
+             "ARK/IMEX 单步 + 估计量 h=0.2 成功");
+    const double d1 = std::fabs(delta);
+    c.Status(ArkImexStepEstimateRun(0.0, y0, 0.1, &RhsNegExp, &yEnd, &delta), XM_OK,
+             "ARK/IMEX 单步 + 估计量 h=0.1 成功");
+    const double d2 = std::fabs(delta);
+    c.Check(d2 > 0.0, "误差估计非零（否则阶数判据空转）");
+    const double pEst = ConvergenceOrder(d1, d2);
+    c.Check(pEst >= 1.5, "误差估计的阶 ≥ 1.5（声明阶 2：Δ = 2 阶解 − 一阶嵌入解）");
+}
+
+/// ARK/IMEX 断言 19：刚性问题（y' = −1000(y − t)）的精度 + L-稳定性抽查
+void RunArkImexStiff(xmt::Case& c)
+{
+    /* ① 精度：解析闭式 y(t) = t − 0.001 + 0.001·e^{−1000t} ⇒ t = 0.01 处
+     *    y = 0.009 + 0.001·e^{−10} = 0.0090000453999297624854
+     *    （e^{−10} = 4.5399929762484854e−05 取 60 位常量） */
+    const double kStiffExact = 0.0090000453999297624854;
+    const double y0[1] = {0.0};
+    double y[1] = {kSentinel};
+    XmOdeOptions opt = {};
+    MakeOptsArk(&opt, &RhsStiff, y0, 0.0, 0.01);
+    opt.rtol = 1.0e-8;
+    opt.atol = 1.0e-12;
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = y;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "ARK/IMEX 求解刚性问题成功");
+    const double absErr = std::fabs(y[0] - kStiffExact);
+    c.Check(absErr <= (10.0 * (opt.atol + (opt.rtol * kStiffExact))),
+            "刚性问题：绝对误差 ≤ 10×(atol + rtol·|精确值|)（混合容差口径；"
+            "源：10 篇 §6 锚点 19）");
+    c.Rel("刚性问题 y(0.01)：相对差 ≤ 10×rtol", y[0], kStiffExact, 10.0 * opt.rtol,
+          "来源：10 篇 §6 锚点 19（刚性问题精度）+ 解析闭式 t − 0.001 + 0.001·e^{−1000t}；"
+          "容差取 10×rtol 是因为误差**估计**不是上界（估计量与真误差差一个常数）");
+    c.Check(Xm_IsFinite(y[0]), "刚性问题的解有限（未出现非有限值）");
+    c.Check(res.steps > 0, "刚性问题的接受步数 > 0");
+    XmNumeric_OdeResultFree(&res);
+
+    /* ② L-稳定性抽查：y' = −1000y（z = −1000h 远在显式方法的稳定域之外）
+     *    ⇒ 显式方法会爆，本路径（L-稳定）必须**衰减**且不炸。 */
+    const double y0b[1] = {1.0};
+    double yb[1] = {kSentinel};
+    XmOdeOptions opt2 = {};
+    MakeOptsArk(&opt2, &RhsStiffDecay, y0b, 0.0, 0.1);
+    opt2.rtol = 1.0e-8;
+    opt2.atol = 1.0e-12;
+    XmOdeResult res2 = {};
+    res2.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res2.y = yb;
+    res2.yCap = 1;
+    res2.n = 1;
+    c.Status(XmNumeric_SolveOde(&opt2, &res2, &reason), XM_OK, "ARK/IMEX 求解强衰减刚性问题成功");
+    c.Check(Xm_IsFinite(yb[0]), "L-稳定性抽查：解有限（未爆）");
+    c.Check(std::fabs(yb[0]) <= 1.0, "L-稳定性抽查：解未增长（|y| ≤ 初值 1 ⇒ 强衰减模态被阻尼）");
+    c.Check(std::fabs(yb[0]) < 1.0e-6, "L-稳定性抽查：强衰减模态被阻尼到 1e−6 以下（L-稳定 ⇒ R(∞) = 0）");
+    XmNumeric_OdeResultFree(&res2);
+}
+
+/// ARK/IMEX 断言 20：失败路径 ⇒ **失败不写出参**（22 篇 §3.1）
+void RunArkImexNegPath(xmt::Case& c)
+{
+    const double y0[1] = {1.0};
+
+    /* ① n 超上限（ARK 路径的工作区是 O(n²)）⇒ XM_BAD_PARAM（校验阶段 ⇒ 不写 reason） */
+    const XmOdeStopReason kReasonSentinel = XM_ODE_MIN_STEP;
+    XmOdeStopReason reason = kReasonSentinel;
+    double yFail[1] = {kSentinel};
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = yFail;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeOptions bigN = {};
+    MakeOptsArk(&bigN, &RhsNegExp, y0, 0.0, 1.0);
+    bigN.n = XM_NUMERIC_MAX_NODES + 1;
+    c.Status(XmNumeric_SolveOde(&bigN, &res, &reason), XM_BAD_PARAM,
+             "ARK/IMEX 的分量数超 O(n²) 工作区上界判坏参数");
+    c.Check(static_cast<int>(reason) == static_cast<int>(kReasonSentinel),
+            "校验阶段失败（ARK/IMEX 的 n 上界）不写诊断出参 reason（求解未开始 ⇒ 无停止原因）"
+            "（tolSrc：枚举精确相等——整数判据、容差为 0；来源：22 篇 §3.1 的 E2 + 10 篇 §2.4）");
+    c.Check(yFail[0] == kSentinel, "失败不写 result.y（哨兵值不变）");
+
+    /* ② 非有限初值 ⇒ XM_BAD_PARAM（校验阶段） */
+    reason = kReasonSentinel;
+    const double nanY0[1] = {std::numeric_limits<double>::quiet_NaN()};
+    XmOdeOptions nanOpt = {};
+    MakeOptsArk(&nanOpt, &RhsNegExp, nanY0, 0.0, 1.0);
+    double yNan[1] = {kSentinel};
+    XmOdeResult resNan = {};
+    resNan.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resNan.y = yNan;
+    resNan.yCap = 1;
+    resNan.n = 1;
+    c.Status(XmNumeric_SolveOde(&nanOpt, &resNan, &reason), XM_BAD_PARAM,
+             "ARK/IMEX 的非有限初值判坏参数");
+    c.Check(yNan[0] == kSentinel, "非有限初值失败不写 result.y（哨兵值不变）");
+
+    /* ③ 步长下溢 ⇒ XM_CONVERGENCE + reason = MIN_STEP；**不写 result** */
+    reason = XM_ODE_END_TIME;
+    double yMin[1] = {kSentinel};
+    XmOdeResult resMin = {};
+    resMin.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resMin.y = yMin;
+    resMin.yCap = 1;
+    resMin.n = 1;
+    XmOdeOptions minOpt = {};
+    MakeOptsArk(&minOpt, &RhsNegExp, y0, 0.0, 1.0);
+    minOpt.minStep = 1.0;  /* 初始步长远小于它 ⇒ 首次尝试即触底 */
+    c.Status(XmNumeric_SolveOde(&minOpt, &resMin, &reason), XM_CONVERGENCE,
+             "ARK/IMEX 的步长下溢判未收敛");
+    c.Check(reason == XM_ODE_MIN_STEP, "步长下溢时停止原因为 MIN_STEP（求解阶段 ⇒ 必写）");
+    c.Check(yMin[0] == kSentinel, "步长下溢失败不写 result.y（哨兵值不变）");
+
+    /* ④ 右端项回调失败 ⇒ 原样传播 + reason = SOLVER_FAIL（求解阶段 ⇒ 必写） */
+    reason = XM_ODE_END_TIME;
+    double yFail2[1] = {kSentinel};
+    XmOdeResult resFail = {};
+    resFail.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resFail.y = yFail2;
+    resFail.yCap = 1;
+    resFail.n = 1;
+    XmOdeOptions failOpt = {};
+    MakeOptsArk(&failOpt, &RhsFail, y0, 0.0, 1.0);
+    c.Status(XmNumeric_SolveOde(&failOpt, &resFail, &reason), XM_BAD_PARAM,
+             "ARK/IMEX 的回调失败原样传播");
+    c.Check(reason == XM_ODE_SOLVER_FAIL, "求解阶段失败必写诊断出参 reason（SOLVER_FAIL）");
+    c.Check(yFail2[0] == kSentinel, "回调失败不写 result.y（哨兵值不变）");
+
+    /* ⑤ 步数上限 ⇒ XM_CONVERGENCE + reason = MAX_STEPS；**不写 result** */
+    reason = XM_ODE_END_TIME;
+    double yFew[1] = {kSentinel};
+    XmOdeResult resFew = {};
+    resFew.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resFew.y = yFew;
+    resFew.yCap = 1;
+    resFew.n = 1;
+    XmOdeOptions fewOpt = {};
+    MakeOptsArk(&fewOpt, &RhsNegExp, y0, 0.0, 1.0);
+    fewOpt.maxSteps = 1;
+    c.Status(XmNumeric_SolveOde(&fewOpt, &resFew, &reason), XM_CONVERGENCE,
+             "ARK/IMEX 的步数上限耗尽判未收敛");
+    c.Check(reason == XM_ODE_MAX_STEPS, "步数上限耗尽时停止原因为 MAX_STEPS");
+    c.Check(yFew[0] == kSentinel, "步数上限耗尽失败不写 result.y（哨兵值不变）");
+
+    /* ⑥ 刚性声明在本路径被接受（**只作声明**，不改变算法）⇒ 求解成功 */
+    reason = XM_ODE_SOLVER_FAIL;
+    double yStiff[1] = {kSentinel};
+    XmOdeResult resStiff = {};
+    resStiff.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    resStiff.y = yStiff;
+    resStiff.yCap = 1;
+    resStiff.n = 1;
+    XmOdeOptions stiffOpt = {};
+    MakeOptsArk(&stiffOpt, &RhsNegExp, y0, 0.0, 1.0);
+    stiffOpt.stiffHint = 1;
+    c.Status(XmNumeric_SolveOde(&stiffOpt, &resStiff, &reason), XM_OK,
+             "ARK/IMEX 接受刚性声明（stiffHint = 1）并求解成功");
+    XmNumeric_OdeResultFree(&resStiff);
+}
+
+/// ARK/IMEX 断言 21：稠密输出（三次 Hermite 形态）—— 步端 / 步内 / 域外
+void RunArkImexDenseOutput(xmt::Case& c)
+{
+    /* y' = y² ⇒ 解析解 1/(1−t)（有理闭式）⇒ 插值误差可见 ⇒ 判据不空转 */
+    const double y0[1] = {1.0};
+    double y[1] = {0.0};
+    XmOdeOptions opt = {};
+    MakeOptsArk(&opt, &RhsSquare, y0, 0.0, 0.5);
+    opt.rtol = 1.0e-10;
+    opt.atol = 1.0e-12;
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = y;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "ARK/IMEX 求解 y'=y² 成功（取稠密输出）");
+
+    double dense[1] = {0.0};
+    XmErrBound err = {0.0, 0.0};
+    c.Status(XmNumeric_OdeDense(&res, 0.5, dense, &err), XM_OK, "ARK/IMEX 稠密输出在步端可求值");
+    c.Rel("步端取值误差 ≤ rtol", dense[0], res.y[0], opt.rtol,
+          "来源：10 篇 §6 锚点 21（步端 ≤ rtol）；端点处插值恒等于端点值");
+    c.Check(err.abs >= 0.0, "ARK/IMEX 稠密输出的 E1 误差上界非负");
+
+    double tMid = 0.0;
+    c.Status(FindStepInterior(&res, 0.5, &tMid), XM_OK, "二分出最后一步的内部时刻");
+    c.Status(XmNumeric_OdeDense(&res, tMid, dense, &err), XM_OK, "ARK/IMEX 稠密输出在步内可求值");
+    const double exactMid = 1.0 / (1.0 - tMid);
+    c.Rel("步内取值误差 ≤ 100×rtol（端点值本身只有 2 阶精度 ⇒ 稠密输出不超过 2 阶）",
+          dense[0], exactMid, 100.0 * opt.rtol,
+          "来源：10 篇 §6 锚点 21 + 解析闭式 1/(1−t)；容差口径：稠密输出的端点值"
+          "只有 2 阶精度 ⇒ 插值误差 O(h⁴) 不是主导项");
+    c.Status(XmNumeric_OdeDense(&res, 0.1, dense, &err), XM_DOMAIN,
+             "ARK/IMEX 稠密输出在最后一步之外判定义域外");
+    XmNumeric_OdeResultFree(&res);
+}
+
+/// ARK/IMEX 断言 22：事件定位（符号变化可检出 / 切向零点不可检出）
+void RunArkImexEvent(xmt::Case& c)
+{
+    const double y0[1] = {1.0};
+    double y[1] = {kSentinel};
+    XmOdeOptions opt = {};
+    MakeOptsArk(&opt, &RhsExp2, y0, 0.0, 2.0);
+    opt.event = &EventTwo;
+    XmOdeResult res = {};
+    res.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res.y = y;
+    res.yCap = 1;
+    res.n = 1;
+    XmOdeStopReason reason = XM_ODE_SOLVER_FAIL;
+    c.Status(XmNumeric_SolveOde(&opt, &res, &reason), XM_OK, "带事件的 ARK/IMEX 求解成功（y = 2）");
+    c.Check(reason == XM_ODE_EVENT, "ARK/IMEX 的停止原因为事件触发");
+    c.Near("事件时刻 = ln 2（差 ≤ 100×rtol）", res.eventTime,
+           0.69314718055994530941723212145817656807550013436026, 100.0 * opt.rtol,
+           "来源：10 篇 §6 锚点 22（定位时刻与解析值的差 ≤ 容差）+ 解析闭式 ln 2；"
+           "容差取 100×rtol：事件定位用三次 Hermite 插值 ⇒ 步内定位精度受 2 阶端点精度限制");
+    XmNumeric_OdeResultFree(&res);
+
+    /* 切向零点 g(t) = (t − 0.5)² ⇒ **不被检出**（不变号；10 篇 §4.6 的限制） */
+    XmOdeOptions opt2 = {};
+    MakeOptsArk(&opt2, &RhsNegExp, y0, 0.0, 1.0);
+    opt2.event = &EventTangent;
+    XmOdeResult res2 = {};
+    res2.structSize = static_cast<uint32_t>(sizeof(XmOdeResult));
+    res2.y = y;
+    res2.yCap = 1;
+    res2.n = 1;
+    c.Status(XmNumeric_SolveOde(&opt2, &res2, &reason), XM_OK, "带切向零点事件的 ARK/IMEX 求解成功");
+    c.Check(reason == XM_ODE_END_TIME, "切向零点不被检出 ⇒ 积分到目标时刻而非事件");
+    c.Check(res2.eventTime != res2.eventTime, "切向零点不被检出 ⇒ 事件时刻仍为 NaN");
+    XmNumeric_OdeResultFree(&res2);
+}
 } /* namespace */
 
 int XmTest_NumericOde_Run(void)
@@ -983,5 +1472,11 @@ int XmTest_NumericOde_Run(void)
     RunDop853DenseOutput(c);
     RunDop853Event(c);
     RunDenseOutParamContract(c);
+    RunArkImexAccuracy(c);
+    RunArkImexOrderContract(c);
+    RunArkImexStiff(c);
+    RunArkImexNegPath(c);
+    RunArkImexDenseOutput(c);
+    RunArkImexEvent(c);
     return c.Report("NumericOde");
 }

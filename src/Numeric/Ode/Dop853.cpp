@@ -571,7 +571,12 @@ constexpr double kEndTolFactor = 4.0;
 /// @note 两指数之和 = (4 + 1)/30 = **1/6** = 1/(p+1)，p = 5 = 嵌入解的阶
 ///       （R2：误差估计的局部阶实测为 6 ⇒ 全局阶 5 ⇒ 阶标度 1/6）。
 ///       30 次根 = 6 次根(5 次根(x)) ⇒ 纯算术实现（无超越函数）。
-constexpr StepExponents kStepExponents = {30, 4, 1};
+constexpr StepExponents kStepExponents = {30, 4, 1, 5};
+
+/// 结构约束（10 篇 §4.6：两个指数之和 = 满阶指数 ⇒ 编译期钉死）
+static_assert(kStepExponents.currentPow + kStepExponents.historyPow ==
+                  kStepExponents.fullOrderPow,
+              "DOP853 的两个指数之和必须等于满阶指数（10 篇 §4.6）");
 
 /// 每步每分量的浮点运算次数上界（E1 舍入上界的口径；03 篇 §3.2）
 /// @note 逐项数：阶段状态 2·50 + 11 = 111（50 = 各阶段非零 a 系数之和），

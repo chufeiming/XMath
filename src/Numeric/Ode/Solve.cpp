@@ -35,6 +35,11 @@
  *      DOP853 两条路径的失败语义一致（22 篇 §3.1：除 XM_OVERFLOW 写需求数外，
  *      其余失败一律不写出参）。DOP853 的实现整体在 `Dop853.cpp`（含它自己的
  *      求解循环）⇒ 本文件的 RK45 循环**一字未改** ⇒ 既有行为逐位不变。
+ *
+ *      **R7 分派仍是「一层分派、三份实现」**：ARK/IMEX 的求解循环整体在
+ *      `ArkImex.cpp`（与 R6 的 DOP853 同构）⇒ 本文件的 RK45 循环**一字未改**
+ *      ⇒ 既有行为逐位不变；三条路径的失败语义一致（除 XM_OVERFLOW 写需求数外，
+ *      其余失败一律不写出参）。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、numeric/internal/XmI_Numeric.h
  *  导出:   XmNumeric_SolveOde、XmNumeric_OdeDense、XmNumeric_OdeResultFree
@@ -55,6 +60,12 @@
  *      2026-10-24  rev5  W-K1：格式分派扩展为 **RK45 + DOP853**（LSODA / ARK-IMEX
  *                      仍诚实返回 XM_UNSUPPORTED）；DOP853 的实现与求解循环在
  *                      `Dop853.cpp`；本文件的 RK45 循环未改
+ *      2026-11-15  rev6  W-R12-ARK：格式分派扩展为 **RK45 + DOP853 + ARK/IMEX**
+ *                      （LSODA 仍诚实返回 XM_UNSUPPORTED）；ARK/IMEX 的实现与求解
+ *                      循环在 `ArkImex.cpp`；**刚性声明 stiffHint = 1 仅 ARK/IMEX
+ *                      路径接受**（另两条显式非刚性路径照旧拒绝）；ARK/IMEX 另有
+ *                      n ≤ XM_NUMERIC_MAX_NODES 的判红（O(n²) 工作区）；
+ *                      **RK45 与 DOP853 两条循环一字未改** ⇒ 既有行为逐位不变
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -65,6 +76,7 @@
 #include <limits>
 #include <vector>
 #include "../Internal/XmI_Numeric.h"
+#include "XmI_OdeArkImex.h"
 #include "XmI_OdeDop853.h"
 
 
@@ -140,14 +152,26 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
         }
     }
     /* 格式与刚性声明：明确拒绝，不静默换后端。
-     * ⚠ **LSODA / ARK-IMEX 仍未实现** ⇒ 继续诚实返回 XM_UNSUPPORTED
-     *   （本版只实现 RK45 与 DOP853 两条显式非刚性路径）。 */
+     * ⚠ **LSODA 仍未实现** ⇒ 继续诚实返回 XM_UNSUPPORTED（本版实现 RK45、
+     *   DOP853 两条显式非刚性路径 + ARK/IMEX 一条线性隐式型基对路径）。 */
     if ((opt->method != static_cast<uint8_t>(XM_ODE_RK45)) &&
-        (opt->method != static_cast<uint8_t>(XM_ODE_DOP853))) {
+        (opt->method != static_cast<uint8_t>(XM_ODE_DOP853)) &&
+        (opt->method != static_cast<uint8_t>(XM_ODE_ARK_IMEX))) {
         return XM_UNSUPPORTED;
     }
-    if (opt->stiffHint != 0) {
+    /* 刚性声明：**只有 ARK/IMEX 路径接受** stiffHint = 1（该路径恒为隐式线性化
+     * ⇒ 刚性声明不改变算法，只作调用方的意图登记）；RK45 / DOP853 两条显式
+     * 非刚性路径**照旧**拒绝（22 篇 §3.1：校验阶段失败 ⇒ 不写 reason）。 */
+    if ((opt->stiffHint != 0) &&
+        (opt->method != static_cast<uint8_t>(XM_ODE_ARK_IMEX))) {
         return XM_UNSUPPORTED;
+    }
+    /* ARK/IMEX 路径的层内工作区是 **O(n²)**（矩阵 (I − hγJ) 就地 LU）⇒ 另有
+     * n ≤ XM_NUMERIC_MAX_NODES 的判红（28 篇 D-45 ①「有界分配」：上界先判红 ⇒
+     * 分配量有可证上界 ⇒ 分配失败被限制在有界的小额申请上）。 */
+    if ((opt->method == static_cast<uint8_t>(XM_ODE_ARK_IMEX)) &&
+        (n > XM_NUMERIC_MAX_NODES)) {
+        return XM_BAD_PARAM;
     }
     if ((result->y == nullptr) || (result->yCap < n)) {
         result->n = n;  /* XM_OVERFLOW：写需求数，调用方扩容后重试 */
@@ -158,6 +182,13 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
      * ⚠ 入参校验与结果提交口径与本文件的 RK45 路径**共用**：校验在上、提交在下。 */
     if (opt->method == static_cast<uint8_t>(XM_ODE_DOP853)) {
         return xm::numeric::SolveOdeDop853(opt, result, reason);
+    }
+
+    /* ARK/IMEX 路径（线性隐式型基对；见 ArkImex.cpp）。
+     * ⚠ 失败语义与另两条路径**一致**：除 XM_OVERFLOW 写需求数外，其余失败一律
+     *   不写出参（22 篇 §3.1）⇒ 停止原因只走独立诊断出参 reason。 */
+    if (opt->method == static_cast<uint8_t>(XM_ODE_ARK_IMEX)) {
+        return xm::numeric::SolveOdeArkImex(opt, result, reason);
     }
 
     const double dir = (opt->tEnd > opt->t0) ? 1.0 : -1.0;
