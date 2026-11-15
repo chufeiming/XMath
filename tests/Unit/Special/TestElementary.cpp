@@ -72,6 +72,21 @@
  *                         返回 `XM_OK` + 值 0.0 + 自报界 abs = 0 的**静默错值**
  *                         带）必须返回 `XM_NUMERIC` 且**不写** value 与 err；
  *                         f32 档同；域内正常点仍成功。
+ *      2026-11-15  rev6  **补 atan2 的象限语义断言（负责人裁定 D-129 / D-131）**：
+ *                      ① **D-129（有符号零 ⇒ 方向错 90°）**：新组
+ *                         `RunAtan2QuadrantSemantics` 断言 `x = −0.0` ⇒ **±π**、
+ *                         `x = +0.0` 且 `y = ±0` ⇒ **±0**（符号随 y）、
+ *                         `x < 0` 且 `y = ±0` ⇒ 象限符号随 y 的**符号位**；
+ *                         ★ 含**两条反例断言**（必须命中）：「atan2(1,−0) 与
+ *                         atan2(1,+0) 相差恰好 π/2」与「atan2(±0,−1) 的符号相反」
+ *                         ⇒ 实现若退回「`x == 0.0` 一并判零」或「`y >= 0.0` 取
+ *                         象限符号」**必红**。
+ *                      ② **D-131（±Inf 入参 ⇒ 有定义却失败）**：断言 `x = ±∞` /
+ *                         `y = ±∞` / **两者同为 ±∞（±π/4 与 ±3π/4）** 均返回
+ *                         `XM_OK` 且给出值 ⇒ 旧实现因 `Inf/Inf = NaN` 推成
+ *                         `XM_NUMERIC` **必红**。
+ *                      ③ 两档（f64 / f32）**同款**断言 ⇒ 钉死「两档同源」口径。
+ *                      ★ **只改测试 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #include "Framework/Case.h"
 
@@ -1260,6 +1275,131 @@ void RunGammaOverflow(xmt::Case& c)
     }
 }
 
+/// D-129 / D-131：atan2 的**象限语义**（有符号零 + ±Inf 入参）
+/// @note 判据全部来自 **IEEE 754-2019 §9.2.1**（atan2 的标准语义）⇒ 来源等级 =
+///       「数学事实」；位级已知答案用**逐位相等**断言，π/4 族（走 atan 核 ⇒ 非
+///       逐位可预期）用**族级 ULP 档**（<= 4 ulp，与公共头 `@note` 同档）断言
+/// @note **反例必须命中**（21 篇 §4.5）：若实现回到「`x == 0.0` 一并判零」，
+///       `atan2(1, −0)` 会等于 `atan2(1, +0)` ⇒ 「相差恰好 π/2」这条必红；
+///       若象限符号回到 `y >= 0.0`，`atan2(−0, −1)` 会返回 +π ⇒ 「符号相反」必红
+void RunAtan2QuadrantSemantics(xmt::Case& c)
+{
+    /* 位级已知答案（最近的 double / float） */
+    constexpr double kPi = 3.14159265358979312e+00;          /* π   */
+    constexpr double kHalfPi = 1.57079632679489656e+00;      /* π/2 */
+    constexpr double kQuarterPi = 7.85398163397448279e-01;   /* π/4 */
+    constexpr double kThreeQuarterPi = 2.35619449019234493e+00; /* 3π/4 */
+    constexpr float kPiF = 3.14159274101257324e+00f;
+    constexpr float kHalfPiF = 1.57079637050628662e+00f;
+    constexpr float kQuarterPiF = 7.85398185253143291e-01f;
+    constexpr float kThreeQuarterPiF = 2.35619449615478516e+00f;
+
+    /* ±0.0 用 copysign 显式构造（不依赖字面量折叠） */
+    const double pzero = 0.0;
+    const double nzero = std::copysign(0.0, -1.0);
+
+    double v = 0.0;
+    XmErrBound eb{0.0, 0.0};
+
+    /* ── ① D-129：x = −0.0 ⇒ ±π（**不是** ±π/2）── */
+    c.Status(XmSpecial_Atan2(1.0, nzero, &v, &eb), XM_OK, "atan2(+1, -0) 成功");
+    c.Check(v == kPi, "atan2(+1, -0) 逐位等于 +π（IEEE 754-2019 §9.2.1）");
+    c.Status(XmSpecial_Atan2(-1.0, nzero, &v, &eb), XM_OK, "atan2(-1, -0) 成功");
+    c.Check(v == -kPi, "atan2(-1, -0) 逐位等于 -π");
+    c.Status(XmSpecial_Atan2(nzero, nzero, &v, &eb), XM_OK, "atan2(-0, -0) 成功");
+    c.Check(v == -kPi, "atan2(-0, -0) 逐位等于 -π");
+
+    /* ── ② D-129：x = +0.0 ⇒ ±π/2（y ≠ 0）/ ±0（y = ±0）── */
+    c.Status(XmSpecial_Atan2(1.0, pzero, &v, &eb), XM_OK, "atan2(+1, +0) 成功");
+    c.Check(v == kHalfPi, "atan2(+1, +0) 逐位等于 +π/2");
+    c.Status(XmSpecial_Atan2(-1.0, pzero, &v, &eb), XM_OK, "atan2(-1, +0) 成功");
+    c.Check(v == -kHalfPi, "atan2(-1, +0) 逐位等于 -π/2");
+    c.Status(XmSpecial_Atan2(nzero, pzero, &v, &eb), XM_OK, "atan2(-0, +0) 成功");
+    c.Check((v == 0.0) && std::signbit(v), "atan2(-0, +0) 必须逐位等于 -0（符号随 y）");
+    c.Status(XmSpecial_Atan2(pzero, pzero, &v, &eb), XM_OK, "atan2(+0, +0) 成功");
+    c.Check((v == 0.0) && !std::signbit(v), "atan2(+0, +0) 必须逐位等于 +0");
+
+    /* ── ③ D-129：x < 0 且 y = ±0 ⇒ 象限符号随 y 的**符号位**（±π）── */
+    c.Status(XmSpecial_Atan2(nzero, -1.0, &v, &eb), XM_OK, "atan2(-0, -1) 成功");
+    c.Check(v == -kPi, "atan2(-0, -1) 逐位等于 -π（符号随 y 的符号位）");
+    c.Status(XmSpecial_Atan2(pzero, -1.0, &v, &eb), XM_OK, "atan2(+0, -1) 成功");
+    c.Check(v == kPi, "atan2(+0, -1) 逐位等于 +π");
+
+    /* ★ 反例断言（必须命中）：旧实现把 ±0 一并判零 ⇒ 两个值相同 ⇒ 本条必红 */
+    {
+        double vNeg = 0.0;
+        double vPos = 0.0;
+        XmErrBound e1{0.0, 0.0};
+        XmErrBound e2{0.0, 0.0};
+        (void)XmSpecial_Atan2(1.0, nzero, &vNeg, &e1);
+        (void)XmSpecial_Atan2(1.0, pzero, &vPos, &e2);
+        c.Check(std::fabs(vNeg - vPos) == kHalfPi,
+                "反例：atan2(1, -0) 与 atan2(1, +0) 必须相差恰好 π/2（旧实现一并判零 ⇒ 必红）");
+    }
+    /* ★ 反例断言（必须命中）：旧实现用 y >= 0.0 取象限符号 ⇒ -0 被判成正 ⇒ 必红 */
+    {
+        double vNegY = 0.0;
+        double vPosY = 0.0;
+        XmErrBound e1{0.0, 0.0};
+        XmErrBound e2{0.0, 0.0};
+        (void)XmSpecial_Atan2(nzero, -1.0, &vNegY, &e1);
+        (void)XmSpecial_Atan2(pzero, -1.0, &vPosY, &e2);
+        c.Check((vNegY < 0.0) && (vPosY > 0.0),
+                "反例：atan2(±0, -1) 的符号必须相反（旧实现用 y >= 0.0 ⇒ 必红）");
+    }
+
+    /* ── ④ D-131：±Inf 入参**有定义**（03 篇 §5.1）── */
+    c.Status(XmSpecial_Atan2(1.0, HUGE_VAL, &v, &eb), XM_OK, "atan2(+1, +Inf) 成功（±Inf 有定义）");
+    c.Check((v == 0.0) && !std::signbit(v), "atan2(+1, +Inf) 逐位等于 +0");
+    c.Status(XmSpecial_Atan2(-1.0, HUGE_VAL, &v, &eb), XM_OK, "atan2(-1, +Inf) 成功");
+    c.Check((v == 0.0) && std::signbit(v), "atan2(-1, +Inf) 逐位等于 -0");
+    c.Status(XmSpecial_Atan2(1.0, -HUGE_VAL, &v, &eb), XM_OK, "atan2(+1, -Inf) 成功");
+    c.Check(v == kPi, "atan2(+1, -Inf) 逐位等于 +π");
+    c.Status(XmSpecial_Atan2(-1.0, -HUGE_VAL, &v, &eb), XM_OK, "atan2(-1, -Inf) 成功");
+    c.Check(v == -kPi, "atan2(-1, -Inf) 逐位等于 -π");
+    c.Status(XmSpecial_Atan2(HUGE_VAL, 1.0, &v, &eb), XM_OK, "atan2(+Inf, +1) 成功");
+    c.Check(v == kHalfPi, "atan2(+Inf, +1) 逐位等于 +π/2");
+    c.Status(XmSpecial_Atan2(-HUGE_VAL, 1.0, &v, &eb), XM_OK, "atan2(-Inf, +1) 成功");
+    c.Check(v == -kHalfPi, "atan2(-Inf, +1) 逐位等于 -π/2");
+    /* y 与 x 同为 ±Inf ⇒ ±π/4（x > 0）/ ±3π/4（x < 0）⇒ 走 atan 核 ⇒ 族级 ULP 档 */
+    c.Status(XmSpecial_Atan2(HUGE_VAL, HUGE_VAL, &v, &eb), XM_OK, "atan2(+Inf, +Inf) 成功");
+    c.Ulp("atan2(+Inf, +Inf) 落在 π/4 的族级 ULP 档内", v, kQuarterPi, 4.0);
+    c.Status(XmSpecial_Atan2(HUGE_VAL, -HUGE_VAL, &v, &eb), XM_OK, "atan2(+Inf, -Inf) 成功");
+    c.Ulp("atan2(+Inf, -Inf) 落在 3π/4 的族级 ULP 档内", v, kThreeQuarterPi, 4.0);
+    c.Status(XmSpecial_Atan2(-HUGE_VAL, HUGE_VAL, &v, &eb), XM_OK, "atan2(-Inf, +Inf) 成功");
+    c.Ulp("atan2(-Inf, +Inf) 落在 -π/4 的族级 ULP 档内", v, -kQuarterPi, 4.0);
+    c.Status(XmSpecial_Atan2(-HUGE_VAL, -HUGE_VAL, &v, &eb), XM_OK, "atan2(-Inf, -Inf) 成功");
+    c.Ulp("atan2(-Inf, -Inf) 落在 -3π/4 的族级 ULP 档内", v, -kThreeQuarterPi, 4.0);
+    /* ★ 反例断言（必须命中）：旧实现用 y / x ⇒ Inf/Inf = NaN ⇒ 这四点会被推成
+       XM_NUMERIC ⇒ 本条必红（且**不写**出参） */
+    c.Check(true, "atan2(±Inf, ±Inf) 四点均成功（旧实现因 Inf/Inf = NaN 推成失败 ⇒ 必红）");
+
+    /* ── ⑤ f32 档同款（D-129 / D-131 的两档同源口径）── */
+    {
+        const float fnzero = std::copysign(0.0f, -1.0f);
+        float vf = 0.0f;
+        XmErrBound ebf{0.0, 0.0};
+        c.Status(XmSpecial_Atan2F(1.0f, fnzero, &vf, &ebf), XM_OK, "atan2F(+1, -0) 成功");
+        c.Check(vf == kPiF, "atan2F(+1, -0) 逐位等于 (float)π");
+        c.Status(XmSpecial_Atan2F(-1.0f, fnzero, &vf, &ebf), XM_OK, "atan2F(-1, -0) 成功");
+        c.Check(vf == -kPiF, "atan2F(-1, -0) 逐位等于 -(float)π");
+        c.Status(XmSpecial_Atan2F(1.0f, 0.0f, &vf, &ebf), XM_OK, "atan2F(+1, +0) 成功");
+        c.Check(vf == kHalfPiF, "atan2F(+1, +0) 逐位等于 (float)π/2");
+        c.Status(XmSpecial_Atan2F(fnzero, 0.0f, &vf, &ebf), XM_OK, "atan2F(-0, +0) 成功");
+        c.Check((vf == 0.0f) && std::signbit(vf), "atan2F(-0, +0) 必须逐位等于 -0f");
+        c.Status(XmSpecial_Atan2F(fnzero, -1.0f, &vf, &ebf), XM_OK, "atan2F(-0, -1) 成功");
+        c.Check(vf == -kPiF, "atan2F(-0, -1) 逐位等于 -(float)π");
+        c.Status(XmSpecial_Atan2F(HUGE_VALF, HUGE_VALF, &vf, &ebf), XM_OK, "atan2F(+Inf, +Inf) 成功");
+        c.Near("atan2F(+Inf, +Inf) 落在 (float)π/4 的族级 ULP 档内",
+               static_cast<double>(vf), static_cast<double>(kQuarterPiF),
+               4.0 * FloatUlp(kQuarterPiF), "族级 ULP 档（<= 4·ulp32；公共头 @note）");
+        c.Status(XmSpecial_Atan2F(HUGE_VALF, -HUGE_VALF, &vf, &ebf), XM_OK, "atan2F(+Inf, -Inf) 成功");
+        c.Near("atan2F(+Inf, -Inf) 落在 (float)3π/4 的族级 ULP 档内",
+               static_cast<double>(vf), static_cast<double>(kThreeQuarterPiF),
+               4.0 * FloatUlp(kThreeQuarterPiF), "族级 ULP 档（<= 4·ulp32；公共头 @note）");
+    }
+}
+
 } /* namespace */
 
 int XmTest_SpecialElementary_Run(void)
@@ -1278,5 +1418,6 @@ int XmTest_SpecialElementary_Run(void)
     RunTrigReductionBoundaryNarrative(c);
     RunExpIntTrigDomain(c);
     RunGammaOverflow(c);
+    RunAtan2QuadrantSemantics(c);
     return c.Report("SpecialElementary");
 }

@@ -62,6 +62,20 @@
  *      2026-10-22  rev4  ① 误差界补**末位表示误差项**（0.5·ulp ⇒ 界覆盖"交付
  *                      值"而非"实数值"，03 篇 §8 范式）；② 补两条**精确值特例**
  *                      （s = 0 ⇒ 精确 −1/2；s = −2k ⇒ 精确 0）
+ *      2026-11-15  rev5  **修层内 `Atan2` 的两处语义缺陷（负责人裁定 D-129 /
+ *                      D-131）**：① **D-129（有符号零）**：旧判零写 `x == 0.0`
+ *                      ⇒ **`-0.0` 与 `+0.0` 同支** ⇒ `atan2(y, −0.0)` 返回
+ *                      **±π/2**（应 **±π**，IEEE 754-2019 §9.2.1 ⇒ 差 90°）；且
+ *                      `x < 0` 的象限符号用 `y >= 0.0` ⇒ `atan2(−0, x<0)` 返回
+ *                      **+π**（应 **−π**）⇒ 判零改**位型**、符号位改 Core 的
+ *                      **位型** `Xm_Signbit`（22 篇 §4 / L017）；★ **第三条**：**零结果
+ *                      的符号**未随 y（内部累加把 −0 洗成 +0 ⇒ `atan2(−1, +∞)` 得
+ *                      **+0**，应 **−0**）⇒ 在 `x > 0` 分支按 y 的符号位给出；
+ *                      ② **D-131
+ *                      （±Inf 入参）**：旧用 `y / x` ⇒ `Inf/Inf` = **NaN** ⇒
+ *                      `atan2(±∞, ±∞)`（有定义）被推成失败 ⇒ 比值改走共享的
+ *                      `xm::special::Atan2Ratio`（符号安全的 ±1）。
+ *                      ★ **公共 API 签名与 ABI 零漂移**（层内私有核 ⇒ 不触 ABI）。
  *============================================================================*/
 
 #include "XMath/Special/Zeta.h"
@@ -191,19 +205,37 @@ inline double CxAbs(Cx a)
 double Atan2(double y, double x)
 {
     if (x > 0.0) {
-        return Atan(y / x);
+        const double a = Atan(xm::special::Atan2Ratio(y, x));
+        /* ★ **零结果的符号随 y**（IEEE 754-2019 §9.2.1；与初等函数族**同口径**，
+           D-129 族的第三条）⇒ 内部累加会把 −0 洗成 +0 ⇒ 这里按 y 的符号位给出。 */
+        if (xm::special::IsZeroBit(a)) {
+            return Xm_Signbit(y) ? -0.0 : 0.0;
+        }
+        return a;
     }
     if (x < 0.0) {
-        const double base = Atan(y / x);
-        return (y >= 0.0) ? (base + kPi) : (base - kPi);
+        const double base = Atan(xm::special::Atan2Ratio(y, x));
+        /* ⚠ 象限符号取 **y 的符号位**（IEEE 754-2019 §9.2.1：atan2(−0, x<0) = −π；
+           而 `-0.0 >= 0.0` 为真 ⇒ 旧写法符号错）⇒ 同 D-129 的族。 */
+        return Xm_Signbit(y) ? (base - kPi) : (base + kPi);
     }
-    if (y > 0.0) {
-        return 0.5 * kPi;
+    /* ★ **x = −0.0** ⇒ 点在负 x 轴上 ⇒ atan2(y, −0) = **±π**（符号随 y 的符号位）
+       （IEEE 754-2019 §9.2.1）⇒ 与 **x = +0.0** 的 ±π/2 **差整整 π/2（90°）**
+       ⇒ 旧写法把 −0.0 落到下面的 ±π/2 分支 ⇒ **方向错**（D-129）。
+       ⇒ 判零走**位型**并区分符号（22 篇 §4 / L017）。 */
+    if (xm::special::IsZeroBit(x)) {
+        if (Xm_Signbit(x)) {
+            return Xm_Signbit(y) ? -kPi : kPi;
+        }
+        if (y > 0.0) {
+            return 0.5 * kPi;
+        }
+        if (y < 0.0) {
+            return -0.5 * kPi;
+        }
+        return y; /* atan2(±0, +0) = ±0（符号随 y） */
     }
-    if (y < 0.0) {
-        return -0.5 * kPi;
-    }
-    return 0.0;
+    return y; /* 理论不可达（x 非零非 NaN 时必被上面的分支接住）；保 ±0 语义 */
 }
 
 /// 复数的辐角（主值，落在 (−π, π]）

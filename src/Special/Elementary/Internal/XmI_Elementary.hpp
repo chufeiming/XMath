@@ -34,10 +34,11 @@
  *      exp/log/π，避免每个族各写一份超越函数（那正是 03 篇 §6.2 要消除的
  *      "末位漂移"来源）。DD 的加减乘除只在本文件实现一次。
  *------------------------------------------------------------------------------
- *  依赖:   core/precision（XmErrBound）、<cmath>/<cfloat>/<cstdint>（仅标准库）
+ *  依赖:   core/precision（XmErrBound）、<bit>/<cmath>/<cfloat>/<cstdint>（仅标准库）
  *  导出:   xm::special::Dd、DdToDouble、DdToFloat、ErrBoundRounded、
  *          ExpKernel、LogKernel、SinCosKernel、kInvSqrtPiHi/Lo、kHalfLn2PiHi/Lo、
- *          kSqrtPiHi/Lo、kPiHi/Lo、kLn2Hi/Lo、StirlingCoef
+ *          kSqrtPiHi/Lo、kPiHi/Lo、kLn2Hi/Lo、StirlingCoef、IsZeroBit、
+ *          Atan2Ratio
  *  不变量: Dd 的 lo 段满足 |lo| <= ulp(hi)/2；DdToFloat 为**单次舍入**（不做
  *          双重舍入）且是**正确舍入**（含平局取偶，方向判据为 sign(a − f)）；
  *          内核相对残差（实测口径，各核的 @return/@note 给出处与复跑命令）：
@@ -89,10 +90,25 @@
  *                         （先判后转 + 夹取；夹取在语义上**精确**）⇒ 消除
  *                         `static_cast<int>(k)` 的 **UB**（Γ 族大参数端）。
  *                      ★ **私有头 ⇒ 公共 API 签名与 ABI 零漂移**。
+ *      2026-11-15  rev5  **补两个 atan2 用的位型 / 安全比值助手（负责人裁定
+ *                      D-129 / D-131）**：
+ *                      ① `IsZeroBit`：**位型**判零（22 篇 §4 禁浮点 `==` 作逻辑判断；
+ *                         L017）⇒ 形状与 L11 的 `IsZeroBit`（`src/Geometry/Internal/
+ *                         XmI_Expansion.h`）同款 ⇒ 全仓「位型判零」只有**一个**写法。
+ *                      ② `Atan2Ratio`：atan2 的**安全比值** `y / x` —— `|y| = |x| = ∞`
+ *                         时 `y / x` 是 **NaN**（Inf/Inf）⇒ 改用**符号安全的 ±1**
+ *                         （IEEE 754-2019 §9.2.1：`atan2(±∞, ±∞) = ±π/4`（x > 0）/
+ *                         `±3π/4`（x < 0））⇒ 03 篇 §5.1「±Inf 入参依函数定义判定」
+ *                         不再被内部的 `Inf/Inf` 退化顶成 `XM_NUMERIC`。
+ *                         ⚠ **为什么放在共享内部头**：L7 的 atan2 有**两个**实现点
+ *                         （初等函数族的公共入口 + ζ 族层内的辐角核）⇒ 必须同一口径
+ *                         （02 篇 §4.1 单一实现点纪律）。
+ *                      ★ **私有头 ⇒ 公共 API 签名与 ABI 零漂移**。
  *============================================================================*/
 #ifndef XMATH_SPECIAL_ELEMENTARY_INTERNAL_XMI_ELEMENTARY_H
 #define XMATH_SPECIAL_ELEMENTARY_INTERNAL_XMI_ELEMENTARY_H
 
+#include <bit>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -358,6 +374,39 @@ constexpr double kPiTail = -2.99476980971833967e-33;
 constexpr double kPi2Hi = 1.57079632679489656e+00;
 constexpr double kPi2Lo = 6.12323399573676604e-17;
 constexpr double kPi2Tail = -1.49738490485916983e-33;
+
+/* ── 有符号零的位型判定（IEEE 754-2019 §9.2.1 的 atan2 语义要用）──────────────
+ * 22 篇 §4：禁 `std::isnan` / `std::isinf` / `x != x`（改用 `xm::` 内部的**位型**
+ * 判定，不依赖比较语义，`-ffast-math` 下仍正确）；且 L017 禁浮点 `==` / `!=` 作
+ * 逻辑判断 ⇒ 判「零」必须走**位型**。
+ * ⚠ **为什么必须区分 +0.0 与 −0.0**：IEEE 754-2019 §9.2.1 规定
+ *   `atan2(±0, −0) = ±π`、`atan2(y, −0) = ±π`（y ≠ 0），
+ *   而 `atan2(y, +0) = ±π/2`、`atan2(±0, +0) = ±0`
+ *   ⇒ 两者**差整整 π/2（90°）** ⇒ 用 `x == 0.0` 一并判掉 ⇒ **把负 x 轴误判成正 x 轴**。
+ * ⇒ 符号位一律走 Core 的 `Xm_Signbit`（**位型**，对 −0.0 返回 true）；零判定走本文件
+ *   的 `IsZeroBit`（与 L11 的 `IsZeroBit` 同款形状）⇒ 全仓「位型判零」只有**一个**写法。 */
+
+/// 判定是否为 ±0（**位型**判定，不用浮点比较：22 篇 §4 禁浮点 == 作逻辑判断）
+/// @note 形状与 L11 的 `IsZeroBit`（`src/Geometry/Internal/XmI_Expansion.h`）同款
+inline bool IsZeroBit(double x)
+{
+    return (std::bit_cast<uint64_t>(x) & 0x7FFFFFFFFFFFFFFFULL) == 0ULL;
+}
+
+/// atan2 的**安全比值** `y / x`：`|y| = |x| = ∞` 时 `y / x` 是 **NaN**（Inf/Inf）
+/// ⇒ 改用**符号安全的 ±1**（IEEE 754-2019 §9.2.1：`atan2(±∞, ±∞) = ±π/4`（x > 0）
+/// 或 `±3π/4`（x < 0），符号随 y 的符号位）
+/// @note **为什么放在共享内部头**：L7 的 atan2 有**两个**实现点（初等函数族的公共
+///       入口与 ζ 族层内的辐角核）⇒ 两处必须**同一口径**（02 篇 §4.1 单一实现点）
+/// @note 03 篇 §5.1：±Inf 入参**依函数定义**判定 ⇒ atan2 有定义 ⇒ 必须给值，
+///       不得因内部的 `Inf/Inf` 退化成 `XM_NUMERIC`
+inline double Atan2Ratio(double y, double x)
+{
+    if (Xm_IsInf(y) && Xm_IsInf(x)) {
+        return (Xm_Signbit(y) != Xm_Signbit(x)) ? -1.0 : 1.0;
+    }
+    return y / x;
+}
 
 /// 2/π 的分段拆分（自变量归约的商计算用）
 constexpr double kTwoOverPiHi = 6.36619772367581382e-01;
