@@ -119,20 +119,35 @@ int XmTest_ArithBigReal_Run(void)
         XmBigReal v = nullptr;
         c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v), XM_OK, "新建实数");
         c.Status(XmBigReal_SetPrec(v, 64, XM_RND_NEAREST_EVEN), XM_OK,
-                 "SetPrec(64) 调用成功（退回 f64，不失败 —— 04 篇 锚点 12）");
+                 "SetPrec(64) 调用成功（04 篇 锚点 12：降级构型退到上限 / MPFR 构型给真 64 位）");
         int32_t prec = -1;
         c.Status(XmBigReal_GetPrec(v, &prec), XM_OK, "查询降级后的实际精度");
+#if XM_HAVE_MPFR
+        c.Check(prec == 64, "MPFR 构型：实际精度 = 64（**真多精度**，不降级）");
+#else
         c.Check(prec == 53, "降级后的实际精度 = 53（不是 64）");
+#endif
         int32_t maxPrec = -1;
         c.Status(XmBigReal_MaxPrecision(&maxPrec), XM_OK, "查询能力上限");
+#if XM_HAVE_MPFR
+        c.Check(maxPrec == 65536, "MaxPrecision = 65536（MPFR 构型）");
+#else
         c.Check(maxPrec == 53, "MaxPrecision = 53（MPFR-OFF 构型）");
+#endif
         c.Check(maxPrec == xm::arith::kXmIBigRealMaxPrec, "能力上限 = 内部常量");
 
-        /* 锚点 13：显式失败变体 */
+        /* 锚点 13：显式失败变体（**能否达到**由构型决定 ⇒ 断言按构型分档） */
+#if XM_HAVE_MPFR
+        c.Status(XmBigReal_SetPrecExact(v, 64, XM_RND_NEAREST_EVEN), XM_OK,
+                 "SetPrecExact(64) 成功（MPFR 构型：能力边界内）");
+        c.Status(XmBigReal_GetPrec(v, &prec), XM_OK, "成功后复查精度");
+        c.Check(prec == 64, "SetPrecExact(64) 后精度 = 64（真多精度已生效）");
+#else
         c.Status(XmBigReal_SetPrecExact(v, 64, XM_RND_NEAREST_EVEN), XM_UNSUPPORTED,
                  "SetPrecExact(64) 判不支持（04 篇 锚点 13）");
         c.Status(XmBigReal_GetPrec(v, &prec), XM_OK, "失败后复查精度");
         c.Check(prec == 53, "SetPrecExact 失败后值不变（失败不写）");
+#endif
         c.Status(XmBigReal_SetPrecExact(v, 40, XM_RND_NEAREST_EVEN), XM_OK,
                  "SetPrecExact(40) 成功（能力边界内）");
         c.Status(XmBigReal_GetPrec(v, &prec), XM_OK, "查询精确设置后的精度");
@@ -267,8 +282,16 @@ int XmTest_ArithBigReal_Run(void)
         /* M2 三档整改后：第二档 = **有限绝对界**（不再是 {+inf,+inf}）。
          *   界 = 长除法的余数残差 `2^帧LSB`（= 2^-55）＋ 末步舍入 `½·ulp_p`
          *   （ulp_p = 2^(exp2−prec) = 2^-54）= 2^-55 + 2^-55 = **2^-54**。 */
+#if XM_HAVE_MPFR
+        /* MPFR 构型：MPFR 对**精确操作数**做正确舍入 ⇒ **没有**回退路径那条
+         *   「对齐截断残差」（04 篇 §7.5）⇒ 误差界只剩「末步舍入」一项：
+         *   ½·ulp_p = ½·2^(exp2−prec) = ½·2^-54 = **2^-55**（比回退路径紧一倍）。 */
+        c.Ulp("发生舍入时误差界的 abs 分量 = 2^-55（MPFR 正确舍入：只剩末步 ½·2^-54）", err.abs,
+              0x1p-55, 0.0);
+#else
         c.Ulp("发生舍入时误差界的 abs 分量 = 2^-54（残差 2^-55 ＋ 末步 ½·2^-54）", err.abs,
               0x1p-54, 0.0);
+#endif
         c.Ulp("发生舍入时误差界的 rel 分量 = 0（本层给的是绝对界）", err.rel, 0.0, 0.0);
         /* 判据独立于被测实现：真值 1/3 与 53 位网格点 `6004799503160661·2^-53` 的
          *   差，用 **long double**（64 位尾数 ⇒ 参照自身的相对误差 ≤ 2^-64，比被测
@@ -604,8 +627,14 @@ int XmTest_ArithBigReal_Run(void)
         c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &one), XM_OK, "新建实数");
         XmErrBound err = {0.0, 0.0};
         c.Status(XmBigReal_SetFromDouble(one, 1.0, XM_RND_NEAREST_EVEN, &err), XM_OK, "one := 1.0");
-        c.Status(XmBigReal_SetPrec(deg, 64, XM_RND_NEAREST_EVEN), XM_OK,
-                 "SetPrec(64) 降级成功（可预知降级）");
+#if XM_HAVE_MPFR
+        /* 触发降级的精度必须**超过本构型上限**（MPFR 构型上限 65536 位） */
+        const int32_t overPrec = 70000;
+#else
+        const int32_t overPrec = 64;
+#endif
+        c.Status(XmBigReal_SetPrec(deg, overPrec, XM_RND_NEAREST_EVEN), XM_OK,
+                 "SetPrec(超上限) 降级成功（可预知降级）");
         XmErrBound derr = {0.0, 0.0};
         XmBigReal dsum = nullptr;
         c.Status(XmBigReal_Add(deg, one, XM_RND_NEAREST_EVEN, &dsum, &derr), XM_OK,
@@ -645,6 +674,111 @@ int XmTest_ArithBigReal_Run(void)
         c.Check(buf[3] == '\0', "调用方在 buf[len] 处补 '\\0' 不越界（len+1 字节够用）");
         XmBigReal_Release(v);
     }
+
+
+#if XM_HAVE_MPFR
+    /* ── MPFR 构型：真多精度（p > 53）的语义断言 ───────────────────────────
+     *   判据原则（沿用本文件 R1）：**判据独立于被测实现** —— 用「二进有理数的
+     *   精确十进制展开位数」与「误差界是否为零」作判据，不用被测实现自己的
+     *   浮点结果 ⇒ 53 位路径与 p 位路径给出**不同**的读数 ⇒ 判据有判别力。
+     *   ① 同一个 101 位整数在 p = 200 时**精确**（误差界 {0,0}）、在 p = 53 时
+     *      **发生舍入**（误差界 > 0）⇒ 「真多精度」与「退回 f64」的结果不同。
+     *   ② p = 100 的 1/3 的**精确十进制展开**恰有 100 位小数（dyadic 不变量：
+     *      分子为奇 ⇒ 分母 2^100 ⇒ 十进制展开恰 100 位）⇒ 字符串长度 102；
+     *      而 p = 53 的同一展开只有 53 位小数 ⇒ 长度 55 ⇒ 两构型读数可区分。
+     *   ③ 五种舍入模式在 p = 100 的网格上仍然**方向性正确**。
+     *   ④ 次正规 double 在 p = 200 下**精确装载**（MPFR 无次正规数，但本层指数域
+     *      无下溢 ⇒ 无差异）；反向落在次正规区间仍**判域外**（本层既有口径）。
+     *   ⑤ NaN 入参判坏参数（MPFR 只有一种 NaN 且符号位未指定 ⇒ 不得当语义）。
+     */
+    {
+        /* ① p > 53 的真多精度：同一个 101 位整数在两种精度下的不同结论 */
+        XmBigInt big = nullptr;
+        c.Status(XmBigInt_FromStr("1267650600228229401496703205377", 10, &big), XM_OK,
+                 "构造 2^100+1（101 位整数）");
+        XmBigReal v200 = nullptr;
+        c.Status(XmBigReal_New(200, XM_RND_NEAREST_EVEN, &v200), XM_OK, "新建 200 位实数");
+        XmErrBound e200 = {0.0, 0.0};
+        c.Status(XmBigReal_SetFromBigInt(v200, big, XM_RND_NEAREST_EVEN, &e200), XM_OK,
+                 "整数 → 200 位实数");
+        c.Check(e200.abs == 0.0, "200 位：101 位整数**精确**装载（误差界 = {0,0}）");
+        char buf200[40];
+        size_t n200 = 0;
+        c.Status(XmBigReal_ToStr(v200, buf200, sizeof buf200, &n200), XM_OK, "200 位值的十进制展开");
+        c.Check(n200 == 31u, "200 位值的十进制展开 = 31 个字符（2^100+1 逐位精确）");
+        c.Check(std::strncmp(buf200, "1267650600228229401496703205377", 31) == 0,
+                "200 位值的十进制展开 = \"1267650600228229401496703205377\"（逐字符相同）");
+
+        XmBigReal v53 = nullptr;
+        c.Status(XmBigReal_New(53, XM_RND_NEAREST_EVEN, &v53), XM_OK, "新建 53 位实数");
+        XmErrBound e53 = {0.0, 0.0};
+        c.Status(XmBigReal_SetFromBigInt(v53, big, XM_RND_NEAREST_EVEN, &e53), XM_OK,
+                 "整数 → 53 位实数");
+        c.Check(e53.abs > 0.0, "53 位：同一个整数**发生舍入**（误差界 > 0）⇒ 与 p 位路径可区分");
+        int32_t cmp = 0;
+        c.Status(XmBigReal_Cmp(v200, v53, &cmp), XM_OK, "比较两个精度下的值");
+        c.Check(cmp != 0, "p = 200 与 p = 53 的值**不相同**（真多精度 ≠ 退回 f64）");
+
+        /* ② p = 100 的 1/3：精确展开的位数随精度增长 */
+        XmRational third = nullptr;
+        c.Status(XmRational_FromInts(1, 3, &third), XM_OK, "构造精确的 1/3");
+        XmBigReal t100 = nullptr;
+        c.Status(XmBigReal_New(100, XM_RND_TOWARD_ZERO, &t100), XM_OK, "新建 100 位实数");
+        XmErrBound e100 = {0.0, 0.0};
+        c.Status(XmBigReal_SetFromRational(t100, third, XM_RND_TOWARD_ZERO, &e100), XM_OK,
+                 "1/3 → 100 位实数（向零）");
+        size_t need100 = 0;
+        c.Status(XmBigReal_ToStr(t100, nullptr, 0, &need100), XM_OK, "查询 100 位展开长度");
+        c.Check(need100 == 102u,
+                "100 位的 1/3 的精确展开 = 102 字符（dyadic：分子为奇 ⇒ 恰 100 位小数）");
+
+        /* ③ 舍入方向在多位网格上仍然正确 */
+        XmBigReal tz = nullptr;
+        XmBigReal tp = nullptr;
+        c.Status(XmBigReal_New(100, XM_RND_TOWARD_ZERO, &tz), XM_OK, "新建 100 位实数（向零）");
+        c.Status(XmBigReal_New(100, XM_RND_TOWARD_POS, &tp), XM_OK, "新建 100 位实数（向 +∞）");
+        XmErrBound ez = {0.0, 0.0};
+        XmErrBound ep = {0.0, 0.0};
+        c.Status(XmBigReal_SetFromRational(tz, third, XM_RND_TOWARD_ZERO, &ez), XM_OK,
+                 "向零装载 1/3");
+        c.Status(XmBigReal_SetFromRational(tp, third, XM_RND_TOWARD_POS, &ep), XM_OK,
+                 "向 +∞ 装载 1/3");
+        int32_t cs = 0;
+        c.Status(XmBigReal_Cmp(tz, tp, &cs), XM_OK, "比较两个方向的 1/3");
+        c.Check(cs < 0, "p = 100 上「向零 < 向 +∞」（舍入方向在多位网格上仍然正确）");
+        c.Check(ez.abs > 0.0, "向零装载 1/3 发生舍入（误差界 > 0）");
+
+        /* ④ 次正规边界：精确装载 + 反向判域外 */
+        XmBigReal sub = nullptr;
+        c.Status(XmBigReal_New(200, XM_RND_NEAREST_EVEN, &sub), XM_OK, "新建 200 位实数");
+        XmErrBound esub = {0.0, 0.0};
+        c.Status(XmBigReal_SetFromDouble(sub, 5e-324, XM_RND_NEAREST_EVEN, &esub), XM_OK,
+                 "最小次正规 double → 200 位实数");
+        c.Check(esub.abs == 0.0, "次正规 double 精确装载（MPFR 无次正规数但无精度损失）");
+        int32_t sgn = 0;
+        c.Status(XmBigReal_Sign(sub, &sgn), XM_OK, "取符号");
+        c.Check(sgn > 0, "次正规数未被抹成零（符号为正）");
+        double back = 0.0;
+        XmErrBound eback = {0.0, 0.0};
+        c.Status(XmBigReal_ToDouble(sub, XM_RND_NEAREST_EVEN, &back, &eback), XM_DOMAIN,
+                 "次正规区间 → f64 判域外（本层既有口径，两构型一致）");
+
+        /* ⑤ NaN：MPFR 只有一种 NaN 且符号位未指定 ⇒ 不得当语义 */
+        const double nanValue = std::bit_cast<double>(0x7FF8000000000000ULL);
+        XmErrBound enan = {0.0, 0.0};
+        c.Status(XmBigReal_SetFromDouble(sub, nanValue, XM_RND_NEAREST_EVEN, &enan), XM_BAD_PARAM,
+                 "NaN 入参判坏参数（不把 NaN 的符号位 / 载荷当语义）");
+
+        XmBigReal_Release(sub);
+        XmBigReal_Release(tp);
+        XmBigReal_Release(tz);
+        XmBigReal_Release(t100);
+        XmRational_Release(third);
+        XmBigReal_Release(v53);
+        XmBigReal_Release(v200);
+        XmBigInt_Release(big);
+    }
+#endif /* XM_HAVE_MPFR */
 
     return c.Report("ArithBigReal");
 }

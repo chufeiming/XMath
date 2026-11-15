@@ -79,6 +79,7 @@
 
 #include "Arith/Internal/ArithNum.hpp"
 #include "Arith/Internal/BigRealCore.hpp"
+#include "Arith/Internal/BigRealMpfr.hpp"
 #include "Arith/Internal/Types.hpp"
 
 namespace {
@@ -103,9 +104,12 @@ bool ValidRnd(int32_t rnd)
            (rnd <= static_cast<int32_t>(XM_RND_AWAY_FROM_ZERO));
 }
 
+#if !XM_HAVE_MPFR
 /// 「模式 + 符号」⇒ 幅值舍入方向
 /// @note 定向模式是**按值**定义的（向 +∞ ⇒ 值增大），而本层的帧只处理**幅值**
 ///       ⇒ 负值的定向模式必须反转（负值向 +∞ ⇒ 幅值**变小**）。
+/// @note ⚠ 本助手**只服务帧 + 舍入内核**（回退路径）⇒ MPFR 构型下它**不被使用**
+///       ⇒ 整段用条件编译围起来（否则 -Werror=unused-function 判红）。
 XmI_BigRealDir DirFor(int32_t rnd, int8_t sign)
 {
     switch (rnd) {
@@ -122,6 +126,7 @@ XmI_BigRealDir DirFor(int32_t rnd, int8_t sign)
             return (sign > 0) ? xm::arith::XM_I_BIGREAL_DIR_DOWN : xm::arith::XM_I_BIGREAL_DIR_UP;
     }
 }
+#endif /* !XM_HAVE_MPFR */
 
 /// 由实数的 Rep 造一个**只读**的尾数视图（不复制数据）
 /// @note 调用方**不得**把它当输出参数传给会写 out 的内核（它是浅视图）。
@@ -181,6 +186,7 @@ XmStatus Publish(XmBigRealRep* rep, XmBigReal* out)
     return xm::arith::XmI_BigRealPublish(rep, out);
 }
 
+#if !XM_HAVE_MPFR
 /// 由舍入产出构造实数 Rep（尾数缓冲由 Rep 持有）
 XmStatus MakeRepFromRounded(int8_t sign, int32_t prec, int64_t exp2, int8_t rnd,
                              const XmI_BigRealRounded* r, XmBigRealRep* rep)
@@ -188,7 +194,9 @@ XmStatus MakeRepFromRounded(int8_t sign, int32_t prec, int64_t exp2, int8_t rnd,
     return xm::arith::XmI_BigRealMakeRep(sign, prec, exp2, rnd, r->mag.limbs, r->mag.nlimbs,
                                           rep);
 }
+#endif /* !XM_HAVE_MPFR */
 
+#if !XM_HAVE_MPFR
 /// 把尾数加宽到目标精度（左移补齐；**精确**：值不变）
 XmStatus WidenMag(const XmBigIntRep* mag, int32_t precOld, int32_t precNew, XmBigIntRep* out)
 {
@@ -202,6 +210,7 @@ XmStatus WidenMag(const XmBigIntRep* mag, int32_t precOld, int32_t precNew, XmBi
     }
     return XM_OK;
 }
+#endif /* !XM_HAVE_MPFR */
 
 /// 二元算术的公共骨架
 enum XmBigRealOp {
@@ -285,6 +294,53 @@ XmStatus BinaryOp(XmBigRealOp op, const XmBigReal a, const XmBigReal b, int32_t 
         return XM_OK;
     }
 
+#if XM_HAVE_MPFR
+    /* ── MPFR 路径（`XM_HAVE_MPFR=1`）：真多精度 + 正确舍入 ────────────────
+     *   04 篇 §4.3 纪律 5 的 **ON 路径**：结果精度 = 两个操作数精度的较大者，
+     *   由 MPFR 做**正确舍入**（不是「先舍入再修正」）⇒ 误差界只剩**一项**
+     *   （末步舍入的 `k·ulp_p`），没有回退路径那条「对齐截断残差」第二项。
+     *   ⚠ **降级留痕的口径与 OFF 路径保持一致**（盒式头 R5b 的「或」只在
+     *   **本次运算的误差界**上生效；产出值的留痕由 `MakeRep` 统一置 0）——
+     *   两构型的**可观测行为**因此一致（18 篇 §5「语义不变」）。 */
+    {
+        xm::arith::XmI_MpfrOp mop = xm::arith::XM_I_MPFR_ADD;
+        switch (op) {
+            case XM_BIGREAL_OP_ADD:
+                mop = xm::arith::XM_I_MPFR_ADD;
+                break;
+            case XM_BIGREAL_OP_SUB:
+                mop = xm::arith::XM_I_MPFR_SUB;
+                break;
+            case XM_BIGREAL_OP_MUL:
+                mop = xm::arith::XM_I_MPFR_MUL;
+                break;
+            default:
+                mop = xm::arith::XM_I_MPFR_DIV;
+                break;
+        }
+        xm::arith::XmI_MpfrResult mp;
+        mp.rep.sign = 0;
+        mp.rep.prec = prec;
+        mp.rep.exp2 = 0;
+        mp.rep.limbs = nullptr;
+        mp.rep.rnd = static_cast<int8_t>(rnd);
+        mp.rep.degraded = 0;
+        mp.exact = false;
+        mp.absBound = 0.0;
+        const XmStatus st = xm::arith::XmI_MpfrBinary(mop, ra, rb, prec, static_cast<int32_t>(rnd),
+                                                     &mp);
+        if (!XM_SUCCEEDED(st)) {
+            return st; /* 失败：不写 `out` 与 `err`（22 篇 §3.1） */
+        }
+        /* ★ A-170：先 `Publish`、成功后才写 `err`（发布失败 ⇒ `err` 不动） */
+        const XmStatus pubSt = Publish(&mp.rep, out);
+        if (!XM_SUCCEEDED(pubSt)) {
+            return pubSt;
+        }
+        xm::arith::XmI_WriteErrBound(err, degraded, mp.exact, mp.absBound);
+        return XM_OK;
+    }
+#else
     const XmBigIntRep ma = MantView(ra);
     const XmBigIntRep mb = MantView(rb);
     const int64_t lsbA = ra->exp2 - ra->prec;
@@ -431,6 +487,7 @@ XmStatus BinaryOp(XmBigRealOp op, const XmBigReal a, const XmBigReal b, int32_t 
     }
     xm::arith::XmI_WriteErrBound(err, degraded, exact, absBound);
     return XM_OK;
+#endif /* XM_HAVE_MPFR */
 }
 
 /// 十进制展开的构造（精确展开；不含结尾 '\0'）
@@ -670,6 +727,34 @@ XmStatus ApplyPrec(XmBigReal v, int32_t precNew, int32_t rnd)
         rep->rnd = static_cast<int8_t>(rnd); /* 只换模式：值不变 */
         return XM_OK;
     }
+#if XM_HAVE_MPFR
+    /* ── MPFR 路径：按目标精度重新舍入（正确舍入；「未发生舍入」可判定）── */
+    {
+        xm::arith::XmI_MpfrResult mp;
+        mp.rep.sign = 0;
+        mp.rep.prec = precNew;
+        mp.rep.exp2 = 0;
+        mp.rep.limbs = nullptr;
+        mp.rep.rnd = static_cast<int8_t>(rnd);
+        mp.rep.degraded = 0;
+        mp.exact = false;
+        mp.absBound = 0.0;
+        const XmStatus st = xm::arith::XmI_MpfrReround(rep, precNew, rnd, &mp);
+        if (!XM_SUCCEEDED(st)) {
+            return st; /* 失败：值不变（22 篇 §3.1） */
+        }
+        /* 提交：新尾数接管旧尾数（失败路径在此之前不改值） */
+        if (rep->limbs != nullptr) {
+            XmMem_Free(rep->limbs);
+        }
+        rep->sign = mp.rep.sign;
+        rep->prec = mp.rep.prec;
+        rep->exp2 = mp.rep.exp2;
+        rep->limbs = mp.rep.limbs;
+        rep->rnd = mp.rep.rnd;
+        return XM_OK;
+    }
+#else
     /* 帧 = 当前的尾数（LSB 指数 = exp2 - prec） */
     XmI_BigRealFrame frame;
     xm::arith::XmI_BigRealFrameInit(&frame);
@@ -706,6 +791,7 @@ XmStatus ApplyPrec(XmBigReal v, int32_t precNew, int32_t rnd)
     }
     xm::arith::XmI_BigRealFrameReset(&frame);
     return st;
+#endif /* XM_HAVE_MPFR */
 }
 
 } /* namespace */
@@ -844,12 +930,18 @@ XmStatus XmBigReal_Cmp(const XmBigReal a, const XmBigReal b, int32_t* sign)
         *sign = 0;
         return XM_OK;
     }
+#if XM_HAVE_MPFR
+    /* MPFR 路径：按**数学值**精确比较（精度不同的两个操作数也可比较） */
+    *sign = xm::arith::XmI_MpfrCmp(ra, rb);
+    return XM_OK;
+#else
     const XmBigIntRep ma = MantView(ra);
     const XmBigIntRep mb = MantView(rb);
     const int32_t cmp = xm::arith::XmI_BigRealCmpMag(&ma, ra->exp2 - ra->prec, ra->prec, &mb,
                                                       rb->exp2 - rb->prec, rb->prec);
     *sign = (ra->sign > 0) ? cmp : -cmp;
     return XM_OK;
+#endif /* XM_HAVE_MPFR */
 }
 
 XmStatus XmBigReal_Neg(const XmBigReal a, XmBigReal* out)

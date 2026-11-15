@@ -22,6 +22,7 @@
 set(XM_SRC_L0_ARITH
     src/Arith/Backend/BigIntBuiltin.cpp
     src/Arith/Backend/BigIntDecimal.cpp
+    src/Arith/Backend/BigRealMpfr.cpp
     src/Arith/Types/BigInt.cpp
     src/Arith/Types/Rational.cpp
     src/Arith/Types/Fixed.cpp
@@ -30,3 +31,28 @@ set(XM_SRC_L0_ARITH
     )
 
 target_sources(xmath_arith PRIVATE ${XM_SRC_L0_ARITH})
+
+# ── MPFR 后端（可选；缺后端时 L0 退化为内置的 53 位实现）────────────────────
+# 为什么探测落在这里（而不是顶层 cmake/XMathOptions.cmake）：顶层的
+#   `option(XM_WITH_MPFR ...)` **只下发编译期宏** `XM_HAVE_MPFR=1`，**不链接**
+#   MPFR ⇒ 「开了开关却没有库」会在链接期表现为 undefined reference（而不是
+#   configure 期报错）⇒ 那是最难定位的失败形态。本册是 L0-Arith 的路权文件，
+#   探测与链接落在这里；**跨层文件（顶层 CMakeLists.txt / XMathOptions.cmake）
+#   未动**（已写进交卷报告第 7 节交负责人裁定）。
+#
+# 纪律：探测不到 ⇒ **明确失败**（不静默降级）——降级会让「以为自己在用 MPFR」的
+#   调用方拿到 53 位的结果而毫不知情（03 篇 §7 要求降级**可预知**）。
+if(XM_WITH_MPFR)
+    find_package(PkgConfig QUIET)
+    if(NOT PKG_CONFIG_FOUND)
+        message(FATAL_ERROR
+            "XMath: XM_WITH_MPFR=ON 但找不到 pkg-config ⇒ 无法探测 MPFR。\n"
+            "       请安装 pkg-config 与 libmpfr-dev，或把 XM_WITH_MPFR 置回 OFF\n"
+            "       （**不得**静默降级为 53 位：那会让调用方误以为自己在用多精度）")
+    endif()
+    pkg_check_modules(XM_MPFR REQUIRED mpfr)
+    target_include_directories(xmath_arith PRIVATE ${XM_MPFR_INCLUDE_DIRS})
+    target_link_directories(xmath_arith PRIVATE ${XM_MPFR_LIBRARY_DIRS})
+    target_link_libraries(xmath_arith PRIVATE ${XM_MPFR_LIBRARIES})
+    message(STATUS "XMath: L0-Arith 的 MPFR 后端已启用（MPFR ${XM_MPFR_VERSION}）")
+endif()
