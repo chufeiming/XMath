@@ -152,6 +152,13 @@ extern "C" int XmTest_SymbolicDecide_Run(void);
 int XmTest_ArithBigReal_Run(void);
 int XmTest_ArithConvert_Run(void);
 
+/* 横切-G（GPU 加速层）：入口**带 C 链接**（`tests/Unit/Gpu/TestGpu.cpp` 侧用
+   `extern "C" int XmTest_Gpu_Run(void)` 定义）⇒ 此处前置声明**必须同规格**
+   （加 `extern "C"`），否则链接期符号不匹配（undefined reference）。
+   ⚠ 2026-11-15 负责人补登记：R11 交卷时本套件**未进本表** ⇒ 679 行断言
+     **从未执行**（台账 A-228；A-057 同款病灶）。 */
+extern "C" int XmTest_Gpu_Run(void);
+
 int main(int argc, char** argv)
 {
     static const xmt::Suite kSuites[] = {
@@ -246,6 +253,10 @@ int main(int argc, char** argv)
            入口不带 C 链接 ⇒ 前置声明同上，必须同规格。 */
         {"ArithBigReal", XmTest_ArithBigReal_Run},
         {"ArithConvert", XmTest_ArithConvert_Run},
+        /* 横切-G GPU 加速层（R11 交卷 W-GPU；2026-11-15 负责人补登记）。
+           入口带 C 链接 ⇒ 前置声明同上，必须同规格。
+           ⚠ 登记前本套件从未编译、从未运行 ⇒ GPU 公共面零执行证据（A-228）。 */
+        {"Gpu", XmTest_Gpu_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc,
                        argv);

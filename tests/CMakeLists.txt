@@ -113,6 +113,12 @@ add_executable(xmath_tests
     # ── R7 波次第五路预登记槽位（L2 符号代数；机制同上）──────────────────────
     Unit/Symbolic/TestSymbolic.cpp
     Unit/Symbolic/TestSymbolicDecide.cpp
+    # ── 横切-G GPU 加速层（R11 交卷 W-GPU；2026-11-15 负责人补登记）──────────
+    # ⚠ **A-057 的教训在此重演过一次**：12 个套件曾长期在盘上却从未接进本登记表
+    #   ⇒「漏登记 ⇒ 覆盖悄悄消失」。本套件在 R11 交卷时**未登记** ⇒ 679 行断言
+    #   **从未编译、从未运行**（台账 A-228）⇒ GPU 层的公共面**零执行证据**。
+    #   本次由负责人补登记（跨路权：层负责人登记机制）。
+    Unit/Gpu/TestGpu.cpp
 )
 
 # 框架头在 tests/ 下，测试源以 "Framework/xxx.h" 引用
@@ -160,6 +166,11 @@ target_link_libraries(xmath_tests PRIVATE xmath_platform)
 
 # 横切-V（可验证计算）套件要链接横切层；L0-Arith / L8 的补全套件链接已有层。
 target_link_libraries(xmath_tests PRIVATE xmath_verify)
+
+# 横切-G（GPU 加速层）套件要链接 GPU 层。
+# ⚠ 本层在 `XM_WITH_CUDA=OFF` 时也有 **CPU 参考后端 + 透明回退** ⇒ 套件在默认
+#   构型下**必须能编译能跑**（它验的是契约面与回退语义，不是真 GPU 加速）。
+target_link_libraries(xmath_tests PRIVATE xmath_gpu)
 
 # ── L7 特殊函数的 O1 逐点对账（MPFR 参照，21 篇 §4.1 的 O1 强 oracle）─────────
 # MPFR **不是**本库的运行时依赖（ADR-3：零强制外部依赖）⇒ 参照测试是**独立**
