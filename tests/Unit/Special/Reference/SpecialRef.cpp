@@ -17,7 +17,8 @@
  *      前向三项递推做参照；这与被测的 Clenshaw 后向递推是两条独立路径。
  *------------------------------------------------------------------------------
  *  依赖:   tests/Unit/Special/Reference/SpecialRef.h、MPFR（>=200 位）
- *  导出:   xmref::*（见 SpecialRef.h）
+ *  导出:   xmref::*（见 SpecialRef.h；含 R12 波新增的 9 个初等 f32 参照与
+ *          正交多项式的**显式求和** f32 参照 `OrthoRefF` / `OrthoTrueAbsErrF`）
  *  不变量: ① 全部返回"正确舍入到 double"的值；② 不引用 XMath 实现
  *  线程:   immutable（MPFR 变量为栈上局部，每次调用独立）
  *------------------------------------------------------------------------------
@@ -28,6 +29,15 @@
  *                      float）与 `UlpDistanceF32`（f32 的 ULP 距离）⇒ erf / erfc
  *                      的 f32 档第一次有**不同源**的逐点参照，且「≤ 1 ulp32」
  *                      这一档可被**机械判定**。
+ *      2026-11-15  rev3  **L7 剩余 10 个 f32 入口的参照**（R12 波 W-L7F32）：
+ *                      ① 新增九个初等入口的 f32 档参照（tan / asin / acos / atan /
+ *                      atan2 / sinh / cosh / tanh / pow）⇒ 走 MPFR 的**同名超越
+ *                      函数**（与被测的 DD / 半角归约 / 级数内核**不同路径**）；
+ *                      ② 新增 `OrthoRefF` / `OrthoTrueAbsErrF`：**显式有限和**
+ *                      oracle（六族闭式，1024 位）⇒ 与被测的 Clenshaw / 三项递推
+ *                      **无共用公式**（递推型参照查不出系数公式本身的错）。
+ *                      ★ **公共 API 零变更**：本文件只提供测试侧 oracle，不改
+ *                      `include/` 的任何声明 ⇒ 公共 ABI 零漂移。
  *============================================================================*/
 #include "SpecialRef.h"
 
@@ -260,6 +270,28 @@ float Apply1F(F fn, float x)
     return out;
 }
 
+/// 双参 MPFR 函数的 f32 统一包装（输入按 f32 口径设置，输出**一次**舍入到 float）
+/// @note 参数顺序与 MPFR 的 `mpfr_atan2(rop, y, x, rnd)` / `mpfr_pow(rop, x, y, rnd)`
+///       一致：第一个入参是 MPFR 的第一个实参。
+template <class F>
+float Apply2F(F fn, float x, float y)
+{
+    mpfr_t a;
+    mpfr_t b;
+    mpfr_t r;
+    mpfr_init2(a, kRefPrec);
+    mpfr_init2(b, kRefPrec);
+    mpfr_init2(r, kRefPrec);
+    mpfr_set_flt(a, x, MPFR_RNDN);  /* float 在 256 位下精确可表示 */
+    mpfr_set_flt(b, y, MPFR_RNDN);
+    fn(r, a, b, MPFR_RNDN);
+    const float out = ToFloat(r);
+    mpfr_clear(a);
+    mpfr_clear(b);
+    mpfr_clear(r);
+    return out;
+}
+
 } /* namespace */
 
 float ExpRefF(float x)
@@ -342,6 +374,70 @@ float ErfRefF(float x)
 float ErfcRefF(float x)
 {
     return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_erfc(r, a, rnd); }, x);
+}
+
+/* ── R12 波（W-L7F32）：L7 剩余 9 个初等入口的 f32 档参照 ───────────────────
+ * **为什么是「二次舍入档」**：这 9 个入口的被测实现全部把**已舍入的 f64 中间
+ * 结果**再舍入到 f32（11 篇 §4.15.1 的 X 类残留扫描：SinCos.cpp 的 2 处 +
+ * Hyperbolic.cpp 的 1 处 + Pow.cpp 的 1 处）⇒ 与本参照（**直接**舍入到 float）
+ * **可以差 1 个 ulp32** ⇒ 判据是「ULP32 ≤ 1」，**不得**声称逐位相等。
+ * **为什么是「不同源」**：被测走本层自研的 DD 内核 / 半角归约 / Maclaurin 级数；
+ * 参照走 MPFR 4.2.2 的**同名超越函数**（mpfr_tan / mpfr_asin / mpfr_acos /
+ * mpfr_atan / mpfr_atan2 / mpfr_sinh / mpfr_cosh / mpfr_tanh / mpfr_pow）
+ * ⇒ 两条独立算法路径 ⇒ 不会出现"实现与自己一致"的假绿。 */
+
+float TanRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_tan(r, a, rnd); }, x);
+}
+
+float AsinRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_asin(r, a, rnd); }, x);
+}
+
+float AcosRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_acos(r, a, rnd); }, x);
+}
+
+float AtanRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_atan(r, a, rnd); }, x);
+}
+
+float Atan2RefF(float y, float x)
+{
+    return Apply2F([](mpfr_ptr r, mpfr_srcptr a, mpfr_srcptr b, mpfr_rnd_t rnd) {
+                      mpfr_atan2(r, a, b, rnd);
+                  },
+                  y, x);
+}
+
+float SinhRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_sinh(r, a, rnd); }, x);
+}
+
+float CoshRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_cosh(r, a, rnd); }, x);
+}
+
+float TanhRefF(float x)
+{
+    return Apply1F([](mpfr_ptr r, mpfr_srcptr a, mpfr_rnd_t rnd) { mpfr_tanh(r, a, rnd); }, x);
+}
+
+float PowRefF(float x, float y)
+{
+    /* ⚠ 负底数 + **整数**指数：MPFR 的 mpfr_pow 给正确值（与被测的连乘 /
+     * exp-log 路径同解）；负底数 + **非整数**指数 ⇒ MPFR 返回 NaN ⇒ 该情形
+     * 属于**定义域外**（被测返回 XM_DOMAIN）⇒ 参照侧不调用本函数。 */
+    return Apply2F([](mpfr_ptr r, mpfr_srcptr a, mpfr_srcptr b, mpfr_rnd_t rnd) {
+                      mpfr_pow(r, a, b, rnd);
+                  },
+                  x, y);
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -565,6 +661,259 @@ double OrthoTrueAbsErr(uint8_t family, int32_t n, const double* params, double x
     mpfr_t v;
     mpfr_init2(v, kRefPrec);
     OrthoMpfr(v, family, n, params, x);
+    const double out = AbsDiffRoundedUp(v, got);
+    mpfr_clear(v);
+    return out;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * 正交多项式的 f32 档参照：**显式有限和** oracle（与被测**不同源**）
+ *
+ * ★ **为什么必须是「显式求和」而不是三项递推**：
+ *   被测（`src/Special/Orthogonal/Ortho.cpp`）的 Clenshaw **后向**递推与前向
+ *   三项递推**共用同一组系数公式**（A_k / B_k / C_k）⇒ 递推型参照（含本文件
+ *   既有的 `OrthoMpfr`）只能查出常数与舍入错，**查不出系数公式本身的错**
+ *   ⇒ 本 oracle 改用六族的**闭式有限和**，与被测**无共用公式**：
+ *     · Legendre   P_n(x) = 2^-n · Σ_k C(n,k)^2 (x−1)^{n−k} (x+1)^k
+ *     · Chebyshev  T_n(x) = cos(n·arccos x)（|x| <= 1）/ cosh(n·arccosh|x|)（|x| > 1）
+ *     · Jacobi     P_n^(α,β)(x) = Σ_k C(n+α,n−k) C(n+β,k) ((x−1)/2)^k ((x+1)/2)^{n−k}
+ *     · Hermite    H_n(x) = n! · Σ_k (−1)^k 2^{n−2k} x^{n−2k} / (k! (n−2k)!)
+ *     · Gegenbauer C_n^λ(x) = Σ_k (−1)^k (λ)_{n−k} (2x)^{n−2k} / (k! (n−2k)!)
+ *     · Laguerre   L_n(x) = Σ_k C(n,k) (−x)^k / k!
+ *
+ * ★ **工作精度取 1024 位**：显式和在中高阶时**相消**（Hermite / Gegenbauer /
+ *   Laguerre 的大项抵消；Legendre / Jacobi 的交错项）⇒ 相消量按阶数增长
+ *   ⇒ 1024 位让"相消预算"与阶数解耦 ⇒ 参照噪声恒在 2^-1000 量级，
+ *   远低于 f32 档的误差尺度（2^-24）⇒ 不会被"参照噪声"淹没。
+ *
+ * ★ **实测自证**（R12 波 W-L7F32，2026-11-15）：本 oracle 与本文件既有的前向
+ *   三项递推参照 `OrthoMpfr`（R11 已验证）在六族 × n ∈ [0,12] ×
+ *   x ∈ {−1, −0.75, −0.5, −0.125, 0, 0.125, 0.5, 0.75, 1} 的网格上
+ *   **最大相对差 <= 1.1e-16**（= `OrthoRef` 返回 double 时的舍入量级）
+ *   ⇒ 两式在 1024 位上同解。
+ * -------------------------------------------------------------------------- */
+
+namespace {
+
+/// 显式求和 oracle 的工作精度（1024 位；理由见上方说明）
+constexpr mpfr_prec_t kOrthoSumPrec = 1024;
+
+/// C(n, k)（整数下标）：prod_{i=1..k} (n−k+i)/i
+void BinomIntMpfr(mpfr_ptr out, long n, long k)
+{
+    mpfr_set_ui(out, 1, MPFR_RNDN);
+    mpfr_t t;
+    mpfr_init2(t, kOrthoSumPrec);
+    for (long i = 1; i <= k; ++i) {
+        mpfr_set_si(t, n - k + i, MPFR_RNDN);
+        mpfr_div_ui(t, t, static_cast<unsigned long>(i), MPFR_RNDN);
+        mpfr_mul(out, out, t, MPFR_RNDN);
+    }
+    mpfr_clear(t);
+}
+
+/// C(a, m)（广义下标）：prod_{i=1..m} (a−m+i)/i
+void BinomGenMpfr(mpfr_ptr out, mpfr_srcptr a, long m)
+{
+    mpfr_set_ui(out, 1, MPFR_RNDN);
+    mpfr_t t;
+    mpfr_init2(t, kOrthoSumPrec);
+    for (long i = 1; i <= m; ++i) {
+        mpfr_sub_ui(t, a, static_cast<unsigned long>(m - i), MPFR_RNDN);
+        mpfr_div_ui(t, t, static_cast<unsigned long>(i), MPFR_RNDN);
+        mpfr_mul(out, out, t, MPFR_RNDN);
+    }
+    mpfr_clear(t);
+}
+
+/// m!（0! = 1）
+void FactorialMpfr(mpfr_ptr out, long m)
+{
+    mpfr_set_ui(out, 1, MPFR_RNDN);
+    mpfr_t t;
+    mpfr_init2(t, kOrthoSumPrec);
+    for (long i = 2; i <= m; ++i) {
+        mpfr_set_ui(t, static_cast<unsigned long>(i), MPFR_RNDN);
+        mpfr_mul(out, out, t, MPFR_RNDN);
+    }
+    mpfr_clear(t);
+}
+
+/// 上升阶乘 (r)_m = prod_{i=0..m−1} (r+i)
+void PochhammerMpfr(mpfr_ptr out, mpfr_srcptr r, long m)
+{
+    mpfr_set_ui(out, 1, MPFR_RNDN);
+    mpfr_t t;
+    mpfr_init2(t, kOrthoSumPrec);
+    for (long i = 0; i < m; ++i) {
+        mpfr_add_ui(t, r, static_cast<unsigned long>(i), MPFR_RNDN);
+        mpfr_mul(out, out, t, MPFR_RNDN);
+    }
+    mpfr_clear(t);
+}
+
+/// 正交多项式的**显式有限和**值（写进 out；1024 位）
+/// @note 归一化与被测一致：Legendre = P_n、Chebyshev = T_n（第一类）、
+///       Jacobi = P_n^(α,β)、Hermite = **物理学家** H_n（H_1 = 2x）、
+///       Gegenbauer = C_n^λ、Laguerre = L_n（α = 0 的标准型）。
+void OrthoSumMpfr(mpfr_ptr out, uint8_t family, int32_t n, const float* params, float x)
+{
+    mpfr_t alpha;
+    mpfr_t beta;
+    mpfr_t lambda;
+    mpfr_t xv;
+    mpfr_t acc;
+    mpfr_t term;
+    mpfr_t tmp;
+    mpfr_t tmp2;
+    mpfr_t w;
+    mpfr_t ck;
+    mpfr_t cj;
+    mpfr_t pk;
+    mpfr_inits2(kOrthoSumPrec, alpha, beta, lambda, xv, acc, term, tmp, tmp2, w, ck, cj, pk, nullptr);
+
+    mpfr_set_flt(xv, x, MPFR_RNDN);
+    mpfr_set_zero(alpha, 0);
+    mpfr_set_zero(beta, 0);
+    mpfr_set_zero(lambda, 0);
+    if (params != nullptr) {
+        if (family == XM_ORTHO_JACOBI) {
+            mpfr_set_flt(alpha, params[0], MPFR_RNDN);
+            mpfr_set_flt(beta, params[1], MPFR_RNDN);
+        } else if (family == XM_ORTHO_GEGENBAUER) {
+            mpfr_set_flt(lambda, params[0], MPFR_RNDN);
+        }
+    }
+    mpfr_set_zero(acc, 0);
+    const long nn = (n < 0) ? 0 : static_cast<long>(n);
+    switch (family) {
+    case XM_ORTHO_LEGENDRE:
+        /* P_n(x) = 2^-n · Σ_k C(n,k)^2 (x−1)^{n−k} (x+1)^k */
+        for (long k = 0; k <= nn; ++k) {
+            BinomIntMpfr(ck, nn, k);
+            mpfr_mul(ck, ck, ck, MPFR_RNDN);
+            mpfr_sub_ui(tmp, xv, 1, MPFR_RNDN);
+            mpfr_pow_ui(tmp2, tmp, static_cast<unsigned long>(nn - k), MPFR_RNDN);
+            mpfr_mul(term, ck, tmp2, MPFR_RNDN);
+            mpfr_add_ui(tmp, xv, 1, MPFR_RNDN);
+            mpfr_pow_ui(tmp2, tmp, static_cast<unsigned long>(k), MPFR_RNDN);
+            mpfr_mul(term, term, tmp2, MPFR_RNDN);
+            mpfr_add(acc, acc, term, MPFR_RNDN);
+        }
+        mpfr_mul_2si(tmp, acc, -nn, MPFR_RNDN);
+        mpfr_set(out, tmp, MPFR_RNDN);
+        break;
+    case XM_ORTHO_CHEBYSHEV:
+        /* T_n(x) = cos(n·arccos x)（|x| <= 1）/ cosh(n·arccosh|x|)（|x| > 1，
+         * 且 x < 0 时再乘 (−1)^n） */
+        mpfr_abs(tmp, xv, MPFR_RNDN);
+        if (mpfr_cmp_ui(tmp, 1) <= 0) {
+            mpfr_acos(tmp2, xv, MPFR_RNDN);
+            mpfr_mul_si(tmp2, tmp2, nn, MPFR_RNDN);
+            mpfr_cos(out, tmp2, MPFR_RNDN);
+        } else {
+            mpfr_acosh(tmp2, tmp, MPFR_RNDN);
+            mpfr_mul_si(tmp2, tmp2, nn, MPFR_RNDN);
+            mpfr_cosh(out, tmp2, MPFR_RNDN);
+            if ((mpfr_sgn(xv) < 0) && ((nn % 2) != 0)) {
+                mpfr_neg(out, out, MPFR_RNDN);
+            }
+        }
+        break;
+    case XM_ORTHO_JACOBI:
+        /* P_n^(α,β)(x) = Σ_k C(n+α,n−k) C(n+β,k) ((x−1)/2)^k ((x+1)/2)^{n−k} */
+        mpfr_sub_ui(tmp, xv, 1, MPFR_RNDN);
+        mpfr_div_ui(tmp, tmp, 2, MPFR_RNDN);
+        mpfr_add_ui(tmp2, xv, 1, MPFR_RNDN);
+        mpfr_div_ui(tmp2, tmp2, 2, MPFR_RNDN);
+        for (long k = 0; k <= nn; ++k) {
+            mpfr_add_ui(pk, alpha, static_cast<unsigned long>(nn), MPFR_RNDN);
+            BinomGenMpfr(ck, pk, nn - k);
+            mpfr_add_ui(pk, beta, static_cast<unsigned long>(nn), MPFR_RNDN);
+            BinomGenMpfr(cj, pk, k);
+            mpfr_mul(term, ck, cj, MPFR_RNDN);
+            mpfr_pow_ui(w, tmp, static_cast<unsigned long>(k), MPFR_RNDN);
+            mpfr_mul(term, term, w, MPFR_RNDN);
+            mpfr_pow_ui(w, tmp2, static_cast<unsigned long>(nn - k), MPFR_RNDN);
+            mpfr_mul(term, term, w, MPFR_RNDN);
+            mpfr_add(acc, acc, term, MPFR_RNDN);
+        }
+        mpfr_set(out, acc, MPFR_RNDN);
+        break;
+    case XM_ORTHO_HERMITE:
+        /* H_n(x) = n! · Σ_k (−1)^k 2^{n−2k} x^{n−2k} / (k! (n−2k)!) */
+        for (long k = 0; k <= (nn / 2); ++k) {
+            mpfr_set_ui(term, 1, MPFR_RNDN);
+            mpfr_mul_2si(term, term, nn - 2 * k, MPFR_RNDN);
+            mpfr_pow_ui(tmp, xv, static_cast<unsigned long>(nn - 2 * k), MPFR_RNDN);
+            mpfr_mul(term, term, tmp, MPFR_RNDN);
+            FactorialMpfr(tmp, k);
+            mpfr_div(term, term, tmp, MPFR_RNDN);
+            FactorialMpfr(tmp, nn - 2 * k);
+            mpfr_div(term, term, tmp, MPFR_RNDN);
+            if ((k % 2) != 0) {
+                mpfr_neg(term, term, MPFR_RNDN);
+            }
+            mpfr_add(acc, acc, term, MPFR_RNDN);
+        }
+        FactorialMpfr(tmp, nn);
+        mpfr_mul(out, acc, tmp, MPFR_RNDN);
+        break;
+    case XM_ORTHO_GEGENBAUER:
+        /* C_n^λ(x) = Σ_k (−1)^k (λ)_{n−k} (2x)^{n−2k} / (k! (n−2k)!) */
+        for (long k = 0; k <= (nn / 2); ++k) {
+            PochhammerMpfr(pk, lambda, nn - k);
+            mpfr_pow_ui(tmp, xv, static_cast<unsigned long>(nn - 2 * k), MPFR_RNDN);
+            mpfr_mul_2si(tmp, tmp, nn - 2 * k, MPFR_RNDN);
+            mpfr_mul(term, pk, tmp, MPFR_RNDN);
+            FactorialMpfr(tmp, k);
+            mpfr_div(term, term, tmp, MPFR_RNDN);
+            FactorialMpfr(tmp, nn - 2 * k);
+            mpfr_div(term, term, tmp, MPFR_RNDN);
+            if ((k % 2) != 0) {
+                mpfr_neg(term, term, MPFR_RNDN);
+            }
+            mpfr_add(acc, acc, term, MPFR_RNDN);
+        }
+        mpfr_set(out, acc, MPFR_RNDN);
+        break;
+    case XM_ORTHO_LAGUERRE:
+        /* L_n(x) = Σ_k C(n,k) (−x)^k / k! */
+        for (long k = 0; k <= nn; ++k) {
+            BinomIntMpfr(ck, nn, k);
+            FactorialMpfr(tmp, k);
+            mpfr_div(ck, ck, tmp, MPFR_RNDN);
+            mpfr_neg(tmp, xv, MPFR_RNDN);
+            mpfr_pow_ui(tmp, tmp, static_cast<unsigned long>(k), MPFR_RNDN);
+            mpfr_mul(term, ck, tmp, MPFR_RNDN);
+            mpfr_add(acc, acc, term, MPFR_RNDN);
+        }
+        mpfr_set(out, acc, MPFR_RNDN);
+        break;
+    default:
+        mpfr_set_zero(out, 0);
+        break;
+    }
+    mpfr_clears(alpha, beta, lambda, xv, acc, term, tmp, tmp2, w, ck, cj, pk, nullptr);
+}
+
+} /* namespace */
+
+float OrthoRefF(uint8_t family, int32_t n, const float* params, float x)
+{
+    mpfr_t v;
+    mpfr_init2(v, kOrthoSumPrec);
+    OrthoSumMpfr(v, family, n, params, x);
+    const float out = ToFloat(v);
+    mpfr_clear(v);
+    return out;
+}
+
+double OrthoTrueAbsErrF(uint8_t family, int32_t n, const float* params, float x, double got)
+{
+    mpfr_t v;
+    mpfr_init2(v, kOrthoSumPrec);
+    OrthoSumMpfr(v, family, n, params, x);
     const double out = AbsDiffRoundedUp(v, got);
     mpfr_clear(v);
     return out;

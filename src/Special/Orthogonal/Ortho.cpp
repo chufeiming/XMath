@@ -54,6 +54,13 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-21  rev1  初版（W7-O702：L7 特殊函数第二批 —— 正交多项式族）
+ *      2026-11-15  rev2  **修 f32 档末位舍入项的单侧间距缺陷**（R12 波 W-L7F32）：
+ *                      旧写法 `nextafterf(f, +∞) − f` 对**负** f 取的是**向零**
+ *                      方向的邻居 ⇒ 在 **2 的幂**处（IEEE-754 的间距单侧）把末位
+ *                      舍入项**算小一倍** ⇒ `err.abs` 小于真实可能的舍入误差
+ *                      ⇒ 违反 D-22（界必须是上界）⇒ 改为按「远离零」的邻居取间距。
+ *                      ★ **公共 API 签名与 ABI 零漂移**（只改误差界的**取值**，
+ *                      不改任何声明与状态码集合 ⇒ 不触发 ABI 基线重生成）。
  *============================================================================*/
 #include "XMath/Special/Orthogonal.h"
 
@@ -421,8 +428,25 @@ XmStatus OrthoImpl(uint8_t family, int32_t n, const T* params, T x, T* value, Xm
             return XM_NUMERIC;
         }
         *value = f;
-        const double halfUlp = 0.5 * static_cast<double>(std::nextafterf(f, std::numeric_limits<float>::infinity()) -
-                                                       f);
+        /* ⚠ **末位舍入项必须按「远离零的方向」取邻居**（R12 波 W-L7F32 实测修）：
+         *   旧写法 `nextafterf(f, +∞) − f` 对 **负** f 取到的是**向零方向**的邻居
+         *   ⇒ 而 IEEE-754 里 **2 的幂处的间距是单侧的**：f = −2 的上邻居
+         *   （−2 + 2^-23）落在**更小**的 binade [1, 2) ⇒ 该间距是 2^-23，而 f 自身
+         *   所在 binade [2, 4) 的间距是 2^-22 ⇒ 旧写法在该点把末位舍入项**算小了
+         *   一倍**（得 2^-24，而真值上界是 2^-23）⇒ **自报界小于真实可能的舍入
+         *   误差** ⇒ 违反 03 篇 §8 / D-22（`XmErrBound` 必须是误差的**上界**）。
+         *   实测取证（R12 波 W-L7F32，2026-11-15）：旧写法下 `OrthoEvalF` 的
+         *   f32 档在 f = −2 / −1 / −0.5 处 `err.abs` 分别只有
+         *   5.96e-08 / 2.98e-08 / 1.49e-08，而末位舍入项的真值上界是
+         *   1.19e-07 / 5.96e-08 / 2.98e-08 ⇒ 逐点对账在 **45 个点**上判红。
+         *   ⇒ 改为按「远离零」的邻居取间距：正数取 +∞ 方向、负数取 −∞ 方向
+         *   （该方向落在**更大**的 binade ⇒ 间距是**保守的上界**）。
+         *   ★ 对 f = 0（含 −0）：`(f < 0.0f)` 为假 ⇒ 取 +∞ 方向 ⇒ 间距 = 最小
+         *   次正规数 ⇒ 末位项 = 0.5·denorm_min（与 `Xm_UlpSize(0)` 的口径一致）。 */
+        const float away = (f < 0.0f) ? std::nextafterf(f, -std::numeric_limits<float>::infinity())
+                                     : std::nextafterf(f, std::numeric_limits<float>::infinity());
+        const double halfUlp =
+            0.5 * static_cast<double>(std::fabs(static_cast<double>(away) - static_cast<double>(f)));
         err->abs = res.absBound + halfUlp;
         err->rel = (f != 0.0f) ? (err->abs / std::fabs(static_cast<double>(f))) : 0.0;
     } else {

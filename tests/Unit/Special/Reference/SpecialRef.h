@@ -36,6 +36,10 @@
  *          UlpDistanceF32（f32 档的 ULP 距离）
  *          与 f32 档参照：ExpRefF / LogRefF / SinRefF / CosRefF / GammaRefF /
  *          LGammaRefF / GammaIncRefF / ErfRefF / ErfcRefF
+ *          ★ R12 波（W-L7F32）新增 f32 档参照：TanRefF / AsinRefF / AcosRefF /
+ *          AtanRefF / Atan2RefF / SinhRefF / CoshRefF / TanhRefF / PowRefF
+ *          （九个初等入口）+ OrthoRefF / OrthoTrueAbsErrF（正交，**显式求和**
+ *          oracle）
  *  不变量: ① 全部参照值都是"正确舍入到 double"的值；② 参照侧不引用 XMath 的
  *          任何实现（零循环依赖）
  *  线程:   immutable（每次调用独立取用的 MPFR 变量）
@@ -49,6 +53,15 @@
  *                         `UlpDistanceF32`（**f32 的 ULP 距离**）⇒ 「≤ 1 ulp32」
  *                         这一档才能被**机械判定**（double 的 ULP 口径会把
  *                         「差 1 个 f32 ulp」放大成约 2^29）。
+ *      2026-11-15  rev3  **L7 剩余 10 个 f32 入口的参照**（R12 波 W-L7F32）：
+ *                         ① 新增九个初等入口的 f32 档参照（`TanRefF` /
+ *                         `AsinRefF` / `AcosRefF` / `AtanRefF` /
+ *                         `Atan2RefF` / `SinhRefF` / `CoshRefF` /
+ *                         `TanhRefF` / `PowRefF`）⇒ 走 MPFR 的**同名超越函数**
+ *                         （与被测的 DD / 半角归约 / 级数内核**不同路径**）；
+ *                         ② 新增 `OrthoRefF` / `OrthoTrueAbsErrF`：**显式有限和**
+ *                         oracle（六族闭式）⇒ 与被测的 Clenshaw / 三项递推
+ *                         **无共用公式**（递推型参照查不出系数公式本身的错）。
  *============================================================================*/
 #ifndef XMATH_TESTS_UNIT_SPECIAL_REFERENCE_SPECIALREF_H
 #define XMATH_TESTS_UNIT_SPECIAL_REFERENCE_SPECIALREF_H
@@ -148,6 +161,60 @@ float ErfRefF(float x);
 /// erfc(x) 的 MPFR 参照（f32 档）
 /// @note 同 `ErfRefF`：二次舍入档 ⇒ 判据是「ULP32 ≤ 1」。
 float ErfcRefF(float x);
+
+/* ── f32 档的参照（R12 波 W-L7F32：L7 剩余 10 个 f32 入口）────────────────
+ * @note **这 9 个初等入口的被测实现一律走「f64 内核 → f32 一次舍入」**
+ *       （`static_cast<float>(double)`，见 11 篇 §4.15.1 的 X 类残留扫描：
+ *       `SinCos.cpp` / `Hyperbolic.cpp` / `Pow.cpp` 共 5 处）⇒ 属**二次舍入档**
+ *       ⇒ 判据是 **「ULP32 ≤ 1」**，**不是**逐位相等。
+ * @note **参照与被测不同算法路径**：被测走本层自研的 DD / 半角归约 / 级数内核；
+ *       参照走 MPFR 4.2.2 的**同名超越函数**（mpfr_tan / mpfr_asin / …）⇒
+ *       两条独立路径 ⇒ 查得出"实现与自己一致"的假绿。 */
+
+/// tan(x) 的 MPFR 参照（f32 档：正确舍入到 float）
+float TanRefF(float x);
+
+/// asin(x) 的 MPFR 参照（f32 档；|x| <= 1）
+float AsinRefF(float x);
+
+/// acos(x) 的 MPFR 参照（f32 档；|x| <= 1）
+float AcosRefF(float x);
+
+/// atan(x) 的 MPFR 参照（f32 档）
+float AtanRefF(float x);
+
+/// atan2(y, x) 的 MPFR 参照（f32 档）
+float Atan2RefF(float y, float x);
+
+/// sinh(x) 的 MPFR 参照（f32 档）
+float SinhRefF(float x);
+
+/// cosh(x) 的 MPFR 参照（f32 档）
+float CoshRefF(float x);
+
+/// tanh(x) 的 MPFR 参照（f32 档）
+float TanhRefF(float x);
+
+/// pow(x, y) 的 MPFR 参照（f32 档；负底数须为整数指数，否则 MPFR 返回 NaN）
+float PowRefF(float x, float y);
+
+/// 正交多项式的 f32 档 MPFR 参照（**显式有限和** oracle，见实现文件头说明）
+/// @param[in] family 族（XmOrthoFamily）
+/// @param[in] n      阶数（n >= 0）
+/// @param[in] params 族参数（Jacobi 2 个 / Gegenbauer 1 个 / 其余传 NULL）
+/// @param[in] x      求值点（f32 口径）
+/// @return 正确舍入到 float 的值
+/// @note **为什么必须是「显式求和」而不是三项递推**：被测的 Clenshaw **后向**
+///       递推与前向三项递推**共用同一组三项递推系数公式**（`A_k`/`B_k`/`C_k`）
+///       ⇒ 递推型参照只能查出常数与舍入错，**查不出系数公式本身的错** ⇒
+///       本参照改用六族的**闭式有限和**（Legendre 的二项式和、Jacobi 的
+///       广义二项式和、Hermite / Gegenbauer 的上升阶乘和、Laguerre 的
+///       二项式和、Chebyshev 的 `cos(n·arccos x)`）⇒ 与被测**无共用公式**。
+float OrthoRefF(uint8_t family, int32_t n, const float* params, float x);
+
+/// 正交多项式（f32 档）的 |真值 − 被测值| 的真实绝对误差
+/// @note 口径同 `OrthoTrueAbsErr`，但真值取自**显式求和** oracle（1024 位）。
+double OrthoTrueAbsErrF(uint8_t family, int32_t n, const float* params, float x, double got);
 
 /// 正交多项式的 MPFR 参照（256 位前向三项递推，独立于被测的 Clenshaw 后向递推）
 /// @param[in] family 族（XmOrthoFamily）

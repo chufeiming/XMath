@@ -51,6 +51,20 @@
  *                         （此前 f32 档只有 7 个入口有参照）；③ ULP32 统计改用
  *                         `UlpDistanceF32`（旧版用 double 的 ULP 口径 ⇒ f32 的
  *                         1 ulp 会被放大成约 2^29）；④ 套件输出**逐档**读数。
+ *      2026-11-15  rev4 **L7 剩余 10 个 f32 入口的参照对账**（R12 波 W-L7F32）：
+ *                         ① 新增套件 `SpecialRefF32Remainder`：acos / asin /
+ *                         atan / atan2 / cosh / OrthoEval / pow / sinh / tan /
+ *                         tanh 十个 f32 入口的 **MPFR 逐点对账**（判据
+ *                         **ULP32 ≤ 1**，二次舍入档）+ **域边界**（|x| > 1 的
+ *                         XM_DOMAIN、归约有效域外的 XM_UNSUPPORTED、f32 溢出域的
+ *                         XM_NUMERIC、负底数非整数指数的 XM_DOMAIN）+ **失败不
+ *                         写出参**的哨兵法 + NaN 入参的 XM_BAD_PARAM；
+ *                         ② 新增 `CheckPointF32Ulp2`（**支持双参族** atan2 /
+ *                         pow ⇒ R11 版本的 b 恒为 0，对双参族会取到错的真值）
+ *                         与 `CheckPointF32UlpOrtho`（真值取自**显式求和**
+ *                         oracle）；③ 新增**逐位相等的精确点**一组 ⇒ 把判别力
+ *                         钉在 **1 ulp32 级别**（容差判据「≤ 1 ulp32」按定义
+ *                         吸收 1 ulp32 ⇒ 只靠容差测不出 1 ulp 的错误）。
  *============================================================================*/
 #include "Framework/Case.h"
 #include "Framework/Runner.h"
@@ -404,6 +418,651 @@ void RunF32Tier(xmt::Case& c, UlpStats& stats, UlpStats& erfStats, UlpStats& erf
         CheckPointF32Ulp(c, "ErfcF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
                          xmref::ErfcRefF(x), eb, erfcStats, xmref::XM_REF_ERFC,
                          static_cast<double>(x), 1);
+    }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * R12 波（W-L7F32）：L7 剩余 10 个 f32 入口的逐点对账
+ *
+ * **判据**：本组 10 个入口的被测实现**全部**把已舍入的 f64 中间结果再舍入到
+ * f32（11 篇 §4.15.1 的 X 类残留扫描：SinCos.cpp 的 2 处 + Hyperbolic.cpp 的
+ * 1 处 + Pow.cpp 的 1 处 + Ortho.cpp 的 1 处）⇒ 属**二次舍入档** ⇒
+ * **ULP32 ≤ 1**（**不是**逐位相等）。
+ *
+ * ★ **判别力的结构性事实（必须写清楚，否则会被误读为"测不严"）**：
+ *   「ULP32 ≤ 1」这一容差**按定义**吸收 1 个 ulp32 的偏差 ⇒ 只靠容差判据
+ *   **测不出**"结果差 1 个 ulp"的错误 ⇒ 本组另立一组**逐位相等**的断言，
+ *   钉在"真值在 f32 中可精确表示"的点上（asin(0)=0、acos(1)=0、atan(0)=0、
+ *   atan2(0,0)=0、cosh(0)=1、sinh(0)=0、tanh(0)=0、tan(0)=0、
+ *   pow(2,10)=1024、P_n(1)=1 …）⇒ 判别力被钉在 **1 ulp32 级别**
+ *   （变异测试的 1-ulp 变异体正是靠这一组转红）。
+ *
+ * **参照路径（不同源）**：九个初等入口走 MPFR 的**同名超越函数**；正交多项式
+ * 走**显式有限和** oracle（六族闭式）⇒ 与被测的 Clenshaw / 三项递推**无共用
+ * 公式**（详见 `SpecialRef.cpp` 的文件头说明）。
+ * ========================================================================== */
+
+/// f32 档剩余 10 个入口的**逐入口**读数（ULP32 偏差 + 覆盖点数）
+struct F32EntryReading {
+    UlpStats ulp;     ///< 实测 ULP32 偏差（最大）
+    int points = 0;   ///< 覆盖点数
+};
+
+/// 10 个入口的逐入口读数容器（**按入口各持一份**；无文件作用域可变状态）
+struct F32RemainderStats {
+    F32EntryReading acosS;
+    F32EntryReading asinS;
+    F32EntryReading atanS;
+    F32EntryReading atan2S;
+    F32EntryReading coshS;
+    F32EntryReading orthoS;
+    F32EntryReading powS;
+    F32EntryReading sinhS;
+    F32EntryReading tanS;
+    F32EntryReading tanhS;
+};
+
+/// 值是否为**零**（**带符号零都算**；IEEE 754 的 ±0 是同一个数学值 0）
+/// @note **为什么不能逐位比 0**：被测的多项式求值会自然地产生 **−0**（例如
+///       H_3(0) 的 Clenshaw 工作区里 `s = r·c` 得到 −0 ⇒ 最终 `combo = −0 + −0`）
+///       ⇒ 而 MPFR 参照给 +0 ⇒ 逐位比较会把"符号不同的同一个零"判成不一致
+///       ⇒ 零值断言一律用本助手（数学值相同 ⇒ 判通过）。
+bool IsZeroF32(float f)
+{
+    const uint32_t b = FloatBits(f);
+    return (b == 0U) || (b == 0x80000000U);
+}
+
+/// double 的位模式（哨兵法比较用；**禁**浮点 `==` 作逻辑判断：22 篇 §4）
+uint64_t DoubleBits(double d)
+{
+    uint64_t b = 0;
+    std::memcpy(&b, &d, sizeof b);
+    return b;
+}
+
+/// f32 档「二次舍入档」的逐点判据：**ULP32 ≤ tol** + 自报界覆盖真实误差
+/// @param[in] fam 参照族（决定 MPFR 的真值算法）
+/// @param[in] a   第一入参（atan2 用 y、pow 用 x）
+/// @param[in] b   第二入参（atan2 用 x、pow 用 y；其余族忽略）
+/// @note 与 R11 的 `CheckPointF32Ulp` 同形，但**支持双参族**（atan2 / pow）
+///       ⇒ R11 版本的 b 恒为 0 ⇒ 对双参族会取到**错的**真值。
+void CheckPointF32Ulp2(xmt::Case& c, const char* tag, float got, float ref, const XmErrBound& eb,
+                        F32EntryReading& st, xmref::XmRefFamily fam, double a, double b, int64_t tol)
+{
+    const int64_t d = xmref::UlpDistanceF32(got, ref);
+    char msg[224];
+    std::snprintf(msg, sizeof msg, "%s (a=%.9g b=%.9g ulp32=%lld)", tag, a, b,
+                  static_cast<long long>(d));
+    c.Check(d <= tol, msg);
+    const double halfUlp = HalfUlpF32(got);
+    /* ★ 「自报界含末位舍入项」**或**「该点是真精确点」：
+     *   实现对**真精确**的结果（如 pow(x,0)=1、pow(1,y)=1、正交 n=0）合法地给
+     *   err = {0, 0}（03 篇 §3.1：用 0 冒充"精确"是错的，但**真精确**时 0 是对的）
+     *   ⇒ 不能无条件要求 abs >= 0.5·ulp32。
+     *   ⇒ 放行条件是**两个同时成立**：err.abs == 0 **且** 被测值与参照**逐位相同**
+     *   ⇒ 一旦值算错，第一条即假 ⇒ 第二条仍要求 abs >= 0.5·ulp32 ⇒ **不放松**。 */
+    const bool exactPoint = (eb.abs == 0.0) && (FloatBits(got) == FloatBits(ref));
+    char bmsg[224];
+    std::snprintf(bmsg, sizeof bmsg, "%s：自报界含末位舍入项（>= 0.5·ulp32），或该点为真精确点", tag);
+    c.Check(exactPoint || (eb.abs >= halfUlp), bmsg);
+    const double effective = EffectiveBound(eb, static_cast<double>(got));
+    c.Check(std::isfinite(effective), "f32 档的有效上界有限");
+    c.Check(effective >= 0.0, "f32 档的有效上界非负");
+    const double trueErr = xmref::TrueAbsErr(fam, a, b, static_cast<double>(got));
+    c.Near("f32 档的自报界覆盖 MPFR 实测的真实误差", trueErr, 0.0, effective,
+           "D-22 有效上界 = max(err.abs, err.rel*|value|)；MPFR 256 位，向上取整");
+    if (static_cast<double>(d) > st.ulp.maxUlp) {
+        st.ulp.maxUlp = static_cast<double>(d);
+        std::snprintf(st.ulp.where, sizeof st.ulp.where, "%s", msg);
+    }
+    ++st.points;
+}
+
+/// 正交族的 f32 档逐点判据（真值取自**显式求和** oracle；1024 位）
+void CheckPointF32UlpOrtho(xmt::Case& c, const char* tag, float got, float ref, const XmErrBound& eb,
+                            F32EntryReading& st, uint8_t family, int32_t n, const float* params,
+                            float x, int64_t tol)
+{
+    const int64_t d = xmref::UlpDistanceF32(got, ref);
+    char msg[224];
+    std::snprintf(msg, sizeof msg, "%s (fam=%u n=%d x=%.9g ulp32=%lld)", tag,
+                  static_cast<unsigned>(family), static_cast<int>(n), static_cast<double>(x),
+                  static_cast<long long>(d));
+    c.Check(d <= tol, msg);
+    {
+        const double halfUlp = HalfUlpF32(got);
+        const bool exactPoint = (eb.abs == 0.0) && (FloatBits(got) == FloatBits(ref));
+        char bmsg[320];
+        std::snprintf(bmsg, sizeof bmsg,
+                      "%s：自报界含末位舍入项（>= 0.5·ulp32），或该点为真精确点（fam=%u n=%d x=%.9g "
+                      "got=%.9g ref=%.9g eb.abs=%.17g halfUlp=%.17g)",
+                      tag, static_cast<unsigned>(family), static_cast<int>(n), static_cast<double>(x),
+                      static_cast<double>(got), static_cast<double>(ref), eb.abs, halfUlp);
+        c.Check(exactPoint || (eb.abs >= halfUlp), bmsg);
+    }
+    const double effective = EffectiveBound(eb, static_cast<double>(got));
+    c.Check(std::isfinite(effective), "f32 档的有效上界有限");
+    c.Check(effective >= 0.0, "f32 档的有效上界非负");
+    const double trueErr = xmref::OrthoTrueAbsErrF(family, n, params, x, static_cast<double>(got));
+    c.Near("f32 档的自报界覆盖 MPFR 实测的真实误差", trueErr, 0.0, effective,
+           "D-22 有效上界 = max(err.abs, err.rel*|value|)；MPFR 1024 位显式求和，向上取整");
+    if (static_cast<double>(d) > st.ulp.maxUlp) {
+        st.ulp.maxUlp = static_cast<double>(d);
+        std::snprintf(st.ulp.where, sizeof st.ulp.where, "%s", msg);
+    }
+    ++st.points;
+}
+
+/// 失败不写出参的**哨兵法**（22 篇 §3.1）：预置哨兵 ⇒ 调用失败后核对未被动
+/// @note 出参**不得**在失败时被写（唯一例外是 `XM_OVERFLOW` 写"需求数"）；
+///       本组入口**无** `XM_OVERFLOW` 语义 ⇒ 一律按"不写"判定。
+void CheckFailNoWrite(xmt::Case& c, const char* what, XmStatus got, XmStatus expect, float vBefore,
+                       float vAfter, const XmErrBound& ebBefore, const XmErrBound& ebAfter)
+{
+    c.Status(got, expect, what);
+    c.Check(FloatBits(vAfter) == FloatBits(vBefore), "失败路径不写 value（哨兵法）");
+    c.Check((DoubleBits(ebAfter.abs) == DoubleBits(ebBefore.abs)) &&
+                (DoubleBits(ebAfter.rel) == DoubleBits(ebBefore.rel)),
+            "失败路径不写 err（哨兵法）");
+}
+
+/// L7 剩余 10 个 f32 入口的逐点对账（R12 波 W-L7F32）
+void RunF32RemainingTier(xmt::Case& c, F32RemainderStats& st)
+{
+    /* ── acos / asin：定义域 |x| <= 1（域外必须**诚实失败** XM_DOMAIN）───── */
+    const float kUnit01[] = {-1.0f,  -0.999f, -0.9f,  -0.5f,  -0.25f, -0.1f,  -0.001f,
+                             0.0f,   0.001f,  0.1f,   0.25f,  0.5f,   0.9f,   0.999f, 1.0f};
+    const int kUnit01N = static_cast<int>(sizeof kUnit01 / sizeof kUnit01[0]);
+    for (int i = 0; i < kUnit01N; ++i) {
+        const float x = kUnit01[i];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_AcosF(x, &v, &eb), XM_OK, "AcosF 域内点成功");
+        CheckPointF32Ulp2(c, "AcosF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::AcosRefF(x),
+                          eb, st.acosS, xmref::XM_REF_ACOS, static_cast<double>(x), 0.0, 1);
+        c.Status(XmSpecial_AsinF(x, &v, &eb), XM_OK, "AsinF 域内点成功");
+        CheckPointF32Ulp2(c, "AsinF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::AsinRefF(x),
+                          eb, st.asinS, xmref::XM_REF_ASIN, static_cast<double>(x), 0.0, 1);
+    }
+    {
+        uint64_t seed = 0xA50F1E0000000001ULL;
+        for (int i = 0; i < 150; ++i) {
+            const float x = static_cast<float>(NextPoint(&seed, -1.0, 1.0));
+            float v = 0.0f;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_AcosF(x, &v, &eb), XM_OK, "AcosF 随机点成功");
+            CheckPointF32Ulp2(c, "AcosF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::AcosRefF(x), eb, st.acosS, xmref::XM_REF_ACOS,
+                              static_cast<double>(x), 0.0, 1);
+            c.Status(XmSpecial_AsinF(x, &v, &eb), XM_OK, "AsinF 随机点成功");
+            CheckPointF32Ulp2(c, "AsinF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::AsinRefF(x), eb, st.asinS, xmref::XM_REF_ASIN,
+                              static_cast<double>(x), 0.0, 1);
+        }
+    }
+    /* 域外：|x| > 1 ⇒ XM_DOMAIN 且**不写**出参（不得返回 NaN 充数） */
+    {
+        const float kOut[] = {1.0000001f, -1.0000001f, 2.0f, -2.0f, 1.0e6f, -1.0e6f};
+        const int kOutN = static_cast<int>(sizeof kOut / sizeof kOut[0]);
+        for (int i = 0; i < kOutN; ++i) {
+            float v = 12345.0f;
+            XmErrBound eb{7.0, 9.0};
+            const XmErrBound ebBefore = eb;
+            const float vBefore = v;
+            CheckFailNoWrite(c, "AcosF 域外（|x| > 1）返回 XM_DOMAIN", XmSpecial_AcosF(kOut[i], &v, &eb),
+                             XM_DOMAIN, vBefore, v, ebBefore, eb);
+            v = 12345.0f;
+            eb = XmErrBound{7.0, 9.0};
+            CheckFailNoWrite(c, "AsinF 域外（|x| > 1）返回 XM_DOMAIN", XmSpecial_AsinF(kOut[i], &v, &eb),
+                             XM_DOMAIN, vBefore, v, ebBefore, eb);
+        }
+    }
+
+    /* ── atan：定义域 = 全实数 ────────────────────────────────────────────── */
+    const float kAtanGrid[] = {-1.0e6f, -1.0e4f, -100.0f, -10.0f, -1.0f,  -0.5f, -0.1f, 0.0f,
+                               0.1f,    0.5f,   1.0f,   10.0f,  100.0f, 1.0e4f, 1.0e6f};
+    const int kAtanGridN = static_cast<int>(sizeof kAtanGrid / sizeof kAtanGrid[0]);
+    for (int i = 0; i < kAtanGridN; ++i) {
+        const float x = kAtanGrid[i];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_AtanF(x, &v, &eb), XM_OK, "AtanF 正常点成功");
+        CheckPointF32Ulp2(c, "AtanF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::AtanRefF(x), eb,
+                          st.atanS, xmref::XM_REF_ATAN, static_cast<double>(x), 0.0, 1);
+    }
+    {
+        uint64_t seed = 0xA50F1E0000000002ULL;
+        for (int i = 0; i < 150; ++i) {
+            const float x = static_cast<float>(NextPoint(&seed, -1.0e6, 1.0e6));
+            float v = 0.0f;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_AtanF(x, &v, &eb), XM_OK, "AtanF 随机点成功");
+            CheckPointF32Ulp2(c, "AtanF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::AtanRefF(x), eb, st.atanS, xmref::XM_REF_ATAN,
+                              static_cast<double>(x), 0.0, 1);
+        }
+    }
+
+    /* ── atan2：象限 + 原点 + 带符号零 ───────────────────────────────────── */
+    const float kAtan2Grid[][2] = {
+        {1.0f, 1.0f},    {-1.0f, 1.0f},   {1.0f, -1.0f},    {-1.0f, -1.0f},
+        {3.0f, 4.0f},    {-3.0f, 4.0f},   {3.0f, -4.0f},    {-3.0f, -4.0f},
+        {1.0f, 0.0f},    {-1.0f, 0.0f},   {0.0f, 1.0f},     {0.0f, -1.0f},
+        {1.0e6f, 1.0e-6f}, {-1.0e6f, 1.0e-6f}, {1.0e-6f, 1.0e6f}, {1.0f, 1.0e-7f}};
+    const int kAtan2GridN = static_cast<int>(sizeof kAtan2Grid / sizeof kAtan2Grid[0]);
+    for (int i = 0; i < kAtan2GridN; ++i) {
+        const float y = kAtan2Grid[i][0];
+        const float x = kAtan2Grid[i][1];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Atan2F(y, x, &v, &eb), XM_OK, "Atan2F 正常点成功");
+        CheckPointF32Ulp2(c, "Atan2F 与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                          xmref::Atan2RefF(y, x), eb, st.atan2S, xmref::XM_REF_ATAN2,
+                          static_cast<double>(y), static_cast<double>(x), 1);
+    }
+    {
+        uint64_t seed = 0xA50F1E0000000003ULL;
+        for (int i = 0; i < 150; ++i) {
+            const float y = static_cast<float>(NextPoint(&seed, -1.0e6, 1.0e6));
+            const float x = static_cast<float>(NextPoint(&seed, -1.0e6, 1.0e6));
+            float v = 0.0f;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_Atan2F(y, x, &v, &eb), XM_OK, "Atan2F 随机点成功");
+            CheckPointF32Ulp2(c, "Atan2F 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::Atan2RefF(y, x), eb, st.atan2S, xmref::XM_REF_ATAN2,
+                              static_cast<double>(y), static_cast<double>(x), 1);
+        }
+    }
+    /* 原点语义：公共头明写「原点 (0, 0) 的返回值取 0」⇒ 逐位断言 0 */
+    {
+        float v = 1.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Atan2F(0.0f, 0.0f, &v, &eb), XM_OK, "Atan2F(0,0) 成功");
+        c.Check(IsZeroF32(v), "Atan2F(0,0) = 0（零值：±0 皆可）（公共头契约：原点取 0）");
+        v = 1.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_Atan2F(-0.0f, 0.0f, &v, &eb), XM_OK, "Atan2F(-0,+0) 成功");
+        c.Check(IsZeroF32(v), "Atan2F(-0,+0) = 0（零值：±0 皆可）（公共头契约：原点取 0）");
+    }
+    /* ⚠ atan2(±0, −0)：IEEE 754 / MPFR 给 ±π，本仓契约（公共头「原点取 0」）
+     *   与实现给 0 ⇒ **契约缺口**，已登记在交卷报告；此处**显式钉住现状**，
+     *   不用 MPFR 参照比（否则就是"给被测的已知偏差加特判绕过去"）。 */
+    {
+        float v = 1.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_Atan2F(0.0f, -0.0f, &v, &eb), XM_OK, "Atan2F(+0,-0) 成功");
+        c.Check(IsZeroF32(v),
+                "Atan2F(+0,-0) = 0（零值：±0 皆可；本仓契约「原点取 0」；⚠ 与 IEEE 754 的 +π 不同 ⇒ 契约缺口，已登记）");
+        v = 1.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_Atan2F(-0.0f, -0.0f, &v, &eb), XM_OK, "Atan2F(-0,-0) 成功");
+        c.Check(IsZeroF32(v),
+                "Atan2F(-0,-0) = 0（零值：±0 皆可；本仓契约「原点取 0」；⚠ 与 IEEE 754 的 −π 不同 ⇒ 契约缺口，已登记）");
+    }
+
+    /* ── sinh / cosh / tanh ─────────────────────────────────────────────── */
+    const float kHyperGrid[] = {-88.0f, -20.0f, -5.0f, -2.0f, -1.0f, -0.5f, -0.1f, 0.0f,
+                                0.1f,   0.5f,   1.0f,  2.0f,  5.0f,  20.0f, 88.0f};
+    const int kHyperGridN = static_cast<int>(sizeof kHyperGrid / sizeof kHyperGrid[0]);
+    for (int i = 0; i < kHyperGridN; ++i) {
+        const float x = kHyperGrid[i];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_SinhF(x, &v, &eb), XM_OK, "SinhF 正常点成功");
+        CheckPointF32Ulp2(c, "SinhF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::SinhRefF(x), eb,
+                          st.sinhS, xmref::XM_REF_SINH, static_cast<double>(x), 0.0, 1);
+        c.Status(XmSpecial_CoshF(x, &v, &eb), XM_OK, "CoshF 正常点成功");
+        CheckPointF32Ulp2(c, "CoshF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::CoshRefF(x), eb,
+                          st.coshS, xmref::XM_REF_COSH, static_cast<double>(x), 0.0, 1);
+        c.Status(XmSpecial_TanhF(x, &v, &eb), XM_OK, "TanhF 正常点成功");
+        CheckPointF32Ulp2(c, "TanhF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::TanhRefF(x), eb,
+                          st.tanhS, xmref::XM_REF_TANH, static_cast<double>(x), 0.0, 1);
+    }
+    {
+        uint64_t seed = 0xA50F1E0000000004ULL;
+        for (int i = 0; i < 150; ++i) {
+            const float x = static_cast<float>(NextPoint(&seed, -88.0, 88.0));
+            float v = 0.0f;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_SinhF(x, &v, &eb), XM_OK, "SinhF 随机点成功");
+            CheckPointF32Ulp2(c, "SinhF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::SinhRefF(x), eb, st.sinhS, xmref::XM_REF_SINH,
+                              static_cast<double>(x), 0.0, 1);
+            c.Status(XmSpecial_CoshF(x, &v, &eb), XM_OK, "CoshF 随机点成功");
+            CheckPointF32Ulp2(c, "CoshF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::CoshRefF(x), eb, st.coshS, xmref::XM_REF_COSH,
+                              static_cast<double>(x), 0.0, 1);
+            c.Status(XmSpecial_TanhF(x, &v, &eb), XM_OK, "TanhF 随机点成功");
+            CheckPointF32Ulp2(c, "TanhF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::TanhRefF(x), eb, st.tanhS, xmref::XM_REF_TANH,
+                              static_cast<double>(x), 0.0, 1);
+        }
+    }
+    /* 溢出边界：f32 档的 |x| > 89.4 ⇒ XM_NUMERIC（实现侧 kHyperOverflowHiF）
+     * ⇒ 失败不写出参；89.4 本身仍在域内（cosh(89.4) ≈ 2.4e38 < FLT_MAX） */
+    {
+        const float kOver[] = {89.5f, -89.5f, 100.0f, -100.0f, 1.0e6f};
+        const int kOverN = static_cast<int>(sizeof kOver / sizeof kOver[0]);
+        for (int i = 0; i < kOverN; ++i) {
+            float v = 12345.0f;
+            XmErrBound eb{7.0, 9.0};
+            const XmErrBound ebBefore = eb;
+            const float vBefore = v;
+            CheckFailNoWrite(c, "SinhF 溢出域（|x| > 89.4）返回 XM_NUMERIC",
+                             XmSpecial_SinhF(kOver[i], &v, &eb), XM_NUMERIC, vBefore, v, ebBefore, eb);
+            v = 12345.0f;
+            eb = XmErrBound{7.0, 9.0};
+            CheckFailNoWrite(c, "CoshF 溢出域（|x| > 89.4）返回 XM_NUMERIC",
+                             XmSpecial_CoshF(kOver[i], &v, &eb), XM_NUMERIC, vBefore, v, ebBefore, eb);
+        }
+        /* ⚠ **tanh 与 sinh / cosh 共用同一条溢出门限**（公共头 `Elementary.h` 的
+         *   `XmSpecial_TanhF` @retval 明写：「实现与 sinh / cosh **共用同一条**溢出
+         *   门限 ⇒ tanh 在 |x| > 89.4 时同样判 XM_NUMERIC」）⇒ 这是**契约明写**的
+         *   **保守拒绝**（真值 tanh(89.5) = 1 在 f32 内完全可表示）⇒ 按契约断言，
+         *   并在交卷报告登记为"保守拒绝（契约如此，非缺陷）"。 */
+        float v = 12345.0f;
+        XmErrBound eb{7.0, 9.0};
+        const XmErrBound ebBefore = eb;
+        const float vBefore = v;
+        CheckFailNoWrite(c, "TanhF 与 sinh/cosh 共用溢出门限 ⇒ |x| > 89.4 返回 XM_NUMERIC",
+                         XmSpecial_TanhF(89.5f, &v, &eb), XM_NUMERIC, vBefore, v, ebBefore, eb);
+    }
+
+    /* ── tan：含极点邻域（病态区）与归约有效域边界 ───────────────────────── */
+    const float kTanGrid[] = {-6.5f,  -3.2f, -1.5707964f, -1.5f, -0.75f, -0.1f, 0.0f,
+                              0.1f,   0.75f,  1.5f,       1.5707964f, 3.2f,  6.5f,  100.0f};
+    const int kTanGridN = static_cast<int>(sizeof kTanGrid / sizeof kTanGrid[0]);
+    for (int i = 0; i < kTanGridN; ++i) {
+        const float x = kTanGrid[i];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_TanF(x, &v, &eb), XM_OK, "TanF 正常点成功");
+        CheckPointF32Ulp2(c, "TanF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::TanRefF(x), eb,
+                          st.tanS, xmref::XM_REF_TAN, static_cast<double>(x), 0.0, 1);
+    }
+    {
+        uint64_t seed = 0xA50F1E0000000005ULL;
+        for (int i = 0; i < 150; ++i) {
+            const float x = static_cast<float>(NextPoint(&seed, -20.0, 20.0));
+            float v = 0.0f;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_TanF(x, &v, &eb), XM_OK, "TanF 随机点成功");
+            CheckPointF32Ulp2(c, "TanF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::TanRefF(x), eb, st.tanS, xmref::XM_REF_TAN,
+                              static_cast<double>(x), 0.0, 1);
+        }
+    }
+    /* 归约有效域边界：|x| = 2^53 仍成功；下一个 float（2^53 + 2^30）⇒ XM_UNSUPPORTED */
+    {
+        const float kEdge = 9007199254740992.0f;  /* 2^53（f32 可精确表示） */
+        const float kEdgeOut = 9007199254740992.0f + 1073741824.0f;  /* 2^53 + 2^30 */
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_TanF(kEdge, &v, &eb), XM_OK, "TanF(|x| = 2^53) 仍成功（边界不误拒）");
+        c.Check(Xm_IsFinite(static_cast<double>(v)), "TanF(|x| = 2^53) 结果有限");
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        const XmErrBound ebBefore = eb;
+        const float vBefore = v;
+        CheckFailNoWrite(c, "TanF 归约有效域外（|x| > 2^53）返回 XM_UNSUPPORTED",
+                         XmSpecial_TanF(kEdgeOut, &v, &eb), XM_UNSUPPORTED, vBefore, v, ebBefore, eb);
+    }
+
+    /* ── pow：整数指数（连乘路径）/ 一般指数（exp-log 路径）/ 负底数 / 域 ── */
+    const float kPowGrid[][2] = {
+        {2.0f, 10.0f},   {2.0f, 0.5f},    {2.0f, -1.0f},  {0.5f, 2.0f},  {10.0f, 0.1f},
+        {1.5f, -0.25f},  {3.0f, 16.0f},   {3.0f, 17.0f},  {3.0f, -16.0f}, {7.0f, 0.3333333f},
+        {0.5f, -3.0f},   {4.0f, 0.25f},   {1.0e-3f, 2.0f}, {1.0e3f, 3.0f}, {-2.0f, 3.0f},
+        {-2.0f, -3.0f},  {-2.0f, 4.0f},   {-0.5f, 2.0f},  {-2.0f, 20.0f}, {2.0f, 0.0f}};
+    const int kPowGridN = static_cast<int>(sizeof kPowGrid / sizeof kPowGrid[0]);
+    for (int i = 0; i < kPowGridN; ++i) {
+        const float x = kPowGrid[i][0];
+        const float y = kPowGrid[i][1];
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_PowF(x, y, &v, &eb), XM_OK, "PowF 正常点成功");
+        CheckPointF32Ulp2(c, "PowF 与 MPFR 的 f32 真值相差不超过 1 ulp32", v, xmref::PowRefF(x, y), eb,
+                          st.powS, xmref::XM_REF_POW, static_cast<double>(x), static_cast<double>(y), 1);
+    }
+    {
+        uint64_t seed = 0xA50F1E0000000006ULL;
+        for (int i = 0; i < 150; ++i) {
+            const float x = static_cast<float>(NextPoint(&seed, 0.01, 100.0));
+            const float y = static_cast<float>(NextPoint(&seed, -10.0, 10.0));
+            float v = 0.0f;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_PowF(x, y, &v, &eb), XM_OK, "PowF 随机点成功");
+            CheckPointF32Ulp2(c, "PowF 随机点与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::PowRefF(x, y), eb, st.powS, xmref::XM_REF_POW, static_cast<double>(x),
+                              static_cast<double>(y), 1);
+        }
+        /* 负底数 + 整数指数（域内）：符号按指数奇偶 */
+        for (int i = 0; i < 40; ++i) {
+            const float x = -static_cast<float>(NextPoint(&seed, 0.5, 10.0));
+            const float y = static_cast<float>(static_cast<int>(NextPoint(&seed, -8.0, 8.99)));
+            float v = 0.0f;
+            XmErrBound eb{0.0, 0.0};
+            c.Status(XmSpecial_PowF(x, y, &v, &eb), XM_OK, "PowF 负底数 + 整数指数成功");
+            CheckPointF32Ulp2(c, "PowF 负底数 + 整数指数与 MPFR 的 f32 真值相差不超过 1 ulp32", v,
+                              xmref::PowRefF(x, y), eb, st.powS, xmref::XM_REF_POW, static_cast<double>(x),
+                              static_cast<double>(y), 1);
+        }
+    }
+    /* 域外：负底数 + 非整数指数 ⇒ XM_DOMAIN（**不得**返回 NaN 充数） */
+    {
+        const float kDom[][2] = {{-2.0f, 2.5f}, {-2.0f, 0.5f}, {-0.5f, 1.25f}, {-2.0f, 0.3333333f}};
+        const int kDomN = static_cast<int>(sizeof kDom / sizeof kDom[0]);
+        for (int i = 0; i < kDomN; ++i) {
+            float v = 12345.0f;
+            XmErrBound eb{7.0, 9.0};
+            const XmErrBound ebBefore = eb;
+            const float vBefore = v;
+            CheckFailNoWrite(c, "PowF 负底数 + 非整数指数返回 XM_DOMAIN",
+                             XmSpecial_PowF(kDom[i][0], kDom[i][1], &v, &eb), XM_DOMAIN, vBefore, v,
+                             ebBefore, eb);
+        }
+    }
+    /* 0 的幂：0^0 = 1（IEEE 约定）、0^正 = 0、0^负 ⇒ 溢出 ⇒ XM_NUMERIC */
+    {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_PowF(0.0f, 0.0f, &v, &eb), XM_OK, "PowF(0,0) 成功");
+        c.Check(FloatBits(v) == FloatBits(1.0f), "PowF(0,0) = 1 逐位相等（IEEE 754 约定）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_PowF(0.0f, 3.0f, &v, &eb), XM_OK, "PowF(0,3) 成功");
+        c.Check(IsZeroF32(v), "PowF(0,3) = 0（零值：±0 皆可）");
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        const XmErrBound ebBefore = eb;
+        const float vBefore = v;
+        CheckFailNoWrite(c, "PowF(0, 负指数) 返回 XM_NUMERIC（0 的负次幂溢出）",
+                         XmSpecial_PowF(0.0f, -1.0f, &v, &eb), XM_NUMERIC, vBefore, v, ebBefore, eb);
+    }
+    /* 溢出：底数过大 ⇒ 结果超出 f32 量程 ⇒ XM_NUMERIC */
+    {
+        float v = 12345.0f;
+        XmErrBound eb{7.0, 9.0};
+        const XmErrBound ebBefore = eb;
+        const float vBefore = v;
+        CheckFailNoWrite(c, "PowF 结果溢出 f32 量程返回 XM_NUMERIC",
+                         XmSpecial_PowF(1.0e30f, 10.0f, &v, &eb), XM_NUMERIC, vBefore, v, ebBefore, eb);
+    }
+
+    /* ── OrthoEvalF：六族 × 阶数 × 求值点（Clenshaw 区与前向递推区都覆盖）── */
+    {
+        const float kLegX[] = {-2.0f, -1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f};
+        const float kHerX[] = {-3.0f, -1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 3.0f};
+        const float kLagX[] = {-1.0f, 0.0f, 0.5f, 1.0f, 2.0f, 4.0f};
+        for (uint8_t fam = 0; fam <= XM_ORTHO_LAGUERRE; ++fam) {
+            const int32_t nmax = (fam == XM_ORTHO_HERMITE) ? 8 : 12;
+            const float* xs = (fam == XM_ORTHO_HERMITE) ? kHerX
+                             : (fam == XM_ORTHO_LAGUERRE) ? kLagX
+                                                          : kLegX;
+            const int xn = static_cast<int>((fam == XM_ORTHO_HERMITE) ? (sizeof kHerX / sizeof kHerX[0])
+                                       : (fam == XM_ORTHO_LAGUERRE)
+                                           ? (sizeof kLagX / sizeof kLagX[0])
+                                           : (sizeof kLegX / sizeof kLegX[0]));
+            for (int32_t n = 0; n <= nmax; ++n) {
+                for (int xi = 0; xi < xn; ++xi) {
+                    const float x = xs[xi];
+                    float params[2] = {0.0f, 0.0f};
+                    const float* p = nullptr;
+                    if (fam == XM_ORTHO_JACOBI) {
+                        params[0] = 0.5f;
+                        params[1] = -0.25f;
+                        p = params;
+                    } else if (fam == XM_ORTHO_GEGENBAUER) {
+                        params[0] = 1.5f;
+                        p = params;
+                    }
+                    float v = 0.0f;
+                    XmErrBound eb{0.0, 0.0};
+                    c.Status(XmSpecial_OrthoEvalF(fam, n, p, x, &v, &eb), XM_OK, "OrthoEvalF 正常点成功");
+                    CheckPointF32UlpOrtho(c, "OrthoEvalF 与显式求和 oracle 的 f32 真值相差不超过 1 ulp32",
+                                          v, xmref::OrthoRefF(fam, n, p, x), eb, st.orthoS, fam, n, p, x,
+                                          1);
+                }
+            }
+        }
+    }
+    /* 正交族的域边界：Jacobi 的 α/β <= −1、Gegenbauer 的 λ <= 0 ⇒ XM_DOMAIN；
+     * n < 0 与族枚举越界 ⇒ XM_BAD_PARAM；NaN 求值点 ⇒ XM_BAD_PARAM。 */
+    {
+        float v = 12345.0f;
+        XmErrBound eb{7.0, 9.0};
+        const XmErrBound ebBefore = eb;
+        const float vBefore = v;
+        float pbad[2] = {-1.0f, 0.0f};
+        CheckFailNoWrite(c, "OrthoEvalF Jacobi 的 α <= −1 返回 XM_DOMAIN",
+                         XmSpecial_OrthoEvalF(XM_ORTHO_JACOBI, 3, pbad, 0.5f, &v, &eb), XM_DOMAIN, vBefore,
+                         v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        float pbad2[1] = {0.0f};
+        CheckFailNoWrite(c, "OrthoEvalF Gegenbauer 的 λ <= 0 返回 XM_DOMAIN",
+                         XmSpecial_OrthoEvalF(XM_ORTHO_GEGENBAUER, 3, pbad2, 0.5f, &v, &eb), XM_DOMAIN,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 0.0};
+        const XmErrBound ebBefore2 = eb;
+        CheckFailNoWrite(c, "OrthoEvalF 阶数 < 0 返回 XM_BAD_PARAM",
+                         XmSpecial_OrthoEvalF(XM_ORTHO_LEGENDRE, -1, nullptr, 0.5f, &v, &eb),
+                         XM_BAD_PARAM, vBefore, v, ebBefore2, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 0.0};
+        CheckFailNoWrite(c, "OrthoEvalF 族枚举越界返回 XM_BAD_PARAM",
+                         XmSpecial_OrthoEvalF(static_cast<uint8_t>(XM_ORTHO_LAGUERRE + 1), 3, nullptr,
+                                              0.5f, &v, &eb),
+                         XM_BAD_PARAM, vBefore, v, ebBefore2, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 0.0};
+        const float nanx = std::numeric_limits<float>::quiet_NaN();
+        CheckFailNoWrite(c, "OrthoEvalF 求值点为 NaN 返回 XM_BAD_PARAM",
+                         XmSpecial_OrthoEvalF(XM_ORTHO_LEGENDRE, 3, nullptr, nanx, &v, &eb),
+                         XM_BAD_PARAM, vBefore, v, ebBefore2, eb);
+    }
+
+    /* ── NaN 入参 ⇒ XM_BAD_PARAM（初等九入口） ──────────────────────────── */
+    {
+        const float nanx = std::numeric_limits<float>::quiet_NaN();
+        float v = 12345.0f;
+        XmErrBound eb{7.0, 9.0};
+        const XmErrBound ebBefore = eb;
+        const float vBefore = v;
+        CheckFailNoWrite(c, "AcosF(NaN) 返回 XM_BAD_PARAM", XmSpecial_AcosF(nanx, &v, &eb), XM_BAD_PARAM,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "AsinF(NaN) 返回 XM_BAD_PARAM", XmSpecial_AsinF(nanx, &v, &eb), XM_BAD_PARAM,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "AtanF(NaN) 返回 XM_BAD_PARAM", XmSpecial_AtanF(nanx, &v, &eb), XM_BAD_PARAM,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "Atan2F(NaN, 1) 返回 XM_BAD_PARAM",
+                         XmSpecial_Atan2F(nanx, 1.0f, &v, &eb), XM_BAD_PARAM, vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "SinhF(NaN) 返回 XM_BAD_PARAM", XmSpecial_SinhF(nanx, &v, &eb), XM_BAD_PARAM,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "CoshF(NaN) 返回 XM_BAD_PARAM", XmSpecial_CoshF(nanx, &v, &eb), XM_BAD_PARAM,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "TanhF(NaN) 返回 XM_BAD_PARAM", XmSpecial_TanhF(nanx, &v, &eb), XM_BAD_PARAM,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "TanF(NaN) 返回 XM_BAD_PARAM", XmSpecial_TanF(nanx, &v, &eb), XM_BAD_PARAM,
+                         vBefore, v, ebBefore, eb);
+        v = 12345.0f;
+        eb = XmErrBound{7.0, 9.0};
+        CheckFailNoWrite(c, "PowF(NaN, 2) 返回 XM_BAD_PARAM", XmSpecial_PowF(nanx, 2.0f, &v, &eb),
+                         XM_BAD_PARAM, vBefore, v, ebBefore, eb);
+    }
+
+    /* ── 逐位相等的**精确点**（真值在 f32 中可精确表示 ⇒ 必须逐位相等）─────
+     * ★ 判别力的关键一组：容差判据「ULP32 ≤ 1」**按定义**吸收 1 ulp32 ⇒
+     *   只靠容差**测不出**"差 1 个 ulp"的错误 ⇒ 这一组把判别力钉在 1 ulp32。 */
+    {
+        float v = 0.0f;
+        XmErrBound eb{0.0, 0.0};
+        c.Status(XmSpecial_AcosF(1.0f, &v, &eb), XM_OK, "AcosF(1) 成功");
+        c.Check(IsZeroF32(v), "AcosF(1) = 0（零值：±0 皆可）（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_AsinF(0.0f, &v, &eb), XM_OK, "AsinF(0) 成功");
+        c.Check(IsZeroF32(v), "AsinF(0) = 0（零值：±0 皆可）（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_AtanF(0.0f, &v, &eb), XM_OK, "AtanF(0) 成功");
+        c.Check(IsZeroF32(v), "AtanF(0) = 0（零值：±0 皆可）（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_CoshF(0.0f, &v, &eb), XM_OK, "CoshF(0) 成功");
+        c.Check(FloatBits(v) == FloatBits(1.0f), "CoshF(0) = 1 逐位相等（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_SinhF(0.0f, &v, &eb), XM_OK, "SinhF(0) 成功");
+        c.Check(IsZeroF32(v), "SinhF(0) = 0（零值：±0 皆可）（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_TanhF(0.0f, &v, &eb), XM_OK, "TanhF(0) 成功");
+        c.Check(IsZeroF32(v), "TanhF(0) = 0（零值：±0 皆可）（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_TanF(0.0f, &v, &eb), XM_OK, "TanF(0) 成功");
+        c.Check(IsZeroF32(v), "TanF(0) = 0（零值：±0 皆可）（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_PowF(2.0f, 10.0f, &v, &eb), XM_OK, "PowF(2,10) 成功");
+        c.Check(FloatBits(v) == FloatBits(1024.0f), "PowF(2,10) = 1024 逐位相等（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_OrthoEvalF(XM_ORTHO_LEGENDRE, 5, nullptr, 1.0f, &v, &eb), XM_OK,
+                 "OrthoEvalF(P_5, 1) 成功");
+        c.Check(FloatBits(v) == FloatBits(1.0f), "OrthoEvalF(P_5, 1) = 1 逐位相等（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_OrthoEvalF(XM_ORTHO_LEGENDRE, 5, nullptr, -1.0f, &v, &eb), XM_OK,
+                 "OrthoEvalF(P_5, −1) 成功");
+        c.Check(FloatBits(v) == FloatBits(-1.0f), "OrthoEvalF(P_5, −1) = −1 逐位相等（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_OrthoEvalF(XM_ORTHO_LAGUERRE, 4, nullptr, 0.0f, &v, &eb), XM_OK,
+                 "OrthoEvalF(L_4, 0) 成功");
+        c.Check(FloatBits(v) == FloatBits(1.0f), "OrthoEvalF(L_4, 0) = 1 逐位相等（真值可精确表示）");
+        v = 0.0f;
+        eb = XmErrBound{0.0, 0.0};
+        c.Status(XmSpecial_OrthoEvalF(XM_ORTHO_HERMITE, 3, nullptr, 0.0f, &v, &eb), XM_OK,
+                 "OrthoEvalF(H_3, 0) 成功");
+        c.Check(IsZeroF32(v), "OrthoEvalF(H_3, 0) = 0（零值：±0 皆可）（奇数阶在 0 处为零）");
     }
 }
 
@@ -799,6 +1458,35 @@ int XmTest_SpecialRef_F32_Run(void)
     return c.Report("SpecialRefF32");
 }
 
+int XmTest_SpecialRef_F32Remaining_Run(void)
+{
+    xmt::Case c;
+    F32RemainderStats st;
+    RunF32RemainingTier(c, st);
+    /* ★ **逐入口**报读数（交付报告要**逐条**给读数，不能只报一个总最大值） */
+    std::printf("  [实测] f32 剩余档 AcosF     最大 ULP32 = %.0f（覆盖 %d 点）\n", st.acosS.ulp.maxUlp,
+                st.acosS.points);
+    std::printf("  [实测] f32 剩余档 AsinF     最大 ULP32 = %.0f（覆盖 %d 点）\n", st.asinS.ulp.maxUlp,
+                st.asinS.points);
+    std::printf("  [实测] f32 剩余档 AtanF     最大 ULP32 = %.0f（覆盖 %d 点）\n", st.atanS.ulp.maxUlp,
+                st.atanS.points);
+    std::printf("  [实测] f32 剩余档 Atan2F    最大 ULP32 = %.0f（覆盖 %d 点）\n", st.atan2S.ulp.maxUlp,
+                st.atan2S.points);
+    std::printf("  [实测] f32 剩余档 CoshF     最大 ULP32 = %.0f（覆盖 %d 点）\n", st.coshS.ulp.maxUlp,
+                st.coshS.points);
+    std::printf("  [实测] f32 剩余档 OrthoEvalF 最大 ULP32 = %.0f（覆盖 %d 点）\n", st.orthoS.ulp.maxUlp,
+                st.orthoS.points);
+    std::printf("  [实测] f32 剩余档 PowF      最大 ULP32 = %.0f（覆盖 %d 点）\n", st.powS.ulp.maxUlp,
+                st.powS.points);
+    std::printf("  [实测] f32 剩余档 SinhF     最大 ULP32 = %.0f（覆盖 %d 点）\n", st.sinhS.ulp.maxUlp,
+                st.sinhS.points);
+    std::printf("  [实测] f32 剩余档 TanF      最大 ULP32 = %.0f（覆盖 %d 点）\n", st.tanS.ulp.maxUlp,
+                st.tanS.points);
+    std::printf("  [实测] f32 剩余档 TanhF     最大 ULP32 = %.0f（覆盖 %d 点）\n", st.tanhS.ulp.maxUlp,
+                st.tanhS.points);
+    return c.Report("SpecialRefF32Remainder");
+}
+
 int main(int argc, char** argv)
 {
     static const xmt::Suite kSuites[] = {
@@ -807,6 +1495,7 @@ int main(int argc, char** argv)
         {"SpecialRefOrthogonal", XmTest_SpecialRef_Orthogonal_Run},
         {"SpecialRefErrorFunction", XmTest_SpecialRef_ErrorFunction_Run},
         {"SpecialRefF32", XmTest_SpecialRef_F32_Run},
+        {"SpecialRefF32Remainder", XmTest_SpecialRef_F32Remaining_Run},
     };
     return xmt::RunAll(kSuites, static_cast<int>(sizeof(kSuites) / sizeof(kSuites[0])), argc, argv);
 }
