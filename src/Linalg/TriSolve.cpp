@@ -51,6 +51,17 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev7  **补齐三条求解入口的 `XM_NUMERIC` 数值失效守卫**
+ *                      （W-R12-RVF-L3）：`XmLinalg_TriSolve` /
+ *                      `XmLinalg_BandLuSolve` / `XmLinalg_BandLuNoPivotSolve` 的
+ *                      公共头**早已声明**「运算中产生 NaN / ±Inf ⇒ `XM_NUMERIC`」，
+ *                      但实现侧此前**无守卫** ⇒ 07 篇 §6 锚点 22（层内契约）在
+ *                      这三条入口上**未被兑现**（W-R12-RVF-L3 的 retvallist 正向
+ *                      判读发现：公共头声明了实现产生不出的码）⇒ 补守卫。
+ *                      ★ 守卫置于**提交之前** ⇒ 失败路径上 x / err / residual
+ *                      全部保持调用方原值（22 篇 §3.1 通则：失败不写出参）；残差
+ *                      改为先算局部量、提交阶段再写调用方出参 ⇒ 保持同一失败契约。
+ *                      ★ **签名与结构体布局一字未改** ⇒ ABI 零漂移（23 篇 §5）。
  *      2026-10-25  rev6  **新增「无主元」带状分解路径**（28 篇 D-110 丙案；07 篇 §8
  *                      ADR-13 草案）：新增 `XmLinalg_BandLuNoPivotQuery` /
  *                      `XmLinalg_BandLuFactorNoPivot` / `XmLinalg_BandLuNoPivotSolve`
@@ -389,6 +400,8 @@ XmStatus XmLinalg_TriSolve(const XmMatrixView* a, const XmLinalgOpts* opts, int3
     }
 
     /* 残差：b − A·x（原始 b 与原始 A） */
+    double resInf = 0.0;
+    double resFrob = 0.0;
     if (residual != nullptr) {
         double maxRes = 0.0;
         double sumSq = 0.0;
@@ -410,8 +423,18 @@ XmStatus XmLinalg_TriSolve(const XmMatrixView* a, const XmLinalgOpts* opts, int3
                 sumSq += r * r;
             }
         }
-        residual->normInf = maxRes;
-        residual->normFrob = std::sqrt(sumSq);
+        resInf = maxRes;
+        resFrob = std::sqrt(sumSq);
+    }
+
+    /* ★ 数值失效守卫（07 篇 §6 锚点 22；03 篇 §5.1）：运算中产生 NaN / ±Inf ⇒
+     *   `XM_NUMERIC`。**为什么与 `XM_BAD_PARAM` 可区分**：入参含 NaN 由
+     *   `PrecheckMatrix` 拦截（→ `XM_BAD_PARAM`）；这里拦的是**运算中**才产生的
+     *   非有限值（入参含 ±Inf 会被放行 ⇒ 03 篇 §5.1 的溢出口径）。
+     *   守卫置于**提交之前** ⇒ 失败路径上 x / err / residual 全部保持调用方原值
+     *   （22 篇 §3.1 通则：失败不写出参）。 */
+    if (!xm::linalg::AllFinite(work, n * nr) || !Xm_IsFinite(resInf) || !Xm_IsFinite(resFrob)) {
+        return XM_NUMERIC;
     }
 
     /* ── 提交 ── */
@@ -419,6 +442,10 @@ XmStatus XmLinalg_TriSolve(const XmMatrixView* a, const XmLinalgOpts* opts, int3
         for (int64_t i = 0; i < n; ++i) {
             x->data[(i * x->rowStride) + (j * x->colStride)] = work[(i * nr) + j];
         }
+    }
+    if (residual != nullptr) {
+        residual->normInf = resInf;
+        residual->normFrob = resFrob;
     }
     /* 前向误差界不可得（需要 cond 的上界，本层不提供）⇒ 诚实的 +inf */
     xm::linalg::FillUnknownBound(err);
@@ -680,6 +707,8 @@ XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
     }
 
     /* 残差：b − P⁻¹·L·U·x（公开头声明口径；原 A 已被分解覆盖 ⇒ 用因子形式） */
+    double resInf = 0.0;
+    double resFrob = 0.0;
     if (residual != nullptr) {
         double maxRes = 0.0;
         double sumSq = 0.0;
@@ -724,8 +753,18 @@ XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
                 sumSq += r * r;
             }
         }
-        residual->normInf = maxRes;
-        residual->normFrob = std::sqrt(sumSq);
+        resInf = maxRes;
+        resFrob = std::sqrt(sumSq);
+    }
+
+    /* ★ 数值失效守卫（07 篇 §6 锚点 22；03 篇 §5.1）：运算中产生 NaN / ±Inf ⇒
+     *   `XM_NUMERIC`。**为什么与 `XM_BAD_PARAM` 可区分**：入参含 NaN 由
+     *   `PrecheckMatrix` 拦截（→ `XM_BAD_PARAM`）；这里拦的是**运算中**才产生的
+     *   非有限值（入参含 ±Inf 会被放行 ⇒ 03 篇 §5.1 的溢出口径）。
+     *   守卫置于**提交之前** ⇒ 失败路径上 x / err / residual 全部保持调用方原值
+     *   （22 篇 §3.1 通则：失败不写出参）。 */
+    if (!xm::linalg::AllFinite(work, n * nr) || !Xm_IsFinite(resInf) || !Xm_IsFinite(resFrob)) {
+        return XM_NUMERIC;
     }
 
     /* ── 提交 ── */
@@ -733,6 +772,10 @@ XmStatus XmLinalg_BandLuSolve(const XmLinalgBandLuResult* lu,
         for (int64_t i = 0; i < n; ++i) {
             x->data[(i * x->rowStride) + (j * x->colStride)] = work[(i * nr) + j];
         }
+    }
+    if (residual != nullptr) {
+        residual->normInf = resInf;
+        residual->normFrob = resFrob;
     }
     xm::linalg::FillUnknownBound(err);
     return XM_OK;
@@ -994,6 +1037,8 @@ XmStatus XmLinalg_BandLuNoPivotSolve(const XmLinalgBandLuNoPivotResult* lu,
     }
 
     /* 残差：b − L·U·x（公开头声明口径；无主元 ⇒ P = I ⇒ 无置换项） */
+    double resInf = 0.0;
+    double resFrob = 0.0;
     if (residual != nullptr) {
         double maxRes = 0.0;
         double sumSq = 0.0;
@@ -1026,8 +1071,18 @@ XmStatus XmLinalg_BandLuNoPivotSolve(const XmLinalgBandLuNoPivotResult* lu,
                 sumSq += r * r;
             }
         }
-        residual->normInf = maxRes;
-        residual->normFrob = std::sqrt(sumSq);
+        resInf = maxRes;
+        resFrob = std::sqrt(sumSq);
+    }
+
+    /* ★ 数值失效守卫（07 篇 §6 锚点 22；03 篇 §5.1）：运算中产生 NaN / ±Inf ⇒
+     *   `XM_NUMERIC`。**为什么与 `XM_BAD_PARAM` 可区分**：入参含 NaN 由
+     *   `PrecheckMatrix` 拦截（→ `XM_BAD_PARAM`）；这里拦的是**运算中**才产生的
+     *   非有限值（入参含 ±Inf 会被放行 ⇒ 03 篇 §5.1 的溢出口径）。
+     *   守卫置于**提交之前** ⇒ 失败路径上 x / err / residual 全部保持调用方原值
+     *   （22 篇 §3.1 通则：失败不写出参）。 */
+    if (!xm::linalg::AllFinite(work, n * nr) || !Xm_IsFinite(resInf) || !Xm_IsFinite(resFrob)) {
+        return XM_NUMERIC;
     }
 
     /* ── 提交 ── */
@@ -1035,6 +1090,10 @@ XmStatus XmLinalg_BandLuNoPivotSolve(const XmLinalgBandLuNoPivotResult* lu,
         for (int64_t i = 0; i < n; ++i) {
             x->data[(i * x->rowStride) + (j * x->colStride)] = work[(i * nr) + j];
         }
+    }
+    if (residual != nullptr) {
+        residual->normInf = resInf;
+        residual->normFrob = resFrob;
     }
     xm::linalg::FillUnknownBound(err);
     return XM_OK;

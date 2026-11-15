@@ -86,6 +86,8 @@ XmStatus XmLinalg_LuQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLin
  * @retval XM_SINGULAR 检出精确零主元，或 1-范数条件数估计给出 rcond = 0。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC 运算中产生 NaN / ±Inf（03 篇 §5.1）。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **主元语义**：`pivot[j] = k` 表示第 j 步选用第 k 行作主元（与"行交换序列"
  *       语义一致）⇒ 依次对 A 施加行交换 `(j ↔ pivot[j])`（j 从 0 到 k-1）后得到
  *       `P·A = L·U`。

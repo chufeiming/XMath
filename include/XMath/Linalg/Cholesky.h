@@ -86,6 +86,8 @@ XmStatus XmLinalg_CholQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmL
  * @retval XM_DOMAIN     矩阵非对称（超出对称性容差），或非正定。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **正定性检验失败判 `XM_DOMAIN` 而非 `XM_BAD_PARAM`**：前者是"输入不在本
  *       函数的定义域内"，后者是"调用方传错了参数"（07 篇 §4.3、§5）。
  * @see XmLinalg_CholBunchKaufman
@@ -104,6 +106,8 @@ XmStatus XmLinalg_CholLlt(const XmMatrixView* a, const XmLinalgOpts* opts, void*
  * @retval XM_DOMAIN     矩阵非对称，或 D 出现非正元素。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @see XmLinalg_CholLlt
  */
 XmStatus XmLinalg_CholLdl(const XmMatrixView* a, const XmLinalgOpts* opts, void* work,
@@ -120,6 +124,9 @@ XmStatus XmLinalg_CholLdl(const XmMatrixView* a, const XmLinalgOpts* opts, void*
  * @retval XM_DOMAIN     矩阵非对称（超出对称性容差）。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_SINGULAR  1×1 枢轴为零且 2×2 块枢轴亦退化 ⇒ 矩阵奇异（本形态真能奇异）。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note 结果的 `twoByTwoBlocks` 给出 2×2 块枢轴的个数（块枢轴路径的可见标志）。
  * @note **D 的 2×2 块存放在对角线上**：第 k 个 2×2 块占 `d[k][k]`、`d[k][k+1]`、
  *       `d[k+1][k]`、`d[k+1][k+1]`。

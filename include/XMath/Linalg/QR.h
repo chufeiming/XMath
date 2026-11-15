@@ -95,6 +95,8 @@ XmStatus XmLinalg_QrQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLin
  * @retval XM_BAD_PARAM a / result 为空，视图非法，rows < cols，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC 运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **误差界口径**：`err.abs` 是 `‖computed − exact‖₂` 的上界；`err.rel` 是相对上界。
  * @note **符号约定**：`R` 的对角元**恒非负**（`R_ii >= 0`；秩亏时 `R_ii = 0`）——
  *       Householder 反射的稳定符号约定会让对角元符号随数据变号 ⇒ 实现因此在分解
@@ -135,6 +137,8 @@ XmStatus XmLinalg_QrPivotQuery(const XmMatrixView* a, const XmLinalgOpts* opts, 
  * @retval XM_BAD_PARAM a / result 为空，视图非法，rows < cols，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC 运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **符号约定**：与 `XmLinalg_QrFactor` 同 —— `R` 的对角元**恒非负**
  *       （`R_ii >= 0`）⇒ (R, P) 唯一确定 Q（07 篇 §4.2）。
  * @note **置换语义**：`colPivot[j]` = **原矩阵中成为置换后第 j 列的来源列下标**

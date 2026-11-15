@@ -79,6 +79,8 @@ XmStatus XmLinalg_RankQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmL
  * @retval XM_BAD_PARAM a / result 为空，视图非法，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_CONVERGENCE 内部的奇异值迭代在 `opts->maxIterations` 内未收敛。
+ * @retval XM_OOM       工作区分配失败。
  * @note `err` 恒为 `abs = +inf`（"误差界未知"的诚实出口）：秩是**判定量**不是误差量
  *       （03 篇 §3.4 的硬纪律）。
  * @note `cert` **不会**是 `XM_CERT_EXACT`：阈值 τ 的常数是经验值。

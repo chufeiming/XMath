@@ -83,6 +83,8 @@ XmStatus XmLinalg_SvdQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLi
  * @retval XM_CONVERGENCE 迭代类算法在 `opts->maxIterations` 内未收敛。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **符号约定**：每个**左**奇异向量（`u` 的列）按"首个达到最大绝对值的分量
  *       非负"归一（07 篇 §4.4；位级可复现的前提）。右奇异向量（`v` 的列）的符号
  *       由 `A = U·diag(σ)·Vᵀ` 的耦合关系随之确定（同一列的 `u` 与 `v` **同号翻转**）

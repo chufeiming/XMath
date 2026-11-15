@@ -40,6 +40,14 @@
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev7  锚点 22 **补充**：为三条**求解**入口（`XmLinalg_TriSolve` /
+ *                      `XmLinalg_BandLuSolve` / `XmLinalg_BandLuNoPivotSolve`）补
+ *                      「运算中产生非有限值 ⇒ `XM_NUMERIC`」的断言块（W-R12-RVF-L3）：
+ *                      这三条入口的公共头**早已声明** `XM_NUMERIC`、07 篇 §6 锚点 22
+ *                      是**层内契约**，但实现侧此前**无守卫** ⇒ 契约未被兑现 ⇒ 实现侧
+ *                      补守卫（07 篇 §9.5）⇒ 本块把该守卫钉成可判定断言（含「失败不写
+ *                      出参」的哨兵守值）。★ **只增断言**：公共面签名 / 结构体布局 /
+ *                      数值行为**一字未动** ⇒ ABI 零漂移。
  *      2026-10-25  rev6  新增「视图搬运 / 条件数 / 选项校验入口的负路径」断言块：
  *                      ValidateView（行数负 / 列数负 / 步距 <= 0 / 数据空但矩阵非空）、
  *                      TransposeView（src/out 为空 / src 非法 + 互换语义与逐位对应）、
@@ -369,6 +377,123 @@ int XmTest_LinalgContract_Run(void)
         double swork[1024];
         const XmStatus sst = XmLinalg_SvdFactor(&iv, &opts, swork, &sres);
         c.Status(sst, XM_NUMERIC, "锚点 22：运算中产生非有限值 ⇒ 数值失效（与坏参数可区分）");
+    }
+    /* ── 锚点 22（补充，W-R12-RVF-L3，2026-11-15）：三条**求解**入口的
+     *   「运算中产生非有限值 ⇒ XM_NUMERIC」必须可判定触发，且失败不写出参 ──
+     *   **为什么补这一块**：`XmLinalg_TriSolve` / `XmLinalg_BandLuSolve` /
+     *   `XmLinalg_BandLuNoPivotSolve` 的公共头**早已声明** `XM_NUMERIC`，
+     *   07 篇 §6 锚点 22 是**层内契约**；但实现侧此前**无守卫** ⇒ 该契约在这三条
+     *   入口上**未被兑现**（W-R12-RVF-L3 的 retvallist 正向判读发现：公共头声明了
+     *   实现产生不出的码）⇒ 实现侧补守卫（07 篇 §9.5）⇒ 本块把该守卫钉成断言。
+     *   **样本怎么造**：入参**含 NaN** 会被 `PrecheckMatrix` 拦成 `XM_BAD_PARAM`
+     *   （锚点 22 的另一半）⇒ 要触发「**运算中**」这一支，必须让 **±Inf 进得来、
+     *   且运算把它变成 NaN**（inf·0 = NaN）⇒ 三条路径各用各自的最小反例。
+     *   **反向断言**：失败时 x / err / residual **一个都不写**（哨兵值守值）
+     *   ⇒ 失败即「无此结果」（22 篇 §3.1 通则）。 */
+    {
+        /* ① 三角求解：下三角 2×2，A(1,0) = +Inf ⇒ 消元项 inf·0 = NaN ⇒ 解出 NaN */
+        double triA[4] = {1.0, 0.0, std::numeric_limits<double>::infinity(), 1.0};
+        double triB[2] = {0.0, 1.0};
+        double triX[2] = {lt::kSentinel, lt::kSentinel};
+        XmMatrixView triAv;
+        XmMatrixView triBv;
+        XmMatrixView triXv;
+        XmLinalg_MakeRowMajorView(triA, 2, 2, &triAv);
+        XmLinalg_MakeRowMajorView(triB, 2, 1, &triBv);
+        XmLinalg_MakeRowMajorView(triX, 2, 1, &triXv);
+        XmErrBound triErr = {};
+        triErr.abs = lt::kSentinel;
+        triErr.rel = lt::kSentinel;
+        XmLinalgResidual triRes = {};
+        triRes.normInf = lt::kSentinel;
+        triRes.normFrob = lt::kSentinel;
+        const XmStatus triSt = XmLinalg_TriSolve(&triAv, &opts, 0, 0, nullptr, 0, &triBv,
+                                                &triXv, &triErr, &triRes);
+        c.Status(triSt, XM_NUMERIC,
+                 "锚点 22（补充）：三角求解在运算中产生 NaN ⇒ 数值失效（不是坏参数）");
+        c.Check(SameBits(triX[0], lt::kSentinel) && SameBits(triX[1], lt::kSentinel),
+                "锚点 22（补充）：三角求解失败不写出参（解向量保持哨兵值）");
+        c.Check(SameBits(triErr.abs, lt::kSentinel) && SameBits(triErr.rel, lt::kSentinel),
+                "锚点 22（补充）：三角求解失败不写误差界");
+        c.Check(SameBits(triRes.normInf, lt::kSentinel) &&
+                    SameBits(triRes.normFrob, lt::kSentinel),
+                "锚点 22（补充）：三角求解失败不写残差");
+
+        /* ② 带状回代（带内主元路径）：kl=1, ku=0 ⇒ 行宽 4·kl+ku+1 = 5、带号基准
+         *    2·kl+ku = 2 ⇒ 元素 A(i,j) 在 band[j][2 + i − j]（TriSolve.h 的布局约定）
+         *    ⇒ A(1,0) 的乘子落在 band[0][3]、U(0,0) 在 band[0][2]、U(1,1) 在 band[7] */
+        double bandBuf[10];
+        for (int64_t i = 0; i < 10; ++i) {
+            bandBuf[i] = 0.0;
+        }
+        bandBuf[0 * 5 + 3] = std::numeric_limits<double>::infinity(); /* L(1,0) = +Inf */
+        bandBuf[0 * 5 + 2] = 1.0;        /* U(0,0) */
+        bandBuf[1 * 5 + 2] = 1.0;        /* U(1,1) */
+        XmMatrixView bandView;
+        XmLinalg_MakeRowMajorView(bandBuf, 2, 5, &bandView);
+        XmLinalgBandLuResult bandLu = {};
+        bandLu.lu = bandView;
+        bandLu.kl = 1;
+        bandLu.ku = 0;
+        bandLu.pivot = nullptr;
+        double bandB[2] = {0.0, 1.0};
+        double bandX[2] = {lt::kSentinel, lt::kSentinel};
+        XmMatrixView bandBv;
+        XmMatrixView bandXv;
+        XmLinalg_MakeRowMajorView(bandB, 2, 1, &bandBv);
+        XmLinalg_MakeRowMajorView(bandX, 2, 1, &bandXv);
+        XmErrBound bandErr = {};
+        bandErr.abs = lt::kSentinel;
+        bandErr.rel = lt::kSentinel;
+        XmLinalgResidual bandRes = {};
+        bandRes.normInf = lt::kSentinel;
+        bandRes.normFrob = lt::kSentinel;
+        const XmStatus bandSt =
+            XmLinalg_BandLuSolve(&bandLu, &bandBv, &bandXv, &bandErr, &bandRes);
+        c.Status(bandSt, XM_NUMERIC,
+                 "锚点 22（补充）：带状回代在运算中产生 NaN ⇒ 数值失效");
+        c.Check(SameBits(bandX[0], lt::kSentinel) && SameBits(bandX[1], lt::kSentinel),
+                "锚点 22（补充）：带状回代失败不写出参（解向量保持哨兵值）");
+        c.Check(SameBits(bandErr.abs, lt::kSentinel) && SameBits(bandRes.normInf, lt::kSentinel),
+                "锚点 22（补充）：带状回代失败不写误差界与残差");
+
+        /* ③ 无主元带状回代：kl=1, ku=0 ⇒ 行宽 2·kl+ku+1 = 3、带号基准 kl+ku = 1
+         *    ⇒ 元素 A(i,j) 在 band[j][1 + i − j]（**与带内主元路径的布局不同**）
+         *    ⇒ A(1,0) 的乘子落在 band[0][2]、U(0,0) 在 band[1]、U(1,1) 在 band[4] */
+        double nBandBuf[6];
+        for (int64_t i = 0; i < 6; ++i) {
+            nBandBuf[i] = 0.0;
+        }
+        nBandBuf[0 * 3 + 2] = std::numeric_limits<double>::infinity(); /* L(1,0) = +Inf */
+        nBandBuf[0 * 3 + 1] = 1.0;        /* U(0,0) */
+        nBandBuf[1 * 3 + 1] = 1.0;        /* U(1,1) */
+        XmMatrixView nBandView;
+        XmLinalg_MakeRowMajorView(nBandBuf, 2, 3, &nBandView);
+        XmLinalgBandLuNoPivotResult nBandLu = {};
+        nBandLu.lu = nBandView;
+        nBandLu.kl = 1;
+        nBandLu.ku = 0;
+        double nBandB[2] = {0.0, 1.0};
+        double nBandX[2] = {lt::kSentinel, lt::kSentinel};
+        XmMatrixView nBandBv;
+        XmMatrixView nBandXv;
+        XmLinalg_MakeRowMajorView(nBandB, 2, 1, &nBandBv);
+        XmLinalg_MakeRowMajorView(nBandX, 2, 1, &nBandXv);
+        XmErrBound nBandErr = {};
+        nBandErr.abs = lt::kSentinel;
+        nBandErr.rel = lt::kSentinel;
+        XmLinalgResidual nBandRes = {};
+        nBandRes.normInf = lt::kSentinel;
+        nBandRes.normFrob = lt::kSentinel;
+        const XmStatus nBandSt =
+            XmLinalg_BandLuNoPivotSolve(&nBandLu, &nBandBv, &nBandXv, &nBandErr, &nBandRes);
+        c.Status(nBandSt, XM_NUMERIC,
+                 "锚点 22（补充）：无主元带状回代在运算中产生 NaN ⇒ 数值失效");
+        c.Check(SameBits(nBandX[0], lt::kSentinel) && SameBits(nBandX[1], lt::kSentinel),
+                "锚点 22（补充）：无主元带状回代失败不写出参（解向量保持哨兵值）");
+        c.Check(SameBits(nBandErr.abs, lt::kSentinel) &&
+                    SameBits(nBandRes.normInf, lt::kSentinel),
+                "锚点 22（补充）：无主元带状回代失败不写误差界与残差");
     }
 
     /* ── 锚点 23：三条特征值入口均已实现（非对称路径由 D-73 落地） ──

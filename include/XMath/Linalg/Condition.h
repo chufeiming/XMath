@@ -79,6 +79,7 @@ XmStatus XmLinalg_ConditionQuery(const XmMatrixView* a, const XmLinalgOpts* opts
  * @retval XM_SINGULAR  矩阵被判为奇异（rcond 估计为 0）。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
  * @note **口径**：对**平衡后**矩阵的 1-范数条件数估计；**不是** 2-范数真值。
  * @note 由本结果导出的任何前向误差界都只能是估计，不得当作上界使用。
  * @see XmLinalg_Condition2Norm

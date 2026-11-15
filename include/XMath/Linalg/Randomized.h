@@ -113,6 +113,9 @@ XmStatus XmLinalg_RandSvdQuery(const XmMatrixView* a, int64_t rankGuess, int64_t
  *                     过采样数两个入口冲突，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_CONVERGENCE 内部的奇异值迭代在 `opts->maxIterations` 内未收敛。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **过采样数的单一来源**：`opts->oversample`（>= 0）优先，其次本形参
  *       （>= 0），都没指定才取实现默认 ℓ = 10；**两者都指定且不相等 ⇒
  *       `XM_BAD_PARAM`**（互斥或一致，不静默取舍）。

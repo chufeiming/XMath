@@ -148,6 +148,9 @@ typedef struct XmLinalgResidual {
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / x / err 为空，视图非法，维度不匹配，或 **a 不是三角阵**。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_SINGULAR  非单位对角模式下对角元恰为 0 ⇒ 三角阵奇异。
+ * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
+ * @retval XM_OOM       工作区分配失败。
  * @note **a 不是三角阵 ⇒ `XM_BAD_PARAM`**：不静默按三角处理（07 篇 §6 锚点 11）。
  * @note 三角性判定容差：`|a_ij| <= 100·eps·max_ij|a_ij|`（容差来源：后向稳定界
  *       γ_n 的保守取用）。
@@ -190,6 +193,8 @@ XmStatus XmLinalg_BandLuQuery(const XmMatrixView* a, int64_t kl, int64_t ku,
  *                  非零元素越过扩展带窗口**（下带 `2·kl` / 上带 `2·kl+ku`）⇒ 分解会
  *                  失真（`P·A ≠ L·U`）⇒ **不产出分解**（宁可失败不可给错值，28 篇 D-103）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note 复杂度 O(n·(kl+ku)²)：主元搜索与消元都限制在带内。
  * @note ★ **带宽承诺（当前实现）**：带存储的扩展带窗口为**下带 `2·kl`、上带
  *       `2·kl+ku`** ⇒ 结果缓冲列数 = `4·kl+ku+1`（**容量一律以
@@ -220,6 +225,8 @@ XmStatus XmLinalg_BandLuFactor(const XmMatrixView* a, int64_t kl, int64_t ku,
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM lu / b / x / err 为空，或维度与带存储不匹配。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_SINGULAR  U 的对角元为 0（分解结果非法）。
+ * @retval XM_OOM       工作区分配失败。
  * @note 残差按 `b − P⁻¹LUx` 计算：带状分解已覆盖原矩阵 ⇒ 无法再取原 A。
  * @note **本入口只消费成功的分解结果**：`XmLinalg_BandLuFactor` 因「带内换行会使
  *       非零元素越过扩展带窗口」而以 `XM_UNSUPPORTED` 拒绝的输入**不得**送入本入口。
@@ -343,6 +350,7 @@ XmStatus XmLinalg_BandLuFactorNoPivot(const XmMatrixView* a, int64_t kl, int64_t
  * @retval XM_BAD_PARAM lu / b / x / err 为空，或维度与带存储不匹配。
  * @retval XM_SINGULAR U 的对角元为 0（分解结果非法）。
  * @retval XM_NUMERIC  运算中产生 NaN / ±Inf。
+ * @retval XM_OOM 工作区分配失败。
  * @note **残差口径**：`b − L·U·x`（无主元 ⇒ `P = I` ⇒ 无置换项）。
  * @note **只消费本路径产出的分解结果**（带号基准 `kl+ku`、行宽 `2·kl+ku+1`）；
  *       带内主元路径的分解结果（行宽 `4·kl+ku+1`）**不得**送入本入口。
