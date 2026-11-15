@@ -685,20 +685,26 @@ void RunF32RemainingTier(xmt::Case& c, F32RemainderStats& st)
         c.Status(XmSpecial_Atan2F(-0.0f, 0.0f, &v, &eb), XM_OK, "Atan2F(-0,+0) 成功");
         c.Check(IsZeroF32(v), "Atan2F(-0,+0) = 0（零值：±0 皆可）（公共头契约：原点取 0）");
     }
-    /* ⚠ atan2(±0, −0)：IEEE 754 / MPFR 给 ±π，本仓契约（公共头「原点取 0」）
-     *   与实现给 0 ⇒ **契约缺口**，已登记在交卷报告；此处**显式钉住现状**，
-     *   不用 MPFR 参照比（否则就是"给被测的已知偏差加特判绕过去"）。 */
+    /* atan2(±0, −0)：IEEE 754-2019 §9.2.1 给 **±π**（象限符号取 y 的符号位）。
+     *   ★ 2026-11-15 订正（负责人裁定 D-129）：本组**原先钉住的是旧契约**
+     *   （公共头只写「原点 (0,0) 取 0」⇒ 实现给 0，并把与 IEEE 的差异登记为
+     *   「契约缺口」）⇒ D-129 已把公共头改成**可判定契约**（`x = −0.0` ⇒ ±π）
+     *   并改了实现 ⇒ ⇒ 本组断言随之改为**逐位等于 ±(float)π**（与 11 篇 §4.15.2 一致）。
+     *   ⇒ ★ 旧断言「= 0」在 D-129 落地后**必红**（R12 收口期 ctest 实测
+     *   `SpecialRefF32Remainder` failed = 2 ⇒ 抓到）⇒ ⇒ 这正是「**契约变更 ⇒
+     *   层内参照装置必须同批更新**」的实例。 */
     {
+        constexpr float kPiF32 = 3.14159274101257324e+00f;  /* (float)π */
         float v = 1.0f;
         XmErrBound eb{0.0, 0.0};
         c.Status(XmSpecial_Atan2F(0.0f, -0.0f, &v, &eb), XM_OK, "Atan2F(+0,-0) 成功");
-        c.Check(IsZeroF32(v),
-                "Atan2F(+0,-0) = 0（零值：±0 皆可；本仓契约「原点取 0」；⚠ 与 IEEE 754 的 +π 不同 ⇒ 契约缺口，已登记）");
+        c.Check(v == kPiF32,
+                "Atan2F(+0,-0) 逐位等于 +(float)π（IEEE 754 §9.2.1；公共头 rev7：x = −0.0 ⇒ ±π）");
         v = 1.0f;
         eb = XmErrBound{0.0, 0.0};
         c.Status(XmSpecial_Atan2F(-0.0f, -0.0f, &v, &eb), XM_OK, "Atan2F(-0,-0) 成功");
-        c.Check(IsZeroF32(v),
-                "Atan2F(-0,-0) = 0（零值：±0 皆可；本仓契约「原点取 0」；⚠ 与 IEEE 754 的 −π 不同 ⇒ 契约缺口，已登记）");
+        c.Check(v == -kPiF32,
+                "Atan2F(-0,-0) 逐位等于 -(float)π（象限符号取 y 的符号位）");
     }
 
     /* ── sinh / cosh / tanh ─────────────────────────────────────────────── */
