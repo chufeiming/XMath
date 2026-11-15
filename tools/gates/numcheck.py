@@ -42,6 +42,15 @@ XMath — 工业级数学库内核引擎
    （先 Query 查容量、再 Factor 填充），并遵守 22 篇 §3.1（XM_OVERFLOW 写需求数、
    其余失败不写出参）。
 
+   **标量形再分两个"档位"**：f64 形（`double x` + `Func(x, &v, &eb)`）与 **f32 形**
+   （`float x` + `Func(x, &v, &eb)`，调用模板写成 `@f32:<oracle 配方>:<调用>`）。
+   f32 形**不是"把 float 喂成 double"**：探针的入参与出参**都是 float**，参照侧
+   走 `mpfr_set_flt` / `mpfr_get_flt`（256 位结果**一次**舍入到 f32 ⇒ 参照噪声
+   恒为 0），ULP 判据走 **f32 单调序键距离**（21 篇 §4.4 的逐位口径在 f32 档的落法）。
+   ⚠ **为什么不许用 double 语义冒充 f32**：f32 的 ulp 比 f64 大 2^29 倍 ⇒ 拿
+   double 的 ulp 口径度量 f32 偏差，会让「≤ 1 ulp32」这类档位**恒红**（R11
+   W-L7MP 实测到的教训）⇒ f32 入口用**独立的度量与独立的阈值**。
+
    **矩阵形的 oracle 不用"另一个 double 实现"**（那只是 O3 弱参照）：矩阵参照
    只能是①**可解析的已知谱/已知解**（精确参照，如 A = Q·Λ·Qᵀ 且 Q 精确正交 ⇒
    奇异值精确等于 Λ）或②**MPFR 逐元素高精度参照**（256 位 ⇒ 转 double 后
@@ -76,6 +85,22 @@ XMath — 工业级数学库内核引擎
         7) 列举后文件消失 => 跳过该文件并计数，**不得崩**（其它 IO 错误照旧抛出）。
 线程:   单线程（离线工具）
 变更:
+   2026-11-15  rev4  ★ **f32 标量探针形态**（2026-11-15，W-R12-NC32）：本门禁
+                  原先只有 f64 的标量探针 ⇒ f32 档入口（`XmSpecial_*F`，值出参是
+                  `float*`）**装不进探针模型** ⇒ f32 档**至今零动态对账**
+                  （R11 W-L7MP 的实测结论）。rev4 补三件事：
+                  ① **探针形态**：新增 `@f32:<oracle 配方 id>:<调用表达式>` 的调用
+                     模板形态（与矩阵形态同理：参照配方随调用模板走）⇒ 探针生成
+                     `float x` / `float v` 并**真的调用 float 入口**（不是把 f32
+                     入口喂成 double 再比）。
+                  ② **oracle 侧**：f32 参照走 `mpfr_set_flt` / `mpfr_get_flt`
+                     （f64 路径的 `mpfr_set_d` / `mpfr_get_d` **一字未改**）⇒ 参照
+                     是「256 位结果**一次**舍入到 f32」⇒ 参照噪声恒为 0。
+                  ③ **ULP 判据**：f32 入口走 **f32 单调序键 ULP 距离**（21 篇
+                     §4.4 的逐位口径在 f32 档的落法）⇒ 「≤ 1 ulp32」这类档位
+                     在 f32 档**可判定**（用 double 语义度量会让它恒红）。
+                  配套：族表登记形态（`oracle = f32` + `@f32:` 模板）+ **防恒绿**
+                  自测（故意写坏 f32 参照 ⇒ 必须判红）。
    2026-10-23  rev3  ★ 修「函数指针 typedef 被抽成公共函数声明」的判据缺陷：
                   本脚本的正则 `\b(Xm...)\s*\(([^;{}]*?)\)\s*([;{])` 遇到
                   `typedef XmStatus (*XmFoo)(...);` 会把**返回类型 `XmStatus`**
@@ -175,6 +200,17 @@ LEVEL_O4 = "O4"
 # （见 MATRIX_ORACLE_RECIPES）；族级只声明"本族走矩阵形态"。
 ORACLE_MATRIX = "matrix"
 
+# 族级 oracle 的"f32 标量形态"声明：与矩阵形态同理，真正的参照配方由**每个
+# f32 调用模板自带**（见 ORACLE_RECIPES 里的 `f32_*` 配方）⇒ 为什么必须自带：
+# f32 档的参照与 f64 档**不是同一个东西**（MPFR 侧必须走 mpfr_set_flt /
+# mpfr_get_flt ⇒ 参照是"256 位结果**一次**舍入到 f32"）⇒ 共用 f64 配方就等于
+# 用 double 语义冒充 f32（21 篇 §4.4）。
+ORACLE_F32 = "f32"
+
+# 标量档位（探针形态按**被测入口的公共声明**逐入口选择）。
+KIND_F64 = "f64"
+KIND_F32 = "f32"
+
 
 # ── 浮点位级原语 ─────────────────────────────────────────────────────────────
 
@@ -208,6 +244,57 @@ def ulp_size(x: float) -> float:
     if not math.isfinite(x):
         return math.inf
     return nextafter_up(x) - x
+
+
+# ── f32 档的位级原语（21 篇 §4.4 的逐位口径在 f32 档的落法）─────────────────
+#
+# 为什么必须单列一套：f32 的 ulp 是 f64 的 2^29 倍 ⇒ **用 double 语义度量 f32
+# 偏差**（拿 f64 的 ulp_size 去算）会让「≤ 1 ulp32」这类档位**恒红**
+# （R11 W-L7MP 实测到的教训：判据恒红 ⇒ 门禁要么假红要么被"放宽"掉 ⇒ 两种
+# 都比"没有 f32 对账"更坏）。
+#
+# 为什么用**单调序键**而不是"逐段算 ulp 再累加"：f32 的 ulp 随二进制阶跳变
+# （阶 e 处的 ulp = 2^(e-23)），且有符号零点、次正规数、±Inf/NaN ⇒ 逐段累加
+# 极易错（负数区的 ulp 方向、次正规数区的跨段都会算错）⇒ 改用**单调序键**：
+# 把 32 位模式映射成数轴上**单调递增**的整数 ⇒ 两个 f32 的 ULP 距离 = 序键之差
+# （相邻可表示数的序键差恰为 1 ⇒ 差值本身就是"差几个 ulp32"）。
+
+def f32_order_key(bits: int) -> int:
+    """f32 位模式 → **单调序键**（数轴上单调递增的整数）。
+
+    正数：键 = 位模式本身（IEEE-754 正浮点的位序与数值序一致）；
+    负数：键 = −(去掉符号位的模式)（⇒ 负数区单调**递减**，与数轴一致）；
+    ±0：键都取 0（⇒ −0 与 +0 的距离为 0，符合"它们是同一个数"的语义）。
+    """
+    bits &= 0xFFFFFFFF
+    if bits & 0x80000000:
+        return -(bits & 0x7FFFFFFF)
+    return bits
+
+
+def f32_ulp_distance(bits_a: int, bits_b: int) -> int:
+    """两个 f32 之间的 ULP32 距离（单调序键之差，绝对值）。"""
+    return abs(f32_order_key(bits_a) - f32_order_key(bits_b))
+
+
+def f32_is_finite(bits: int) -> bool:
+    """位模式是否表示有限 f32（排除 Inf / NaN）。"""
+    return (bits & 0x7F800000) != 0x7F800000
+
+
+def ulp_verdict_f32(computed_bits: int, oracle_bits: int,
+                    n_ulp: float) -> Judgement:
+    """f32 档的 ULP 判据（**f32 口径**：单调序键距离）。
+
+    与 f64 的 ulp_verdict 同形，但**度量口径不同**：距离的单位是 **ulp32**，
+    不是 f64 的 ulp64 ⇒ 阈值独立于 f64 族（f32 档用 ≤ 1 ulp32，见 11 篇 §4.15.1）。
+    """
+    if not f32_is_finite(computed_bits) or not f32_is_finite(oracle_bits):
+        return Judgement("RED", math.inf, "f32 值非有限：ULP32 判据不适用")
+    dist = f32_ulp_distance(computed_bits, oracle_bits)
+    if dist <= n_ulp:
+        return Judgement("GREEN", float(dist), "%d ULP32 <= 档位 %.1f" % (dist, n_ulp))
+    return Judgement("RED", float(dist), "%d ULP32 > 档位 %.1f" % (dist, n_ulp))
 
 
 # ── 判据基元（21 篇 §4.3 / §4.4 / §4.5）─────────────────────────────────────
@@ -514,6 +601,73 @@ def scan_numeric_functions(include_dir: str, root: str,
     return [d for d in scan_public_functions(include_dir, root, cache) if d.has_errbound]
 
 
+def decl_scalar_kind(decl: FuncDecl) -> Optional[str]:
+    """判定公共声明的**标量档位**（f32 / f64 / None = 标量探针装不下）。
+
+    判据形状（03 篇 §8 范式 1 + f32 档的 ABI 形状）：
+      · **值出参**必须是 `float*`（f32 档）或 `double*`（f64 档），且有且只有一个；
+      · **标量入参**必须与值出参**同档**（全 float 或全 double）；
+      · 带数组入参 / 枚举首参 / 整型首参的入口**装不进**标量探针
+        （例：`XmSpecial_OrthoEvalF(uint8_t family, int32_t n, const float* params,`
+        `float x, float* value, XmErrBound* err)` ⇒ 返回 None）⇒ **不得**把它
+        当成 f64 入口去喂 double。
+    """
+    args = decl.args
+    parts: List[str] = []
+    depth = 0
+    cur = ""
+    for ch in args:
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+            continue
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        cur += ch
+    if cur.strip():
+        parts.append(cur)
+
+    out_kind: Optional[str] = None
+    in_kind: Optional[str] = None
+    n_value_out = 0
+    for raw in parts:
+        p = " ".join(raw.split())
+        if not p:
+            continue
+        # ⚠ 指针星在**类型与名字之间**（`float* value`）⇒ 不能用 endswith("*")
+        #   判定（那只会命中 `float*value` 这种没空格的写法）⇒ 按"整段里有没有星"判。
+        is_ptr = "*" in p
+        toks = [t for t in p.replace("*", " ").split() if t]
+        if not toks:
+            continue
+        base = [t for t in toks[:-1] if t != "const"]
+        if not base:
+            continue
+        if base == ["XmErrBound"]:
+            continue                     # 误差界出参（22 篇 §3.1 的唯一诊断出参）
+        if is_ptr:
+            if (len(base) == 1 and base[0] in ("float", "double")
+                    and "const" not in p.split()):
+                n_value_out += 1
+                out_kind = KIND_F32 if base[0] == "float" else KIND_F64
+                continue
+            return None                  # 数组入参 / 其它指针：标量探针装不下
+        if len(base) != 1 or base[0] not in ("float", "double"):
+            return None                  # 整型 / 枚举首参：标量探针装不下
+        k = KIND_F32 if base[0] == "float" else KIND_F64
+        if in_kind is None:
+            in_kind = k
+        elif in_kind != k:
+            return None                  # 入参档位不一致：装不下
+    if n_value_out != 1 or out_kind is None:
+        return None
+    if in_kind is not None and in_kind != out_kind:
+        return None                      # 入参与出参档位不一致：装不下
+    return out_kind
+
+
 def _to_float(text: str) -> Optional[float]:
     """把阈值字段解析成数值；TBD / 空 / 非法一律返回 None（= 未配置）。"""
     t = text.strip()
@@ -709,8 +863,42 @@ def _match_pattern(pattern: str, name: str) -> bool:
     return name == pattern
 
 
+# f32 标量形态的调用模板：`@f32:<oracle 配方 id>:<调用表达式>`
+RE_F32_TPL = re.compile(r"^@f32:([^:]*):(.*)$", re.S)
+
+
+class F32Template(NamedTuple):
+    """f32 标量形态的一条调用模板。"""
+
+    oracle_id: str
+    call: str
+    func: str
+
+
+def parse_f32_template(tpl: str) -> Optional[F32Template]:
+    """解析 `@f32:<oracle 配方 id>:<调用表达式>`。
+
+    为什么要有这个形态（2026-11-15，W-R12-NC32）：f32 档的**参照**与 f64 档
+    **不是同一个东西**（MPFR 侧必须走 mpfr_set_flt / mpfr_get_flt ⇒ 参照是
+    「256 位结果**一次**舍入到 f32」）⇒ f32 入口**不能共用** f64 的 oracle 配方
+    ⇒ 参照配方随调用模板走（与矩阵形态同理）。
+
+    畸形模板**返回 None**（由调用方判红并说明），**不抛异常**：f32 形态的模板
+    少一段只会让该入口无参照 ⇒ 判红即可，不必中断整族。
+    """
+    m = RE_F32_TPL.match(tpl.strip())
+    if not m:
+        return None
+    oracle_id = m.group(1).strip()
+    call = m.group(2).strip()
+    fm = RE_CALL_HEAD.match(call)
+    if not fm:
+        return None
+    return F32Template(oracle_id, call, fm.group(1))
+
+
 def template_func_name(tpl: str) -> Optional[str]:
-    """取调用模板的被测函数名（标量形态与矩阵形态都支持）。"""
+    """取调用模板的被测函数名（标量形态 / f32 形态 / 矩阵形态都支持）。"""
     stripped = tpl.strip()
     if stripped.startswith("@mat:"):
         try:
@@ -718,6 +906,9 @@ def template_func_name(tpl: str) -> Optional[str]:
         except ValueError:
             return None
         return mt.func if mt is not None else None
+    if stripped.startswith("@f32:"):
+        ft = parse_f32_template(stripped)
+        return ft.func if ft is not None else None
     m = RE_CALL_HEAD.match(stripped)
     return m.group(1) if m else None
 
@@ -823,6 +1014,20 @@ _MPFR_TAIL = (
     "mpfr_clear(nm_o);"
 )
 
+# f32 档的 MPFR 载体：**入参**用 mpfr_set_flt（取的是探针那个 float 本身，
+# 与被测逐位同源）、**出参**用 mpfr_get_flt（256 位结果**一次**舍入到 f32 ⇒
+# 参照噪声恒为 0）。若沿用 f64 的 mpfr_set_d/mpfr_get_d，参照会多带一次舍入 ⇒
+# 参照噪声不再为 0 ⇒ 判据被污染（21 篇 §4.1）。
+_F32_MPFR_HEAD = (
+    "mpfr_t nm_o;\n"
+    "mpfr_init2(nm_o, 256);\n"
+    "mpfr_set_flt(nm_o, (float)(x), MPFR_RNDN);\n"
+)
+_F32_MPFR_TAIL = (
+    "float oracle_val = mpfr_get_flt(nm_o, MPFR_RNDN);\n"
+    "mpfr_clear(nm_o);"
+)
+
 ORACLE_RECIPES: Dict[str, Dict] = {
     "none": {
         "desc": "无 oracle（本族尚未配对账判据）",
@@ -833,6 +1038,13 @@ ORACLE_RECIPES: Dict[str, Dict] = {
     ORACLE_MATRIX: {
         "desc": "矩阵形态：参照由每个调用模板自带的矩阵 oracle 配方给出"
                 "（O1-解析 = 可解析的已知谱/已知解；O1-MPFR = 256 位逐元素重算）",
+        "impl": {},
+        "x": None,
+        "y": None,
+    },
+    ORACLE_F32: {
+        "desc": "f32 标量形态：参照由每个 @f32 调用模板自带的 f32 配方给出"
+                "（O1 = MPFR 256 位算完**一次**舍入到 f32）",
         "impl": {},
         "x": None,
         "y": None,
@@ -1078,6 +1290,216 @@ ORACLE_RECIPES: Dict[str, Dict] = {
         },
         "x": (-6.283185307179586, 6.283185307179586),
         "y": None,
+    },
+    # ── f32 档的标量配方（2026-11-15，W-R12-NC32）────────────────────────────
+    # 为什么必须单列一套（**不是**把 f64 配方换个名字）：
+    #   ① **参照侧**：f32 档的参照是「MPFR 256 位算完**一次**舍入到 f32」
+    #      ⇒ MPFR 侧必须用 mpfr_set_flt / mpfr_get_flt；若沿用 f64 的
+    #      mpfr_set_d / mpfr_get_d，参照会变成「先舍入到 double 再当 f32」
+    #      ⇒ 参照自身带上一次多余舍入 ⇒ 参照噪声不再为 0 ⇒ 判据被污染。
+    #   ② **入参侧**：f32 探针的入参是 float 变量 ⇒ mpfr_set_flt 取到的就是
+    #      **探针喂进去的那个 float**（与被测逐位同源）⇒ 无双重舍入歧义。
+    #   ③ **度量侧**：f32 档的 ULP 走 f32 单调序键（见 ulp_verdict_f32）。
+    # ⚠ O2（long double）只能做**兜底**：它是 O1 不可得时的降级，且经
+    #   long double → float 的舍入仍可能与正确舍入差 1 ulp32 ⇒ 报告里必须
+    #   写明「本次用的是弱 oracle」（21 篇 §4.1 的纪律，本脚本已强制打印）。
+    "f32_exp": {
+        "desc": "f32 exp：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double expl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_exp(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)expl((long double)x);",
+        },
+        "x": (-4.0, 4.0),
+        "y": None,
+    },
+    "f32_log": {
+        "desc": "f32 log：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double logl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_log(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)logl((long double)x);",
+        },
+        "x": (0.05, 4.0),
+        "y": None,
+    },
+    "f32_sin": {
+        "desc": "f32 sin：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double sinl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_sin(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)sinl((long double)x);",
+        },
+        "x": (-6.283185307179586, 6.283185307179586),
+        "y": None,
+    },
+    "f32_cos": {
+        "desc": "f32 cos：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double cosl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_cos(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)cosl((long double)x);",
+        },
+        "x": (-6.283185307179586, 6.283185307179586),
+        "y": None,
+    },
+    "f32_tan": {
+        "desc": "f32 tan：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double tanl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_tan(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)tanl((long double)x);",
+        },
+        "x": (-1.5, 1.5),
+        "y": None,
+    },
+    "f32_asin": {
+        "desc": "f32 asin：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double asinl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_asin(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)asinl((long double)x);",
+        },
+        "x": (-1.0, 1.0),
+        "y": None,
+    },
+    "f32_acos": {
+        "desc": "f32 acos：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double acosl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_acos(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)acosl((long double)x);",
+        },
+        "x": (-1.0, 1.0),
+        "y": None,
+    },
+    "f32_atan": {
+        "desc": "f32 atan：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double atanl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_atan(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)atanl((long double)x);",
+        },
+        "x": (-10.0, 10.0),
+        "y": None,
+    },
+    "f32_sinh": {
+        "desc": "f32 sinh：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double sinhl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_sinh(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)sinhl((long double)x);",
+        },
+        "x": (-20.0, 20.0),
+        "y": None,
+    },
+    "f32_cosh": {
+        "desc": "f32 cosh：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double coshl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_cosh(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)coshl((long double)x);",
+        },
+        "x": (-20.0, 20.0),
+        "y": None,
+    },
+    "f32_tanh": {
+        "desc": "f32 tanh：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double tanhl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_tanh(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)tanhl((long double)x);",
+        },
+        "x": (-20.0, 20.0),
+        "y": None,
+    },
+    "f32_erf": {
+        "desc": "f32 erf：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double erfl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_erf(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)erfl((long double)x);",
+        },
+        "x": (-6.0, 6.0),
+        "y": None,
+    },
+    "f32_erfc": {
+        "desc": "f32 erfc：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double erfcl",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_erfc(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)erfcl((long double)x);",
+        },
+        "x": (-6.0, 6.0),
+        "y": None,
+    },
+    "f32_gamma": {
+        "desc": "f32 Γ：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double tgamma（估计值）",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_gamma(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)tgamma((long double)x);",
+        },
+        "x": (0.05, 6.0),
+        "y": None,
+    },
+    "f32_lngamma": {
+        "desc": "f32 log|Γ|：O1 = MPFR 256 位算完一次舍入到 f32（mpfr_lngamma，x > 0）；"
+                "O2 = long double lgammal",
+        "impl": {
+            LEVEL_O1: _F32_MPFR_HEAD + "mpfr_lngamma(nm_o, nm_o, MPFR_RNDN);\n" + _F32_MPFR_TAIL,
+            LEVEL_O2: "float oracle_val = (float)lgammal((long double)x);",
+        },
+        "x": (1.0e-8, 1.0e4),
+        "y": None,
+    },
+    "f32_pow": {
+        "desc": "f32 pow：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double powl",
+        "impl": {
+            LEVEL_O1: ("mpfr_t nm_o;\n"
+                       "mpfr_t nm_b;\n"
+                       "mpfr_init2(nm_o, 256);\n"
+                       "mpfr_init2(nm_b, 256);\n"
+                       "mpfr_set_flt(nm_o, (float)(x), MPFR_RNDN);\n"
+                       "mpfr_set_flt(nm_b, (float)(y), MPFR_RNDN);\n"
+                       "mpfr_pow(nm_o, nm_o, nm_b, MPFR_RNDN);\n"
+                       "float oracle_val = mpfr_get_flt(nm_o, MPFR_RNDN);\n"
+                       "mpfr_clear(nm_b);\n"
+                       "mpfr_clear(nm_o);"),
+            LEVEL_O2: "float oracle_val = (float)powl((long double)x, (long double)y);",
+        },
+        "x": (0.05, 4.0),
+        "y": (0.5, 3.0),
+    },
+    "f32_atan2": {
+        "desc": "f32 atan2：O1 = MPFR 256 位算完一次舍入到 f32；O2 = long double atan2l",
+        "impl": {
+            LEVEL_O1: ("mpfr_t nm_o;\n"
+                       "mpfr_t nm_b;\n"
+                       "mpfr_init2(nm_o, 256);\n"
+                       "mpfr_init2(nm_b, 256);\n"
+                       "mpfr_set_flt(nm_o, (float)(x), MPFR_RNDN);\n"
+                       "mpfr_set_flt(nm_b, (float)(y), MPFR_RNDN);\n"
+                       "mpfr_atan2(nm_o, nm_b, nm_o, MPFR_RNDN);\n"
+                       "float oracle_val = mpfr_get_flt(nm_o, MPFR_RNDN);\n"
+                       "mpfr_clear(nm_b);\n"
+                       "mpfr_clear(nm_o);"),
+            LEVEL_O2: "float oracle_val = (float)atan2l((long double)y, (long double)x);",
+        },
+        "x": (-4.0, 4.0),
+        "y": (-4.0, 4.0),
+    },
+    "f32_gamma_inc_p": {
+        "desc": "f32 正则化下不完全 Γ P(a,x)：O1 = MPFR 256 位算完一次舍入到 f32"
+                "（P(a,x) = 1 − Γ(a,x)/Γ(a)，mpfr_gamma_inc 给的是**未正则化的上**"
+                "不完全 Γ）；⚠ 无 O2 兜底（libm 无对应函数）⇒ MPFR 不可得时本配方"
+                "**判为不可用**（未跑不等于通过，不许拿弱参照顶替）",
+        "impl": {
+            LEVEL_O1: ("mpfr_t nm_o;\n"
+                       "mpfr_t nm_b;\n"
+                       "mpfr_t nm_g;\n"
+                       "mpfr_init2(nm_o, 256);\n"
+                       "mpfr_init2(nm_b, 256);\n"
+                       "mpfr_init2(nm_g, 256);\n"
+                       "mpfr_set_flt(nm_o, (float)(x), MPFR_RNDN);\n"
+                       "mpfr_set_flt(nm_b, (float)(y), MPFR_RNDN);\n"
+                       "mpfr_gamma_inc(nm_g, nm_o, nm_b, MPFR_RNDN);\n"
+                       "mpfr_gamma(nm_o, nm_o, MPFR_RNDN);\n"
+                       "mpfr_div(nm_g, nm_g, nm_o, MPFR_RNDN);\n"
+                       "mpfr_ui_sub(nm_o, 1, nm_g, MPFR_RNDN);\n"
+                       "float oracle_val = mpfr_get_flt(nm_o, MPFR_RNDN);\n"
+                       "mpfr_clear(nm_g);\n"
+                       "mpfr_clear(nm_b);\n"
+                       "mpfr_clear(nm_o);"),
+        },
+        "x": (0.1, 10.0),     # 形状参数 a
+        "y": (0.0, 60.0),     # 自变量 x
     },
 }
 
@@ -1465,6 +1887,7 @@ PROBE_PRELUDE = r"""
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "XMath/Core/Precision.h"
 #include "XMath/Core/Status.h"
@@ -1483,6 +1906,18 @@ static double nm_lcg(unsigned long long* s)
 static void nm_emit(const char* fam, const char* fname, int idx, double computed, double oracle)
 {
     std::printf("S\t%s\t%s\t%d\t%a\t%a\n", fam, fname, idx, computed, oracle);
+}
+
+/* f32 档的样本：**直接吐 32 位位模式**（不是先转 double 再转回来）。
+   为什么：f32 的 ULP 距离要用**单调序键**算 ⇒ 位模式是最直接的输入；
+   若经 double 中转，读者无法一眼看出"比较的是 f32 还是 f64 的位"。 */
+static void nm_emit_f32(const char* fam, const char* fname, int idx, float computed, float oracle)
+{
+    uint32_t cb = 0;
+    uint32_t ob = 0;
+    std::memcpy(&cb, &computed, sizeof(cb));
+    std::memcpy(&ob, &oracle, sizeof(ob));
+    std::printf("F\t%s\t%s\t%d\t%08x\t%08x\n", fam, fname, idx, cb, ob);
 }
 
 static void nm_emit_err(const char* fam, const char* fname, int idx, int status)
@@ -1522,6 +1957,17 @@ def _fmt(v: float) -> str:
     return repr(float(v))
 
 
+def _fmt_f32(v: float) -> str:
+    """C++ **float** 字面量（十进制 + f 后缀）。
+
+    为什么用十进制而不是十六进制字面量：float 字面量的值由编译器按「最近可
+    表示 float」舍入（IEEE-754 就近舍入，与硬件一致）⇒ 探针喂给被测的与喂给
+    oracle 的**是同一个 float 变量 x** ⇒ 两边逐位同源（oracle 侧 mpfr_set_flt(x)
+    取的就是它）⇒ 无双重舍入歧义。
+    """
+    return repr(float(v)) + "f"
+
+
 class ProbeEntry(NamedTuple):
     """探针里的一个被测入口。"""
 
@@ -1538,42 +1984,66 @@ class ProbeEntry(NamedTuple):
     # （实测："XmSpecial_Exp was not declared in this scope"）⇒ 该族的动态对账
     # **根本没跑** ⇒ 覆盖率上显示"已实现"却零样本 ⇒ 假绿。
     header: str = ""
+    # 标量档位（f32 / f64）：决定探针生成的入参/出参**类型**与 ULP 度量口径。
+    # f32 档必须**真的用 float 变量**（不是把 f32 入口喂成 double 再比）⇒
+    # 参照侧的 oracle 块也必须产出 float（mpfr_get_flt 一次舍入到 f32）。
+    kind: str = KIND_F64
 
 
 def _probe_function(idx: int, entry: ProbeEntry) -> str:
-    """生成一个被测入口的探针函数。"""
+    """生成一个被测入口的探针函数。
+
+    **f32 档的探针形态**（2026-11-15，W-R12-NC32）：入参 / 出参**都是 float**
+    ⇒ 探针**真的在调 float 入口**（不是把 f32 入口喂成 double 再比）⇒ oracle
+    块产出 `float oracle_val`（MPFR 256 位**一次**舍入到 f32）⇒ 样本走 "F" 行
+    （吐 32 位位模式）⇒ Python 侧按 **f32 单调序键**算 ULP 距离。
+    """
     ns = PROBE_SAMPLES_FIXED
     nr = PROBE_SAMPLES_RANDOM
     xs = _fixed_values(entry.x_range, ns)
     ys = _fixed_values(entry.y_range, ns)
+    is_f32 = entry.kind == KIND_F32
+    ctype = "float" if is_f32 else "double"
+    zlit = "0.0f" if is_f32 else "0.0"
+    fmt = _fmt_f32 if is_f32 else _fmt
     lines: List[str] = []
     lines.append("static void nm_probe_%d(const char* fam, const char* fname)" % idx)
     lines.append("{")
     lines.append("    const int nm_ns = %d;" % ns)
     lines.append("    const int nm_nr = %d;" % nr)
-    lines.append("    const double nm_xs[%d] = {%s};" % (ns, ", ".join(_fmt(v) for v in xs)))
+    lines.append("    const %s nm_xs[%d] = {%s};"
+                 % (ctype, ns, ", ".join(fmt(v) for v in xs)))
     if ys:
-        lines.append("    const double nm_ys[%d] = {%s};" % (ns, ", ".join(_fmt(v) for v in ys)))
+        lines.append("    const %s nm_ys[%d] = {%s};"
+                     % (ctype, ns, ", ".join(fmt(v) for v in ys)))
     lines.append("    unsigned long long nm_seed = 0x%016XULL;" % PROBE_SEED)
     lines.append("    for (int nm_i = 0; nm_i < nm_ns + nm_nr; ++nm_i) {")
-    lines.append("        double x = 0.0;")
+    lines.append("        %s x = %s;" % (ctype, zlit))
     lines.append("        if (nm_i < nm_ns) {")
     lines.append("            x = nm_xs[nm_i];")
     lines.append("        } else {")
     xlo, xhi = entry.x_range if entry.x_range else (0.0, 1.0)
-    lines.append("            x = %s + (%s - %s) * nm_lcg(&nm_seed);"
-                 % (_fmt(xlo), _fmt(xhi), _fmt(xlo)))
+    if is_f32:
+        lines.append("            x = (float)(%s + (%s - %s) * nm_lcg(&nm_seed));"
+                     % (_fmt(xlo), _fmt(xhi), _fmt(xlo)))
+    else:
+        lines.append("            x = %s + (%s - %s) * nm_lcg(&nm_seed);"
+                     % (_fmt(xlo), _fmt(xhi), _fmt(xlo)))
     lines.append("        }")
     if ys:
-        lines.append("        double y = 0.0;")
+        lines.append("        %s y = %s;" % (ctype, zlit))
         lines.append("        if (nm_i < nm_ns) {")
         lines.append("            y = nm_ys[nm_i];")
         lines.append("        } else {")
         ylo, yhi = entry.y_range if entry.y_range else (0.0, 1.0)
-        lines.append("            y = %s + (%s - %s) * nm_lcg(&nm_seed);"
-                     % (_fmt(ylo), _fmt(yhi), _fmt(ylo)))
+        if is_f32:
+            lines.append("            y = (float)(%s + (%s - %s) * nm_lcg(&nm_seed));"
+                         % (_fmt(ylo), _fmt(yhi), _fmt(ylo)))
+        else:
+            lines.append("            y = %s + (%s - %s) * nm_lcg(&nm_seed);"
+                         % (_fmt(ylo), _fmt(yhi), _fmt(ylo)))
         lines.append("        }")
-    lines.append("        double v = 0.0;")
+    lines.append("        %s v = %s;" % (ctype, zlit))
     lines.append("        XmErrBound eb;")
     lines.append("        eb.abs = 0.0;")
     lines.append("        eb.rel = 0.0;")
@@ -1583,7 +2053,10 @@ def _probe_function(idx: int, entry: ProbeEntry) -> str:
     lines.append("            continue;")
     lines.append("        }")
     lines.append("        " + entry.oracle_block.replace("\n", "\n        "))
-    lines.append("        nm_emit(fam, fname, nm_i, v, (double)oracle_val);")
+    if is_f32:
+        lines.append("        nm_emit_f32(fam, fname, nm_i, v, oracle_val);")
+    else:
+        lines.append("        nm_emit(fam, fname, nm_i, v, (double)oracle_val);")
     lines.append("    }")
     if entry.levels:
         lines.append("    {")
@@ -1591,10 +2064,10 @@ def _probe_function(idx: int, entry: ProbeEntry) -> str:
                      % (len(entry.levels), ", ".join(_fmt(h) for h in entry.levels)))
         lines.append("        for (int nm_k = 0; nm_k < %d; ++nm_k) {" % len(entry.levels))
         lines.append("            double h = nm_hs[nm_k];")
-        lines.append("            double x = nm_xs[0];")
+        lines.append("            %s x = nm_xs[0];" % ctype)
         if ys:
-            lines.append("            double y = nm_ys[0];")
-        lines.append("            double v = 0.0;")
+            lines.append("            %s y = nm_ys[0];" % ctype)
+        lines.append("            %s v = %s;" % (ctype, zlit))
         lines.append("            XmErrBound eb;")
         lines.append("            eb.abs = 0.0;")
         lines.append("            eb.rel = 0.0;")
@@ -1602,7 +2075,7 @@ def _probe_function(idx: int, entry: ProbeEntry) -> str:
         lines.append("            if (nm_st != XM_OK) { continue; }")
         lines.append("            " + entry.oracle_block.replace("\n", "\n            "))
         lines.append("            nm_emit_conv(fam, fname, nm_k, h,"
-                     " std::fabs((double)oracle_val - v));")
+                     " std::fabs((double)oracle_val - (double)v));")
         lines.append("        }")
         lines.append("    }")
     lines.append("}")
@@ -1761,6 +2234,36 @@ def _matrix_probe_function(idx: int, entry: MatrixProbeEntry) -> str:
     add("    }")
     add("}")
     return "\n".join(out)
+
+
+def _decl_of(func: str, all_funcs: Sequence["FuncDecl"]) -> Optional["FuncDecl"]:
+    """被测入口的**公共声明**（找不到返回 None）。
+
+    用途：**按入口**判定它的标量档位（f32 / f64）⇒ 探针形态逐入口选，
+    而不是逐族选（同一族里 f64 与 f32 入口可以并存）。
+    """
+    for fn in all_funcs:
+        if fn.name == func:
+            return fn
+    return None
+
+
+def f32_form_violation(fam_name: str, tpl: str, func: str,
+                       all_funcs: Sequence["FuncDecl"]) -> Optional[str]:
+    """f64 形态模板指向 **f32 档**入口 ⇒ 返回判红理由；不是则返回 None。
+
+    为什么必须有一道这样的闸（2026-11-15，W-R12-NC32）：f32 入口的值出参是
+    `float*` ⇒ 用 f64 形态模板时探针**编译失败**（整族无样本 ⇒ 假绿）；
+    就算侥幸编过，也是「把 f32 入口喂成 double 再比」⇒ **测的是 double 语义**
+    ⇒ f32 档的误差永远测不到。⇒ 这里按**入口的公共声明**核对档位，不符即判红。
+    """
+    decl = _decl_of(func, all_funcs)
+    if decl is None or decl_scalar_kind(decl) != KIND_F32:
+        return None
+    return ("族 `%s` 的调用模板 `%s` 指向 **f32 档**入口 %s（值出参是 `float*`），"
+            "却用了 f64 形态模板：f32 入口必须用 `@f32:<oracle 配方>:<调用>` 形态 "
+            "⇒ 否则探针会把 f32 入口喂成 double（测的是 double 语义，不是 f32 口径）"
+            % (fam_name, tpl, func))
 
 
 def _header_of(func: str, all_funcs: Sequence["FuncDecl"]) -> str:
@@ -2051,6 +2554,9 @@ class Sample(NamedTuple):
     computed: float
     oracle: float
     elem: int = -1        # 矩阵型样本的元素序号（标量形态为 -1）
+    kind: str = KIND_F64  # 标量档位：f32 档样本走 **f32 口径**的 ULP 判据
+    bits_computed: int = 0   # f32 档：被测值的 32 位模式（f32 单调序键的输入）
+    bits_oracle: int = 0     # f32 档：参照值的 32 位模式
 
 
 class ConvSample(NamedTuple):
@@ -2059,6 +2565,15 @@ class ConvSample(NamedTuple):
     level: int
     h: float
     err: float
+
+
+def _f32_bits_to_float(bits: int) -> float:
+    """32 位模式 → Python float（**精确**：float → double 是无损的）。
+
+    为什么需要它：双阈值判据要的是**相对残差**（f32 值之间的相对差）⇒ 需要
+    数值；而 ULP 判据要的是**位级距离** ⇒ 需要位模式 ⇒ 两者都留着。
+    """
+    return struct.unpack("<f", struct.pack("<I", bits & 0xFFFFFFFF))[0]
 
 
 def parse_probe_output(text: str) -> Tuple[List[Sample], List[Tuple[str, str, int, int]],
@@ -2081,6 +2596,12 @@ def parse_probe_output(text: str) -> Tuple[List[Sample], List[Tuple[str, str, in
                 samples.append(Sample(parts[1], parts[2], int(parts[3]),
                                       float.fromhex(parts[5]), float.fromhex(parts[6]),
                                       int(parts[4])))
+            elif tag == "F" and len(parts) >= 6:
+                cb = int(parts[4], 16)
+                ob = int(parts[5], 16)
+                samples.append(Sample(parts[1], parts[2], int(parts[3]),
+                                      _f32_bits_to_float(cb), _f32_bits_to_float(ob),
+                                      -1, KIND_F32, cb, ob))
             elif tag == "E" and len(parts) >= 5:
                 failures.append((parts[1], parts[2], int(parts[3]), int(parts[4])))
             elif tag == "C" and len(parts) >= 6:
@@ -2106,6 +2627,8 @@ class FamilyResult(NamedTuple):
     verdict: str
     oracle_level: str
     notes: List[str]
+    # **逐入口**读数：(函数名, 样本数, 最大相对误差, 最大 ULP 偏差, 判定)
+    detail: List[Tuple[str, int, float, float, str]] = []
 
 
 def evaluate_family(fam: Family, level: str, samples: Sequence[Sample],
@@ -2127,16 +2650,32 @@ def evaluate_family(fam: Family, level: str, samples: Sequence[Sample],
         notes.append("调用失败：%s 的第 %d 个样本返回状态码 %d（对账无从谈起）"
                      % (fail[1], fail[2], fail[3]))
 
+    # **逐入口**累加（族表一个族可登记多个入口 ⇒ 报告必须能指出是哪个入口在拖后腿）
+    per_func: Dict[str, Dict[str, object]] = {}
     for s in samples:
         j = dual_threshold_verdict(s.computed, s.oracle,
                                    fam.tol_rel if fam.tol_rel is not None else 0.0,
                                    fam.kref if fam.kref is not None else 0.0,
                                    fam.stab if fam.stab is not None else 0.0)
-        u = ulp_verdict(s.computed, s.oracle, fam.ulp_n if fam.ulp_n is not None else 0.0)
+        if s.kind == KIND_F32:
+            # f32 档：**f32 口径**的 ULP 距离（单调序键），不是 f64 的 ulp_size。
+            # ⚠ 用 f64 口径度量 f32 偏差会让「≤ 1 ulp32」恒红（R11 W-L7MP 的教训）。
+            u = ulp_verdict_f32(s.bits_computed, s.bits_oracle,
+                                fam.ulp_n if fam.ulp_n is not None else 0.0)
+        else:
+            u = ulp_verdict(s.computed, s.oracle,
+                            fam.ulp_n if fam.ulp_n is not None else 0.0)
         max_rel = max(max_rel, j.value if math.isfinite(j.value) else math.inf)
         max_ulps = max(max_ulps, u.value if math.isfinite(u.value) else math.inf)
+        rec = per_func.setdefault(s.func, {"n": 0, "rel": 0.0, "ulp": 0.0, "red": False})
+        rec["n"] = int(rec["n"]) + 1
+        rec["rel"] = max(float(rec["rel"]),
+                         j.value if math.isfinite(j.value) else math.inf)
+        rec["ulp"] = max(float(rec["ulp"]),
+                         u.value if math.isfinite(u.value) else math.inf)
         if j.verdict == "RED":
             verdict = "RED"
+            rec["red"] = True
             notes.append("双阈值判红：%s 的第 %d 个样本%s rel=%.3e：%s"
                          % (s.func, s.idx,
                             ("（元素 %d）" % s.elem) if s.elem >= 0 else "",
@@ -2145,6 +2684,7 @@ def evaluate_family(fam: Family, level: str, samples: Sequence[Sample],
             # ULP 档位 0 要求"正确舍入"的参照；弱 oracle 下只报告不判红。
             if (fam.ulp_n or 0.0) >= 1.0 or _is_o1_level(level):
                 verdict = "RED"
+                rec["red"] = True
                 notes.append("ULP 判红：%s 的第 %d 个样本%s %s"
                              % (s.func, s.idx,
                                 ("（元素 %d）" % s.elem) if s.elem >= 0 else "",
@@ -2167,8 +2707,13 @@ def evaluate_family(fam: Family, level: str, samples: Sequence[Sample],
         else:
             notes.append("收敛阶：%s" % cv.reason)
 
+    detail: List[Tuple[str, int, float, float, str]] = []
+    for fname in sorted(per_func):
+        rec = per_func[fname]
+        detail.append((fname, int(rec["n"]), float(rec["rel"]), float(rec["ulp"]),
+                       "RED" if rec["red"] else "GREEN"))
     return FamilyResult(fam.name, len(samples), max_rel, max_ulps, order_value,
-                        verdict, level, notes)
+                        verdict, level, notes, detail)
 
 
 # ── 报告 ─────────────────────────────────────────────────────────────────────
@@ -2197,6 +2742,10 @@ def print_family_table(results: Sequence[FamilyResult]) -> None:
         print("  %s | %d | %s | %s | %s | %s"
               % (r.family, r.samples, _fmt_float(r.max_rel), _fmt_float(r.max_ulps),
                  ("%.3f" % r.order) if r.order is not None else "-", r.verdict))
+        # 逐入口读数：一个族登记了多个入口时，必须能一眼看出是哪个入口在拖后腿
+        for (fname, n, rel, ulp, v) in r.detail:
+            print("      - %s | %d | %s | %s | %s"
+                  % (fname, n, _fmt_float(rel), _fmt_float(ulp), v))
 
 
 # ── 主流程 ───────────────────────────────────────────────────────────────────
@@ -2336,6 +2885,43 @@ def run_gate(root: str, registry_path: str,
                 if fam_levels:
                     levels_by_family[fam.name] = "、".join(sorted(set(fam_levels)))
                 continue
+            if fam.oracle == ORACLE_F32:
+                # f32 标量形态：参照配方由**每个 @f32 调用模板自带**（与矩阵形态同理）。
+                # ⚠ 这里**不**按族选一个 oracle：f32 档的参照（MPFR 一次舍入到 f32）
+                #   与 f64 档的参照**不是同一个东西** ⇒ 配方必须逐入口绑定。
+                fam_levels: List[str] = []
+                for tpl in fam.calls:
+                    ft = parse_f32_template(tpl)
+                    if ft is None:
+                        build_errors.append("族 `%s` 的 oracle 声明为 f32 形态，"
+                                            "但调用模板 `%s` 不是 f32 形态"
+                                            % (fam.name, tpl))
+                        continue
+                    frec = ORACLE_RECIPES.get(ft.oracle_id)
+                    if frec is None:
+                        build_errors.append("族 `%s` 的 f32 入口 %s 引用了未登记的 "
+                                            "oracle 配方 `%s`"
+                                            % (fam.name, ft.func, ft.oracle_id))
+                        continue
+                    level, block = pick_oracle(ft.oracle_id, bool(mpfr["available"]))
+                    if level is None or block is None:
+                        build_errors.append("族 `%s` 的 f32 入口 %s 的 oracle `%s` "
+                                            "在本机没有可用实现（未跑不等于通过，"
+                                            "不许拿弱参照顶替）"
+                                            % (fam.name, ft.func, ft.oracle_id))
+                        continue
+                    if re.search(r"\by\b", ft.call) and not frec["y"]:
+                        build_errors.append("族 `%s` 的 f32 调用模板用到入参 y，但 "
+                                            "oracle 配方 `%s` 没给 y 的取值域"
+                                            % (fam.name, ft.oracle_id))
+                        continue
+                    fam_levels.append(level)
+                    entries.append(ProbeEntry(fam.name, ft.func, ft.call, block,
+                                              frec["x"], frec["y"], fam.levels,
+                                              _header_of(ft.func, all_funcs), KIND_F32))
+                if fam_levels:
+                    levels_by_family[fam.name] = "、".join(sorted(set(fam_levels)))
+                continue
             level, block = pick_oracle(fam.oracle, bool(mpfr["available"]))
             if level is None or block is None:
                 build_errors.append("族 `%s` 的 oracle `%s` 在本机没有可用实现"
@@ -2349,6 +2935,14 @@ def run_gate(root: str, registry_path: str,
                                         % (fam.name, tpl))
                     continue
                 func = m.group(1)
+                # ⚠ **f32 档入口不许用 f64 形态模板**（2026-11-15，W-R12-NC32）：
+                #   f32 入口的值出参是 `float*` ⇒ 用 f64 模板编译会失败（探针整族无样本）；
+                #   就算侥幸编过，也是"把 f32 入口喂成 double 再比" ⇒ 测的是 double 语义。
+                #   ⇒ 这里**按入口的公共声明**核对档位，不符即判红（不静默放行）。
+                violation = f32_form_violation(fam.name, tpl, func, all_funcs)
+                if violation is not None:
+                    build_errors.append(violation)
+                    continue
                 neg_block = block
                 if "%(call_neg)s" in block:
                     neg_block = block % {"call_neg": _rewrite_call(
@@ -2528,6 +3122,14 @@ def selftest(root: str) -> int:
       NC18 矩阵形态模板畸形 => 必须抛 ValueError
       NC19 非矩阵形态模板 => 返回 None
       NC23 函数指针 typedef 不得被抽成公共函数声明（2026-10-23 修的判据的锁）
+      NC24 公共声明的标量档位判定（float 出参 ⇒ f32 / double 出参 ⇒ f64 /
+           带数组入参 ⇒ 装不下）
+      NC25 f32 探针源码必须真的用 float 入参/出参（阳性：真的调 float 入口）
+      NC26 f32 oracle 配方走 mpfr_set_flt/mpfr_get_flt（f64 路径一字未改）
+      NC27 f32 端到端正例：参照正确 ⇒ 判绿（判据不是恒红）
+      NC28 f32 端到端反例：**故意写坏 f32 参照** ⇒ 判红（**防恒绿**）
+      NC29 f32 若走 double 语义度量 ⇒「≤ 1 ulp32」恒红（R11 的教训）
+      NC30 f64 形态模板指向 f32 档入口 ⇒ 判红（防用 double 语义冒充 f32）
     """
     cases: List[Tuple[str, str, bool, str]] = []
 
@@ -2777,6 +3379,87 @@ def selftest(root: str) -> int:
          [d.name for d in fp_decls] == ["XmTest_Real"],
          "实得 %r" % ([d.name for d in fp_decls],))
 
+    # ── NC24–NC30：f32 档的探针形态与判据（2026-11-15，W-R12-NC32）────────────
+    # 为什么必须单独锁这一组：f32 档的判据**极易恒绿** ——
+    #   ① 探针没真的调 float 入口（把 f32 入口喂成 double 再比）⇒ 测的是 double 语义；
+    #   ② ULP 口径用 double 语义（f32 的 ulp 比 f64 小 2^29 倍）⇒ 「≤ 1 ulp32」恒红；
+    #   ③ 参照与被测同源 ⇒ 自证；
+    # 三种失效**都表现为"门禁绿"** ⇒ 必须有**阳性 + 阴性**对照锁住。
+    with tempfile.TemporaryDirectory(prefix="xmath_numcheck_f32_") as f32tmp:
+        f32_inc = os.path.join(f32tmp, "include", "XMath")
+        _write_text(os.path.join(f32_inc, "TestF32.h"),
+                    "XmStatus XmTest_ExpF(float x, float* value, XmErrBound* err);\n"
+                    "XmStatus XmTest_Sqrt(double x, double* value, XmErrBound* err);\n"
+                    "XmStatus XmTest_Vec(const float* xs, float* value, XmErrBound* err);\n")
+        f32_decls = scan_public_functions(os.path.join(f32tmp, "include"), f32tmp)
+        kinds = {d.name: decl_scalar_kind(d) for d in f32_decls}
+        case("NC24", "公共声明的标量档位判定：float 出参 ⇒ f32；double 出参 ⇒ f64；"
+             "带数组入参 ⇒ 装不下（None）",
+             kinds.get("XmTest_ExpF") == KIND_F32
+             and kinds.get("XmTest_Sqrt") == KIND_F64
+             and kinds.get("XmTest_Vec") is None,
+             "实得 %r" % (kinds,))
+
+        # f32 探针源码自证：**真的生成 float 调用**（不是把 f32 入口喂成 double）
+        f32_entry = ProbeEntry("SelfTestF32", "XmTest_ExpF", "XmTest_ExpF(x, &v, &eb)",
+                                "float oracle_val = (float)exp((double)x);",
+                                (0.0, 4.0), None, (), "", KIND_F32)
+        f32_src = build_probe_source([f32_entry], False)
+        case("NC25", "f32 探针源码必须真的用 float 入参/出参（且不混进 f64 形态）",
+             ("float x = 0.0f;" in f32_src and "float v = 0.0f;" in f32_src
+              and "nm_emit_f32" in f32_src and "double v = 0.0;" not in f32_src
+              and "XmTest_ExpF(x, &v, &eb)" in f32_src),
+             "float x=%s；float v=%s；nm_emit_f32=%s；含 f64 形态=%s"
+             % ("float x = 0.0f;" in f32_src, "float v = 0.0f;" in f32_src,
+                "nm_emit_f32" in f32_src, "double v = 0.0;" in f32_src))
+
+        # oracle 侧：f32 走 mpfr_set_flt / mpfr_get_flt；f64 路径一字未改
+        f32_o1 = ORACLE_RECIPES["f32_exp"]["impl"][LEVEL_O1]
+        f64_o1 = ORACLE_RECIPES["ld_exp"]["impl"][LEVEL_O1]
+        case("NC26", "oracle 侧：f32 配方走 mpfr_set_flt/mpfr_get_flt；f64 配方仍是 set_d/get_d",
+             ("mpfr_set_flt" in f32_o1 and "mpfr_get_flt" in f32_o1
+              and "mpfr_set_d" not in f32_o1
+              and "mpfr_set_d" in f64_o1 and "mpfr_get_d" in f64_o1),
+             "f32 配方含 set_flt=%s、get_flt=%s；f64 配方含 set_d=%s、get_d=%s"
+             % ("mpfr_set_flt" in f32_o1, "mpfr_get_flt" in f32_o1,
+                "mpfr_set_d" in f64_o1, "mpfr_get_d" in f64_o1))
+
+        # NC27 端到端正例：参照正确 ⇒ 必须绿（证明判据不是恒红）
+        f32_ran, f32_ok, f32_detail = _selftest_f32_end_to_end(root, False)
+        if f32_ran:
+            case("NC27", "f32 端到端：参照正确 ⇒ 判据必须绿（判据不是恒红）",
+                 f32_ok, f32_detail)
+        else:
+            print("selftest NC27 SKIPPED: %s（未跑，不是通过）" % f32_detail)
+
+        # NC28 端到端反例：**故意写坏 f32 参照** ⇒ 必须判红（**防恒绿**）
+        f32_ran2, f32_ok2, f32_detail2 = _selftest_f32_end_to_end(root, True)
+        if f32_ran2:
+            case("NC28", "f32 端到端：故意把参照写坏 2 个 ulp32 ⇒ 门禁必须转红（防恒绿）",
+                 f32_ok2, f32_detail2)
+        else:
+            print("selftest NC28 SKIPPED: %s（未跑，不是通过）" % f32_detail2)
+
+        # NC29：f32 若走 double 语义度量 ⇒ 「≤ 1 ulp32」恒红（R11 的教训）
+        b_one = 0x3F800000          # 1.0f
+        b_next = 0x3F800001         # 1.0f 的下一个可表示 float（差 1 ulp32）
+        j32 = ulp_verdict_f32(b_one, b_next, 1.0)
+        j64 = ulp_verdict(_f32_bits_to_float(b_next), _f32_bits_to_float(b_one), 1.0)
+        case("NC29", "f32 档必须用 f32 口径：相差 1 ulp32 的两个值在 f64 口径下判红、"
+             "在 f32 口径下判绿（否则「≤ 1 ulp32」恒红）",
+             j32.verdict == "GREEN" and j64.verdict == "RED",
+             "f32 口径=%s（%s）；f64 口径=%s（%s）"
+             % (j32.verdict, j32.reason, j64.verdict, j64.reason))
+
+        # NC30：f64 形态模板指向 f32 档入口 ⇒ 必须判红（防"用 double 语义冒充 f32"）
+        vio = f32_form_violation("FamF32", "XmTest_ExpF(x, &v, &eb)",
+                              "XmTest_ExpF", f32_decls)
+        vio_ok = f32_form_violation("FamF64", "XmTest_Sqrt(x, &v, &eb)",
+                               "XmTest_Sqrt", f32_decls)
+        case("NC30", "f64 形态模板指向 f32 档入口 ⇒ 必须判红；指向 f64 入口 ⇒ 不得误报",
+             vio is not None and vio_ok is None,
+             "f32 入口的判红理由=%r；f64 入口的=%r" % (vio, vio_ok))
+
     failed = [c for c in cases if not c[2]]
     for cid, desc, ok, detail in cases:
         if not ok:
@@ -2836,6 +3519,69 @@ def _selftest_end_to_end(root: str) -> Tuple[bool, bool, str]:
             return True, False, "端到端没有解析出样本"
         return True, True, "样本 %d 个，最大相对误差 %.3e，最大 ULP 偏差 %.3e" \
             % (r.samples, r.max_rel, r.max_ulps)
+    finally:
+        _cleanup(tmpdir)
+
+
+def _selftest_f32_end_to_end(root: str, corrupt: bool) -> Tuple[bool, bool, str]:
+    """f32 档的端到端自测（用本地 stub，不链接被测库）。
+
+    corrupt=False ⇒ 参照正确 ⇒ 判据必须**绿**；
+    corrupt=True  ⇒ **故意把参照写坏 2 个 ulp32** ⇒ 判据必须**红**。
+
+    为什么必须有这一条（本波最重要的一条自测）：f32 档的判据**极易恒绿** ——
+    探针若没真的调 float 入口、或参照与被测同源、或 ULP 口径用错，都会表现为
+    「门禁绿」⇒ **没有阴性对照就抓不住**（防恒绿是硬要求）。
+    """
+    compiler = detect_compiler()
+    if compiler is None:
+        return False, False, "本机没有可用的 C++ 编译器（c++/g++/clang++/cl 均不可用）"
+    include_dir = os.path.join(root, "include")
+    if not os.path.isdir(include_dir):
+        return False, False, "找不到 include/ 目录（仓库根不对？）"
+    stub = ("static XmStatus XmTest_ExpF(float x, float* value, XmErrBound* err)\n"
+            "{\n"
+            "    *value = (float)exp((double)x);\n"
+            "    err->abs = 0.0;\n"
+            "    err->rel = 0.0;\n"
+            "    return XM_OK;\n"
+            "}\n")
+    oracle = "float oracle_val = (float)exp((double)x);"
+    if corrupt:
+        # 故意写坏参照：把 oracle 朝 +∞ 推 **2 个 ulp32**
+        # （std::nextafter 对 float 有重载 ⇒ 逐次推进一格 ⇒ 距离恰为 2 ulp32）
+        # ⇒ 若判据真的在比，ULP32 距离 = 2 > 1 ⇒ **必须判红**。
+        oracle += ("\n        oracle_val = std::nextafter(oracle_val, 1.0e30f);"
+                   "\n        oracle_val = std::nextafter(oracle_val, 1.0e30f);")
+    entry = ProbeEntry("SelfTestF32", "XmTest_ExpF", "XmTest_ExpF(x, &v, &eb)",
+                       oracle, (0.0, 4.0), None, (), "", KIND_F32)
+    tmpdir = tempfile.mkdtemp(prefix="xmath_numcheck_f32_e2e_")
+    try:
+        src_path = os.path.join(tmpdir, "probe.cpp")
+        bin_path = os.path.join(tmpdir, "probe")
+        _write_text(src_path, build_probe_source([entry], False, stub))
+        ok, out = compile_probe(src_path, bin_path, include_dir, compiler, [], {}, False)
+        if not ok:
+            return True, False, "探针编译失败：%s" % out.strip()[:400]
+        rc, run_out = _run([bin_path], timeout=120)
+        if rc is None:
+            return True, False, "探针无法运行"
+        samples, failures, convs, problems = parse_probe_output(run_out)
+        if problems:
+            return True, False, "探针输出解析问题：%s" % problems[0]
+        if not samples:
+            return True, False, "端到端没有解析出样本"
+        if any(s.kind != KIND_F32 for s in samples):
+            return True, False, "样本没有走 f32 档（kind 不是 f32 ⇒ 口径错了）"
+        fam = Family("SelfTestF32", STATUS_IMPLEMENTED, ("XmTest_ExpF*",), "f32",
+                     ("@f32:f32_exp:XmTest_ExpF(x, &v, &eb)",), ("XmTest_ExpF",), (),
+                     1.1920928955078125e-07, 1.0, 0.0, 1.0,
+                     None, None, (), "端到端自测族（f32 档）", 1)
+        r = evaluate_family(fam, LEVEL_O2, samples, failures, convs)
+        want = "RED" if corrupt else "GREEN"
+        return True, (r.verdict == want), \
+            ("期望 %s，实得 %s；样本 %d；最大 ULP32 = %.0f；%s"
+             % (want, r.verdict, r.samples, r.max_ulps, "；".join(r.notes)))
     finally:
         _cleanup(tmpdir)
 
