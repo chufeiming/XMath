@@ -40,6 +40,13 @@
  *      `ArkImex.cpp`（与 R6 的 DOP853 同构）⇒ 本文件的 RK45 循环**一字未改**
  *      ⇒ 既有行为逐位不变；三条路径的失败语义一致（除 XM_OVERFLOW 写需求数外，
  *      其余失败一律不写出参）。
+ *
+ *      **R8 任何「调用方可控的 n」判红都必须排在读调用方缓冲之前**：本入口在
+ *      校验阶段会读调用方的初值缓冲（`opt->y0[0..n)`，查 NaN）⇒ 若 n 超出该
+ *      路径的上界，**先判红、再扫描**才有意义（否则一次虚报的 n 就会把调用方
+ *      的缓冲越界读一遍）。三条路径各有自己的上界：共用的 **7n** 上界
+ *      （`XM_NUMERIC_MAX_WORK_ELEMS / 7`）与 ARK/IMEX 专属的 **n** 上界
+ *      （`XM_NUMERIC_MAX_NODES`）⇒ **两处判红都必须在扫描之前**。
  *------------------------------------------------------------------------------
  *  依赖:   numeric/ode、numeric/internal/XmI_Numeric.h
  *  导出:   XmNumeric_SolveOde、XmNumeric_OdeDense、XmNumeric_OdeResultFree
@@ -66,6 +73,11 @@
  *                      路径接受**（另两条显式非刚性路径照旧拒绝）；ARK/IMEX 另有
  *                      n ≤ XM_NUMERIC_MAX_NODES 的判红（O(n²) 工作区）；
  *                      **RK45 与 DOP853 两条循环一字未改** ⇒ 既有行为逐位不变
+ *      2026-11-15  rev7  R12 收口期：ARK/IMEX 的 **n ≤ XM_NUMERIC_MAX_NODES
+ *                      判红前移到 O(n) 的 NaN 扫描之前**（rev4 的同一条不变量
+ *                      在 ARK 路径上被 rev6 破掉）⇒ 修 ASan 抓出的**越界读**
+ *                      （`stack-buffer-overflow` @ NaN 扫描处；见 26 篇 A-240）；
+ *                      **可观察行为零变化**（与扫描同一个 `XM_BAD_PARAM`）
  *============================================================================*/
 
 #include "XMath/Numeric/Ode.h"
@@ -146,6 +158,20 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
     if (n > (XM_NUMERIC_MAX_WORK_ELEMS / 7)) {
         return XM_BAD_PARAM;
     }
+    /* ARK/IMEX 路径的层内工作区是 **O(n²)**（矩阵 (I − hγJ) 就地 LU）⇒ 另有
+     * n ≤ XM_NUMERIC_MAX_NODES 的判红（28 篇 D-45 ①「有界分配」：上界先判红 ⇒
+     * 分配量有可证上界 ⇒ 分配失败被限制在有界的小额申请上）。
+     * ⚠ **必须排在下面那次 O(n) 的 NaN 扫描之前**：ARK/IMEX 的上界
+     *   （1024）比共用的 7n 上界（149 796）**严格更小** ⇒ 若本判红排在扫描之后，
+     *   一个虚报的 n（n = 上界 + 1）会先把调用方的初值缓冲扫一遍 ⇒ **越界读**
+     *   （ASan 实测抓到 `stack-buffer-overflow`，R12 收口期；见 26 篇 A-240）。
+     * ⚠ **可观察行为零变化**：本判红与 NaN 扫描**返回同一个 `XM_BAD_PARAM`** ⇒
+     *   错误码、写出参口径（22 篇 §3.1）逐项不变；且判据只看 `method`（ARK/IMEX
+     *   专属）⇒ 非 ARK 路径的判红顺序与错误码**逐项不变**。 */
+    if ((opt->method == static_cast<uint8_t>(XM_ODE_ARK_IMEX)) &&
+        (n > XM_NUMERIC_MAX_NODES)) {
+        return XM_BAD_PARAM;
+    }
     for (int64_t i = 0; i < n; ++i) {
         if (Xm_IsNaN(opt->y0[i])) {
             return XM_BAD_PARAM;
@@ -165,13 +191,6 @@ XmStatus XmNumeric_SolveOde(const XmOdeOptions* opt, XmOdeResult* result, XmOdeS
     if ((opt->stiffHint != 0) &&
         (opt->method != static_cast<uint8_t>(XM_ODE_ARK_IMEX))) {
         return XM_UNSUPPORTED;
-    }
-    /* ARK/IMEX 路径的层内工作区是 **O(n²)**（矩阵 (I − hγJ) 就地 LU）⇒ 另有
-     * n ≤ XM_NUMERIC_MAX_NODES 的判红（28 篇 D-45 ①「有界分配」：上界先判红 ⇒
-     * 分配量有可证上界 ⇒ 分配失败被限制在有界的小额申请上）。 */
-    if ((opt->method == static_cast<uint8_t>(XM_ODE_ARK_IMEX)) &&
-        (n > XM_NUMERIC_MAX_NODES)) {
-        return XM_BAD_PARAM;
     }
     if ((result->y == nullptr) || (result->yCap < n)) {
         result->n = n;  /* XM_OVERFLOW：写需求数，调用方扩容后重试 */
