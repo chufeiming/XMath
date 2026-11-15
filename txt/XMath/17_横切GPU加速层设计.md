@@ -404,7 +404,7 @@ XmStatus XmGpu_BatchApply(const XmGpuPolicy* policy, const double* in, int64_t c
 | 能力 | 落点 | 实测读数 |
 |---|---|---|
 | 能力探测（**假阳性防线**） | `XmGpu_Capabilities` / `XmGpu_DeviceCount` / `XmGpu_DeviceInfo` | 无 GPU 构型下 `hasGpuBackend == 0`、`deviceCount == 0`、后端位掩码只含 CPU 参考后端位（**在册断言**）|
-| 上下文生命周期（显式创建 / 销毁） | `XmGpu_ContextCreate` / `XmGpu_ContextDestroy` | 默认设备上下文创建成功；点名不存在的设备 ⇒ `XM_UNSUPPORTED`（**不回退**）|
+| 上下文生命周期（显式创建 / 销毁） | `XmGpu_ContextCreate` / `XmGpu_ContextDestroy` | 默认设备上下文创建成功；点名不存在的设备 ⇒ `XM_UNSUPPORTED`（**不回退**）；句柄分配失败 ⇒ `XM_OOM`（**头已登记**，失败**不写** `out`）|
 | 精度自检（查**实际生效**模式） | `XmGpu_PrecisionStatus` | CPU 参考后端：`effective == FULL`、`mantissaBits == 53`、`verified == 1` |
 | 归约核（sum / min / max / norm2 / mean） | `XmGpu_Reduce*` | 三种结合序均与**独立朴素参照**（`long double` 累加）对拍通过；偏差落在**自报误差界**之内 |
 | 批处理核（两段式容量契约） | `XmGpu_BatchAskCapacity` / `XmGpu_BatchApply` | 容量不足 ⇒ `XM_OVERFLOW` 且**写出需求数**（E1）|
@@ -414,6 +414,12 @@ XmStatus XmGpu_BatchApply(const XmGpuPolicy* policy, const double* in, int64_t c
 - **断言口径**：套件 `Gpu`（`tests/Unit/Gpu/TestGpu.cpp`）**在册断言 470 条、失败 0 条**
   （合入前用**独立 harness** 编译并运行**同一个 TU**——`tests/CMakeLists.txt` 与
   `tests/Unit/Main.cpp` 是**负责人的中心登记表**，组员不碰 ⇒ 登记动作见交卷报告 §6）。
+- **归约核按「是否做算术」拆成两个核**：`XmGpu_ReduceCore`（sum / norm2 / mean —— **做算术**
+  ⇒ 上溢时 `XM_NUMERIC`）与 `XmGpu_ReduceExtremumCore`（min / max —— **只挑一个已有的输入值**
+  ⇒ 误差恒 0、`XM_CERT_EXACT`、**永不可达 `XM_NUMERIC`**）。⇒ 公共头**只**给算术族登记
+  `XM_NUMERIC`：**登记一个到不了的码 = 谎报可达性**（retvallist 反向判据：登记的码集必须
+  与实现可达集一致）。拆核是让这条成立的**唯一**办法——静态分析按**函数名**解析被调函数并
+  取码集**并集**，共用一个核 ⇒ 核内所有码会被传播给每个公共入口。
 - **构建口径**：`cmake --preset dev`（GCC 15.2.0 / CMake 4.2.3），**并发上限 `-j 2`**
   （本机为多项目共用机）；`xmath_gpu` 目标 **warning 0**（`-Werror`）。
 
