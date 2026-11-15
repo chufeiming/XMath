@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   TestLinalgCholesky.cpp
  *  模块:   tests/Unit/Linalg（分解正确性）
- *  职责:   Cholesky 三形态的验收锚点 6–7：LLT 残差、Bunch–Kaufman 块枢轴、
+ *  职责:   Cholesky 三形态的验收锚点 6–7、54：LLT 残差、Bunch–Kaufman 块枢轴、
  *          非对称/非正定的失败语义可区分
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
@@ -17,15 +17,28 @@
  *
  *      **失败语义必须可区分**：非对称（不在定义域内）⇒ XM_DOMAIN；参数错 ⇒
  *      XM_BAD_PARAM。两者混用会让调用方无法区分"数据不对"与"用法不对"。
+ *
+ *      **锚点 54：Bunch–Kaufman 的零枢轴 ⇒ XM_SINGULAR（精确奇异）**：零主元
+ *      **且无 2×2 块枢轴可兜** ⇒ 该矩阵精确奇异（det = 0）⇒ 报 `XM_SINGULAR`；
+ *      **不得**报 `XM_DOMAIN`（那是「输入不在本形态的定义域内」：LLT / LDLT 的
+ *      非正定与对称性校验超差）⇒ ⇒ **同一矩阵**走 LLT / LDLT 得 `XM_DOMAIN`、
+ *      走 BK 得 `XM_SINGULAR`，**两个码可区分**（07 篇 §5、§6 锚点 54）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Case.h、Unit/Linalg/LinalgTestUtil.h、
  *          Linalg 公共头
  *  导出:   XmTest_LinalgCholesky_Run
  *  不变量: 本套件全绿 ⇒ LLT 残差在界内、LDLT/BK 满足 A = L·D·Lᵀ、BK 确实用了
- *          2×2 块枢轴、非对称与非正定的失败码可区分
+ *          2×2 块枢轴、非对称与非正定的失败码可区分、精确奇异矩阵在 BK 路径上返回
+ *          XM_SINGULAR（与 LLT / LDLT 的 XM_DOMAIN 可区分）且失败不写出参
  *  线程:   单线程
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev3  ★ **新增锚点 54（D-125 裁定）**：Bunch–Kaufman 的零枢轴
+ *                      ⇒ `XM_SINGULAR`（精确奇异，det = 0）的两条互补样本；
+ *                      **反向断言**：同一矩阵走 LLT / LDLT ⇒ `XM_DOMAIN` ⇒ 两码
+ *                      可区分；失败路径**一个出参都不写**（哨兵值位模式守值）。
+ *                      ★ **只增断言**：公共面签名 / 结构体布局 / 数值行为**一字未动**
+ *                      ⇒ ABI 零漂移。
  *      2026-10-25  rev2  新增「Cholesky 容量查询」的负路径与两段式衔接断言块：
  *                      a / q 为空、非方阵 ⇒ 坏参数；n = 1024 超范围 ⇒ 不支持；
  *                      失败不写出参（查询结构保持哨兵值）；q 报出的尺寸与工作区
@@ -42,6 +55,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 #include "Framework/Assert.h"
 #include "Framework/Case.h"
@@ -101,6 +115,17 @@ double MaxAbsDiff(const double* a, const double* b, int64_t count)
     return worst;
 }
 
+/// 两个 double 的**位模式**是否相同（位精确判准）
+/// @note **为什么不用浮点 `==`**：22 篇禁把浮点相等当逻辑判断 ⇒ 哨兵比对改走
+///       位模式比较（与 Contract 套件同款口径）。
+bool SameBits(double a, double b)
+{
+    uint64_t x = 0;
+    uint64_t y = 0;
+    std::memcpy(&x, &a, sizeof x);
+    std::memcpy(&y, &b, sizeof y);
+    return x == y;
+}
 } /* namespace */
 
 int XmTest_LinalgCholesky_Run(void)
@@ -303,5 +328,107 @@ int XmTest_LinalgCholesky_Run(void)
                  "Cholesky 容量查询：按 q 报出的工作区与尺寸被 CholLlt 真实消费");
     }
 
+    /* ── 锚点 54（D-125）：Bunch–Kaufman 的零枢轴 ⇒ XM_SINGULAR（矩阵精确奇异）──
+     * **契约出处**：Cholesky.h 的 `XmLinalg_CholBunchKaufman` 的 `@retval XM_SINGULAR`
+     *   （「1×1 枢轴恰为 0 且无 2×2 块枢轴可兜 ⇒ 该矩阵精确奇异（det = 0）」）
+     *   ＋ 07 篇 §5 失败语义表 ＋ §6 锚点 54。
+     * **为什么必须直接断言**：若零枢轴被报成 `XM_DOMAIN`，调用方就无法区分
+     *   「输入不在本形态的定义域内」（LLT / LDLT 的非正定、对称性校验超差）与
+     *   「矩阵真的奇异」⇒ 两个码必须可区分；更糟的是报成 `XM_OK`（把奇异矩阵
+     *   伪装成分解成功）。
+     * **样本怎么造**（两条互补路径，各自钉住「无 2×2 块可兜」的两种成因）：
+     *   ① `A = [[1,0],[0,0]]`：末位 1×1 枢轴恰为 0，**后面没有行** ⇒ 连 2×2 块的
+     *      机会都没有 ⇒ 奇异。
+     *   ② `A = [[0,0],[0,1]]`：首个 1×1 枢轴恰为 0 ⇒ 实现先试 2×2 块，但该块
+     *      det 也为 0（**退化**）⇒ 退回 1×1 步 ⇒ 仍是零枢轴 ⇒ 奇异。
+     *   （对照锚点 7 的 `[[0,1],[1,1]]`：首个枢轴也为 0，但 2×2 块 det ≠ 0 ⇒
+     *     **非奇异** ⇒ `XM_OK` ⇒ 三者合起来钉住「零枢轴 ⇒ 奇异性取决于能否兜住」。）
+     * **反向断言**：同一矩阵走 LLT / LDLT ⇒ `XM_DOMAIN`（非正定）⇒ 两个失败码
+     *   可区分；且失败路径**一个出参都不写**（结果缓冲与结果结构保持哨兵值，
+     *   位模式比对；22 篇 §3.1）。 */
+    {
+        /* ① 末位零枢轴：后面没有行 ⇒ 无 2×2 块可兜 ⇒ 精确奇异 */
+        double sing[4] = {1.0, 0.0, 0.0, 0.0};   /* det = 0 */
+        double lBuf[4];
+        double dBuf[4];
+        for (int64_t i = 0; i < 4; ++i) {
+            lBuf[i] = lt::kSentinel;
+            dBuf[i] = lt::kSentinel;
+        }
+        XmMatrixView sv;
+        XmLinalg_MakeRowMajorView(sing, 2, 2, &sv);
+        XmMatrixView lv;
+        XmLinalg_MakeRowMajorView(lBuf, 2, 2, &lv);
+        XmMatrixView dv;
+        XmLinalg_MakeRowMajorView(dBuf, 2, 2, &dv);
+        XmLinalgCholResult res = {};
+        res.l = lv;
+        res.d = dv;
+        res.blockCount = -7;
+        res.twoByTwoBlocks = -7;
+        res.err.abs = lt::kSentinel;
+        res.err.rel = lt::kSentinel;
+        res.cert = XM_CERT_EXACT;
+        double work[1024];
+        const XmStatus stBk = XmLinalg_CholBunchKaufman(&sv, &opts, work, &res);
+        c.Status(stBk, XM_SINGULAR,
+                 "锚点 54：精确奇异矩阵的 Bunch–Kaufman 返回 XM_SINGULAR");
+        c.Check(stBk != XM_OK, "锚点 54：奇异矩阵不得返回 XM_OK（不得伪装成分解成功）");
+        c.Check(stBk != XM_DOMAIN,
+                "锚点 54：奇异矩阵不得返回 XM_DOMAIN（与定义域错误可区分）");
+        c.Check(SameBits(lBuf[0], lt::kSentinel) && SameBits(lBuf[1], lt::kSentinel) &&
+                        SameBits(lBuf[2], lt::kSentinel) && SameBits(lBuf[3], lt::kSentinel),
+                "锚点 54：BK 失败不写 L 因子缓冲（哨兵值位模式守值）");
+        c.Check(SameBits(dBuf[0], lt::kSentinel) && SameBits(dBuf[1], lt::kSentinel) &&
+                        SameBits(dBuf[2], lt::kSentinel) && SameBits(dBuf[3], lt::kSentinel),
+                "锚点 54：BK 失败不写 D 因子缓冲（哨兵值位模式守值）");
+        c.Check((res.blockCount == -7) && (res.twoByTwoBlocks == -7),
+                "锚点 54：BK 失败不写块计数（保持调用方原值）");
+        c.Check(SameBits(res.err.abs, lt::kSentinel) && SameBits(res.err.rel, lt::kSentinel),
+                "锚点 54：BK 失败不写误差界（哨兵值位模式守值）");
+        c.Check(res.cert == XM_CERT_EXACT,
+                "锚点 54：BK 失败不写可判定性字段（保持调用方原值）");
+        /* 反向断言：同一矩阵走 LLT / LDLT ⇒ XM_DOMAIN（非正定）⇒ 两个码可区分 */
+        XmLinalgCholResult resLlt = {};
+        resLlt.l = lv;
+        resLlt.err.abs = lt::kSentinel;
+        const XmStatus stLlt = XmLinalg_CholLlt(&sv, &opts, work, &resLlt);
+        c.Status(stLlt, XM_DOMAIN, "锚点 54（反向）：同一奇异矩阵的 LLT 返回 XM_DOMAIN");
+        XmLinalgCholResult resLdl = {};
+        resLdl.l = lv;
+        resLdl.d = dv;
+        const XmStatus stLdl = XmLinalg_CholLdl(&sv, &opts, work, &resLdl);
+        c.Status(stLdl, XM_DOMAIN, "锚点 54（反向）：同一奇异矩阵的 LDLT 返回 XM_DOMAIN");
+        c.Check((stBk != stLlt) && (stBk != stLdl),
+                "锚点 54（反向）：XM_SINGULAR 与 XM_DOMAIN 两个失败码可区分");
+    }
+    {
+        /* ② 首个零枢轴：2×2 块退化（det = 0）⇒ 退回 1×1 步 ⇒ 仍为零枢轴 ⇒ 奇异 */
+        double sing[4] = {0.0, 0.0, 0.0, 1.0};   /* det = 0 */
+        double lBuf[4];
+        double dBuf[4];
+        for (int64_t i = 0; i < 4; ++i) {
+            lBuf[i] = lt::kSentinel;
+            dBuf[i] = lt::kSentinel;
+        }
+        XmMatrixView sv;
+        XmLinalg_MakeRowMajorView(sing, 2, 2, &sv);
+        XmMatrixView lv;
+        XmLinalg_MakeRowMajorView(lBuf, 2, 2, &lv);
+        XmMatrixView dv;
+        XmLinalg_MakeRowMajorView(dBuf, 2, 2, &dv);
+        XmLinalgCholResult res = {};
+        res.l = lv;
+        res.d = dv;
+        res.err.abs = lt::kSentinel;
+        res.err.rel = lt::kSentinel;
+        double work[1024];
+        const XmStatus stBk = XmLinalg_CholBunchKaufman(&sv, &opts, work, &res);
+        c.Status(stBk, XM_SINGULAR,
+                 "锚点 54：2×2 块退化后的零枢轴 ⇒ Bunch–Kaufman 返回 XM_SINGULAR");
+        c.Check(SameBits(lBuf[0], lt::kSentinel) && SameBits(lBuf[1], lt::kSentinel) &&
+                        SameBits(lBuf[2], lt::kSentinel) && SameBits(lBuf[3], lt::kSentinel),
+                "锚点 54：BK 失败不写 L 因子缓冲（哨兵值位模式守值，退化样本）");
+    }
     return c.Report("LinalgCholesky");
 }
