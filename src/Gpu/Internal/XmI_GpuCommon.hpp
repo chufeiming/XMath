@@ -21,6 +21,14 @@
  *      **R3 误差界的量纲来源只有一个**：`Σ|x_i|` 的**上界**由**补偿求和**给出并按
  *      `/(1−γ_c)` 取上界（浮点累加可能**低于**真值 ⇒ 直接拿累加结果当上界会得到一个
  *      **偏小**的界 ⇒ 那就不是上界，03 篇 §3.1）。
+ *
+ *      **R4 读调用方的枚举字段必须走「整型视图」**：本层承诺「策略字段非法 ⇒
+ *      `XM_BAD_PARAM`」（17 篇 §4）⇒ 库**必须能读出**调用方塞进来的脏枚举值；
+ *      但**读一个取值域外的枚举值本身就是未定义行为**（枚举对象的值必须是其某个
+ *      枚举子的值）⇒ 消毒器（`-fsanitize=undefined` 的 `enum` 检查）会报
+ *      「load of value 99, which is not a valid value」⇒ 本头提供 `EnumRaw`：
+ *      用 `memcpy` 把**字节**搬进整型 ⇒ **不产生枚举类型的 load** ⇒ 既读得到
+ *      脏值，又能判红，且不触发 UB 诊断。
  *------------------------------------------------------------------------------
  *  依赖:   gpu/device（公共契约面）、core/precision（Xm_IsNaN、Xm_IsInf）、core/status
  *  导出:   xm::gpu::UnitRoundoff、xm::gpu::GammaK、xm::gpu::GammaComp、
@@ -29,7 +37,7 @@
  *          xm::gpu::PolicyFieldsOk、xm::gpu::EffectiveBatchSize、xm::gpu::TreeDepth、
  *          xm::gpu::OrderGamma、xm::gpu::SumSequential、xm::gpu::SumTree、
  *          xm::gpu::SumCompensated、xm::gpu::MinOf、xm::gpu::MaxOf、xm::gpu::AbsSumBound、
- *          xm::gpu::SqSumBound
+ *          xm::gpu::SqSumBound、xm::gpu::EnumRaw
  *  不变量: ① GammaK(k) 随 k 单调递增；`k·u >= 1/2` 时返回 +inf（因子不可用）；
  *          ② SumTree 的结合序**只由** count 决定（与输入值无关）；
  *          ③ AbsSumBound / SqSumBound 返回的值**不小于**对应的精确和
@@ -37,6 +45,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-25  rev1  初版（W-GPU：横切-G 层内私有工具首批）
+ *      2026-11-15  rev2  新增 `EnumRaw`（整型视图读枚举字段）⇒ `PolicyFieldsOk`
+ *                   改走整型视图 ⇒ 修 UBSan 抓出的**枚举越界 load**
+ *                   （调用方塞脏枚举值时，枚举类型的 load 本身是 UB）
  *============================================================================*/
 #ifndef XMATH_GPU_INTERNAL_XMI_GPUCOMMON_H
 #define XMATH_GPU_INTERNAL_XMI_GPUCOMMON_H
@@ -51,6 +62,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 上下文的**私有布局**（只在层内可见；公共面只见**不透明句柄**）
@@ -195,9 +207,36 @@ inline XmGpuPolicy DefaultPolicy()
     return p;
 }
 
+/// **整型视图**读一个枚举字段（读**字节**，**不**做枚举类型的 load）
+/// @param[in] field 枚举字段的地址（非空）
+/// @return 该字段的底层整型取值（**不判**是否落在枚举的取值域内 ⇒ 调用方自己判红）
+/// @note ★ **为什么需要它**：本层承诺「策略字段非法 ⇒ `XM_BAD_PARAM`」（17 篇 §4）
+///   ⇒ 库**必须能读出**调用方塞进来的脏枚举值；但**读一个取值域外的枚举值
+///   本身就是未定义行为**（枚举对象的值必须是其某个枚举子的值）⇒ 消毒器
+///   （`-fsanitize=undefined` 的 `enum` 检查）会报「load of value 99, which is
+///   not a valid value for type 'XmGpuReduceOrder'」⇒ 改用 `memcpy` 把**字节**
+///   搬进整型 ⇒ **不产生枚举类型的 load** ⇒ 既读得到脏值，又能判红，且不触发
+///   UB 诊断（R12 收口期实测抓到，见 26 篇 A-240）。
+/// @note **不用 `static_cast`**：`static_cast` 一个越界整数到枚举类型**本身
+///   就是 UB**（与 `memcpy` 的字节搬运不是一回事）。
+template <typename EnumT>
+inline std::underlying_type_t<EnumT> EnumRaw(const EnumT* field)
+{
+    static_assert(std::is_enum<EnumT>::value, "EnumRaw 只接受枚举类型");
+    using Raw = std::underlying_type_t<EnumT>;
+    static_assert(sizeof(Raw) == sizeof(EnumT), "枚举对象与其底层整型必须等宽");
+    Raw raw{};
+    std::memcpy(&raw, field, sizeof raw);
+    return raw;
+}
+
 /// 策略字段的合法性（**不含** `structSize` 与空指针判定，那两项由调用方做）
 /// @param[in] p 策略（已判非空）
 /// @return true = 字段合法
+/// @note ⚠ **两个枚举字段走整型视图读**（`EnumRaw`）：调用方可能塞了取值域外的
+///   值，而本层的承诺正是「策略字段非法 ⇒ `XM_BAD_PARAM`」（17 篇 §4）⇒ 必须
+///   **能安全读出脏值**；直接用枚举类型读它**本身就是 UB**（UBSan `enum` 检查
+///   会报「load of value 99」⇒ R12 收口期实测抓到）。
 inline bool PolicyFieldsOk(const XmGpuPolicy* p)
 {
     if (p->deviceIndex < -1) {
@@ -206,13 +245,16 @@ inline bool PolicyFieldsOk(const XmGpuPolicy* p)
     if (p->batchSize < 0) {
         return false;
     }
-    if ((p->determinism != XM_GPU_DET_NONE) && (p->determinism != XM_GPU_DET_REPRODUCIBLE) &&
-        (p->determinism != XM_GPU_DET_VERIFIED)) {
+    const int64_t det = static_cast<int64_t>(EnumRaw(&p->determinism));
+    if ((det != static_cast<int64_t>(XM_GPU_DET_NONE)) &&
+        (det != static_cast<int64_t>(XM_GPU_DET_REPRODUCIBLE)) &&
+        (det != static_cast<int64_t>(XM_GPU_DET_VERIFIED))) {
         return false;
     }
-    if ((p->reduceOrder != XM_GPU_REDUCE_TREE) &&
-        (p->reduceOrder != XM_GPU_REDUCE_SEQUENTIAL) &&
-        (p->reduceOrder != XM_GPU_REDUCE_COMPENSATED)) {
+    const int64_t ord = static_cast<int64_t>(EnumRaw(&p->reduceOrder));
+    if ((ord != static_cast<int64_t>(XM_GPU_REDUCE_TREE)) &&
+        (ord != static_cast<int64_t>(XM_GPU_REDUCE_SEQUENTIAL)) &&
+        (ord != static_cast<int64_t>(XM_GPU_REDUCE_COMPENSATED))) {
         return false;
     }
     return true;
