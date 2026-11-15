@@ -98,6 +98,7 @@
 
 #include "Arith/Internal/ArithNum.hpp"
 #include "Arith/Internal/BigRealCore.hpp"
+#include "Arith/Internal/BigRealMpfr.hpp"
 #include "Arith/Internal/Types.hpp"
 
 namespace {
@@ -323,12 +324,430 @@ double AssembleDouble(const XmBigIntRep* mag, int64_t exp2, int8_t sign)
     return std::bit_cast<double>(bits);
 }
 
+
+#if XM_HAVE_MPFR
+
+/// MPFR 路径的产出初始化（避免逐字段重复；**degraded 恒 0**：与回退路径一致）
+void InitMpfrResult(xm::arith::XmI_MpfrResult* r, int32_t prec, int8_t rnd)
+{
+    r->rep.sign = 0;
+    r->rep.prec = prec;
+    r->rep.exp2 = 0;
+    r->rep.limbs = nullptr;
+    r->rep.rnd = rnd;
+    r->rep.degraded = 0;
+    r->exact = false;
+    r->absBound = 0.0;
+}
+
+/// 把 MPFR 后端的产出**接管**进实数句柄（就地；所有权转移）
+void StoreMpfr(XmBigReal v, const xm::arith::XmI_MpfrResult* r)
+{
+    XmBigRealOpaque* handle = static_cast<XmBigRealOpaque*>(v);
+    if (handle->rep.limbs != nullptr) {
+        XmMem_Free(handle->rep.limbs);
+    }
+    handle->rep.sign = r->rep.sign;
+    handle->rep.prec = r->rep.prec;
+    handle->rep.exp2 = r->rep.exp2;
+    handle->rep.limbs = r->rep.limbs;
+    handle->rep.rnd = r->rep.rnd;
+}
+
+/// 实数 → f64（MPFR 路径：正确舍入到 53 位 ⇒ 组装 double）
+XmStatus MpfrToDouble(const XmBigReal v, XmRnd rnd, double* out, XmErrBound* err)
+{
+    if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    const XmBigRealRep* rep = &static_cast<XmBigRealOpaque*>(v)->rep;
+    if (rep->sign == 0) {
+        *out = 0.0;
+        WriteErr(err, rep->degraded != 0, true, 0.0);
+        return XM_OK;
+    }
+    /* 值域外：上溢 / 次正规区间（与回退路径同口径，R6） */
+    if (rep->exp2 > (kXmConvertDoubleMaxExp + 1)) {
+        return XM_DOMAIN;
+    }
+    if (rep->exp2 < (kXmConvertDoubleMinExp + 1)) {
+        return XM_DOMAIN;
+    }
+    xm::arith::XmI_MpfrResult r53;
+    InitMpfrResult(&r53, kXmConvertDoubleDigits, static_cast<int8_t>(rnd));
+    XmStatus st = xm::arith::XmI_MpfrReround(rep, kXmConvertDoubleDigits,
+                                              static_cast<int32_t>(rnd), &r53);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    /* 舍入后的指数仍可能越界（进位）⇒ 再判一次 */
+    if ((r53.rep.exp2 > (kXmConvertDoubleMaxExp + 1)) ||
+        (r53.rep.exp2 < (kXmConvertDoubleMinExp + 1))) {
+        XmMem_Free(r53.rep.limbs);
+        r53.rep.limbs = nullptr;
+        return XM_DOMAIN;
+    }
+    XmBigIntRep m53;
+    m53.sign = 1;
+    m53.nlimbs = xm::arith::XmI_BigRealWords(kXmConvertDoubleDigits);
+    m53.limbs = r53.rep.limbs;
+    *out = AssembleDouble(&m53, r53.rep.exp2, r53.rep.sign);
+    double absBound = 0.0;
+    if (!r53.exact) {
+        const double ulp = xm::arith::XmI_Pow2Int(
+            r53.rep.exp2 - static_cast<int64_t>(kXmConvertDoubleDigits));
+        absBound = xm::arith::XmI_RoundFactor(rnd) * ulp;
+    }
+    XmMem_Free(r53.rep.limbs);
+    r53.rep.limbs = nullptr;
+    WriteErr(err, rep->degraded != 0, r53.exact, absBound);
+    return XM_OK;
+}
+
+/// f64 → 实数（MPFR 路径：double 精确装载 ⇒ 按目标精度舍入）
+XmStatus MpfrSetFromDouble(XmBigReal v, double x, XmRnd rnd, XmErrBound* err)
+{
+    if ((v == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    if (Xm_IsNaN(x)) {
+        return XM_BAD_PARAM; /* NaN 入参判坏参数（03 篇 §5.1） */
+    }
+    if (!Xm_IsFinite(x)) {
+        return XM_DOMAIN; /* ±Inf：值域外 */
+    }
+    const XmBigRealOpaque* handle = static_cast<XmBigRealOpaque*>(v);
+    const int32_t prec = handle->rep.prec;
+    xm::arith::XmI_MpfrResult r;
+    InitMpfrResult(&r, prec, static_cast<int8_t>(rnd));
+    const XmStatus st = xm::arith::XmI_MpfrFromDouble(x, prec, static_cast<int32_t>(rnd), &r);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    StoreMpfr(v, &r);
+    WriteErr(err, handle->rep.degraded != 0, r.exact, r.absBound);
+    return XM_OK;
+}
+
+/// 整数 → 实数（MPFR 路径）
+XmStatus MpfrSetFromBigInt(XmBigReal v, const XmBigInt src, XmRnd rnd, XmErrBound* err)
+{
+    if ((v == nullptr) || (src == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    const XmBigRealOpaque* handle = static_cast<XmBigRealOpaque*>(v);
+    const int32_t prec = handle->rep.prec;
+    const XmBigIntRep* srep = &static_cast<XmBigIntOpaque*>(src)->rep;
+    xm::arith::XmI_MpfrResult r;
+    InitMpfrResult(&r, prec, static_cast<int8_t>(rnd));
+    const XmStatus st = xm::arith::XmI_MpfrFromMag(srep, 0, prec, static_cast<int32_t>(rnd), &r);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    StoreMpfr(v, &r);
+    WriteErr(err, handle->rep.degraded != 0, r.exact, r.absBound);
+    return XM_OK;
+}
+
+/// 有理数 → 实数（MPFR 路径：正确舍入的商）
+XmStatus MpfrSetFromRational(XmBigReal v, const XmRational src, XmRnd rnd, XmErrBound* err)
+{
+    if ((v == nullptr) || (src == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    const XmBigRealOpaque* handle = static_cast<XmBigRealOpaque*>(v);
+    const int32_t prec = handle->rep.prec;
+    XmBigInt num = nullptr;
+    XmBigInt den = nullptr;
+    XmStatus st = XmRational_NumDen(src, &num, &den);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    const XmBigIntRep* nrep = &static_cast<XmBigIntOpaque*>(num)->rep;
+    const XmBigIntRep* drep = &static_cast<XmBigIntOpaque*>(den)->rep;
+    xm::arith::XmI_MpfrResult r;
+    InitMpfrResult(&r, prec, static_cast<int8_t>(rnd));
+    st = xm::arith::XmI_MpfrFromRatio(nrep, drep, prec, static_cast<int32_t>(rnd), &r);
+    XmBigInt_Release(num);
+    XmBigInt_Release(den);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    StoreMpfr(v, &r);
+    WriteErr(err, handle->rep.degraded != 0, r.exact, r.absBound);
+    return XM_OK;
+}
+
+/// 定标数 → 实数（MPFR 路径：值 = 单位数 × 2^-frac_bits）
+XmStatus MpfrSetFromFixed(XmBigReal v, const XmFixed src, XmRnd rnd, XmErrBound* err)
+{
+    if ((v == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    const XmBigRealOpaque* handle = static_cast<XmBigRealOpaque*>(v);
+    const int32_t prec = handle->rep.prec;
+    int64_t units = 0;
+    int32_t fracBits = 0;
+    int32_t sign = 0;
+    XmStatus st = XmFixed_Units(src, &units);
+    if (XM_SUCCEEDED(st)) {
+        st = XmFixed_FracBits(src, &fracBits);
+    }
+    if (XM_SUCCEEDED(st)) {
+        st = XmFixed_Sign(src, &sign);
+    }
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    uint64_t words[1];
+    words[0] = (units < 0) ? (~static_cast<uint64_t>(units) + 1ULL)
+                            : static_cast<uint64_t>(units);
+    XmBigIntRep mag;
+    mag.sign = (sign < 0) ? -1 : 1;
+    mag.nlimbs = 1;
+    mag.limbs = words;
+    xm::arith::XmI_MpfrResult r;
+    InitMpfrResult(&r, prec, static_cast<int8_t>(rnd));
+    st = xm::arith::XmI_MpfrFromMag(&mag, -static_cast<int64_t>(fracBits), prec,
+                                    static_cast<int32_t>(rnd), &r);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    StoreMpfr(v, &r);
+    WriteErr(err, handle->rep.degraded != 0, r.exact, r.absBound);
+    return XM_OK;
+}
+
+/// 实数 → 整数（MPFR 路径：按模式取整到整数网格）
+XmStatus MpfrToBigInt(const XmBigReal v, XmRnd rnd, XmBigInt* out, XmErrBound* err)
+{
+    if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    const XmBigRealRep* rep = &static_cast<XmBigRealOpaque*>(v)->rep;
+    if (rep->sign == 0) {
+        XmBigIntRep zero = xm::arith::XmI_BigIntEmptyRep();
+        const XmStatus st = xm::arith::XmI_BigIntMakeHandle(&zero, out);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
+        WriteErr(err, rep->degraded != 0, true, 0.0);
+        return XM_OK;
+    }
+    XmBigIntRep intMag = xm::arith::XmI_BigIntEmptyRep();
+    bool exact = false;
+    const XmStatus st = xm::arith::XmI_MpfrToIntMag(rep, 0, static_cast<int32_t>(rnd), &intMag,
+                                                    &exact);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    const int32_t bits = xm::arith::XmI_BigIntBitLength(&intMag);
+    xm::arith::XmI_BigIntNormalize(&intMag);
+    intMag.sign = (bits == 0) ? 0 : rep->sign;
+    const XmStatus pub = xm::arith::XmI_BigIntMakeHandle(&intMag, out);
+    if (!XM_SUCCEEDED(pub)) {
+        xm::arith::XmI_BigIntReset(&intMag);
+        return pub;
+    }
+    WriteErr(err, rep->degraded != 0, exact, 1.0);
+    return XM_OK;
+}
+
+/// 实数 → 有理数（MPFR 路径：约分后的分子 / 分母各 ≤ 64 位，否则判能力边界）
+XmStatus MpfrToRational(const XmBigReal v, XmRnd rnd, XmRational* out, XmErrBound* err)
+{
+    if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    const XmBigRealRep* rep = &static_cast<XmBigRealOpaque*>(v)->rep;
+    if (rep->sign == 0) {
+        XmRational zero = nullptr;
+        const XmStatus st = XmRational_FromInts(0, 1, &zero);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
+        *out = zero;
+        WriteErr(err, rep->degraded != 0, true, 0.0);
+        return XM_OK;
+    }
+    const int32_t words = xm::arith::XmI_BigRealWords(rep->prec);
+    /* 尾数尾部的零（分子 = 尾数 >> twos） */
+    int32_t twos = 0;
+    bool zeroTail = true;
+    for (int32_t i = 0; i < words; ++i) {
+        const uint64_t w = rep->limbs[i];
+        if (w == 0ULL) {
+            twos += 64;
+            continue;
+        }
+        zeroTail = false;
+        uint64_t t = w;
+        while ((t & 1ULL) == 0ULL) {
+            t >>= 1;
+            ++twos;
+        }
+        break;
+    }
+    if (zeroTail) {
+        return XM_NUMERIC; /* 不变量破缺（尾数恒非零） */
+    }
+    const int32_t numBits = rep->prec - twos;
+    if (numBits > xm::arith::kXmIRationalMaxBits) {
+        return XM_UNSUPPORTED; /* 分子位数超出有理数的幅值边界 */
+    }
+    /* 取尾数的 [twos, twos + numBits) 位（numBits ≤ 64 ⇒ 至多跨两个字） */
+    const int32_t w = twos / 64;
+    const int32_t b = twos % 64;
+    const uint64_t lo = rep->limbs[w];
+    const uint64_t hi = (w + 1 < words) ? rep->limbs[w + 1] : 0ULL;
+    const uint64_t win = (b == 0) ? lo : ((lo >> b) | (hi << (64 - b)));
+    const uint64_t num = (numBits == 64) ? win : (win & ((1ULL << numBits) - 1ULL));
+    const int64_t d = static_cast<int64_t>(rep->prec) - rep->exp2;
+    if (d > static_cast<int64_t>(xm::arith::kXmIRationalMaxBits)) {
+        return XM_UNSUPPORTED;
+    }
+    if ((d < 0) && ((-d) > static_cast<int64_t>(xm::arith::kXmIRationalMaxBits))) {
+        return XM_UNSUPPORTED;
+    }
+    XmBigIntRep numRep = xm::arith::XmI_BigIntEmptyRep();
+    XmBigIntRep denRep = xm::arith::XmI_BigIntEmptyRep();
+    XmStatus st = xm::arith::XmI_BigRealMakeMagU64(num, 1, &numRep);
+    const int64_t extra = rep->exp2 - static_cast<int64_t>(rep->prec) + twos;
+    if (XM_SUCCEEDED(st) && (extra > 0)) {
+        XmBigIntRep shifted = xm::arith::XmI_BigIntEmptyRep();
+        st = xm::arith::XmI_BigRealCopyMag(&numRep, 2, &shifted);
+        if (XM_SUCCEEDED(st)) {
+            xm::arith::XmI_BigRealShiftLeft(&shifted, static_cast<int32_t>(extra));
+            xm::arith::XmI_BigIntMove(&numRep, &shifted);
+        }
+    }
+    const int64_t denExp = (d > 0) ? (d - twos) : 0;
+    if (XM_SUCCEEDED(st)) {
+        st = xm::arith::XmI_BigRealMakeMagU64(1ULL, 1, &denRep);
+        if (XM_SUCCEEDED(st) && (denExp > 0)) {
+            xm::arith::XmI_BigRealShiftLeft(&denRep, static_cast<int32_t>(denExp));
+        }
+    }
+    if (!XM_SUCCEEDED(st)) {
+        xm::arith::XmI_BigIntReset(&numRep);
+        xm::arith::XmI_BigIntReset(&denRep);
+        return st;
+    }
+    if ((xm::arith::XmI_BigIntBitLength(&numRep) > xm::arith::kXmIRationalMaxBits) ||
+        (xm::arith::XmI_BigIntBitLength(&denRep) > xm::arith::kXmIRationalMaxBits)) {
+        xm::arith::XmI_BigIntReset(&numRep);
+        xm::arith::XmI_BigIntReset(&denRep);
+        return XM_UNSUPPORTED;
+    }
+    numRep.sign = rep->sign;
+    xm::arith::XmI_BigIntNormalize(&numRep);
+    xm::arith::XmI_BigIntNormalize(&denRep);
+    XmBigInt numHandle = nullptr;
+    XmBigInt denHandle = nullptr;
+    st = xm::arith::XmI_BigIntMakeHandle(&numRep, &numHandle);
+    if (XM_SUCCEEDED(st)) {
+        st = xm::arith::XmI_BigIntMakeHandle(&denRep, &denHandle);
+    }
+    if (!XM_SUCCEEDED(st)) {
+        XmBigInt_Release(numHandle);
+        XmBigInt_Release(denHandle);
+        xm::arith::XmI_BigIntReset(&numRep);
+        xm::arith::XmI_BigIntReset(&denRep);
+        return st;
+    }
+    st = XmRational_FromBigInts(numHandle, denHandle, out);
+    XmBigInt_Release(numHandle);
+    XmBigInt_Release(denHandle);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    WriteErr(err, rep->degraded != 0, true, 0.0); /* 恒精确（二进有理数 → 有理数） */
+    return XM_OK;
+}
+
+/// 实数 → 定标数（MPFR 路径：单位数 = round(值 × 2^frac_bits)）
+XmStatus MpfrToFixed(const XmBigReal v, int32_t frac_bits, XmRnd rnd, XmFixed* out,
+                     XmErrBound* err)
+{
+    if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
+        return XM_BAD_PARAM;
+    }
+    if (!ValidRnd(static_cast<int32_t>(rnd))) {
+        return XM_BAD_PARAM;
+    }
+    if ((frac_bits < 0) || (frac_bits > xm::arith::kXmIFixedMaxFracBits)) {
+        return XM_UNSUPPORTED; /* 定标数的小数位边界（能力边界） */
+    }
+    const XmBigRealRep* rep = &static_cast<XmBigRealOpaque*>(v)->rep;
+    if (rep->sign == 0) {
+        XmFixed zero = nullptr;
+        const XmStatus st = XmFixed_New(frac_bits, &zero);
+        if (!XM_SUCCEEDED(st)) {
+            return st;
+        }
+        *out = zero;
+        WriteErr(err, rep->degraded != 0, true, 0.0);
+        return XM_OK;
+    }
+    XmBigIntRep intMag = xm::arith::XmI_BigIntEmptyRep();
+    bool exact = false;
+    XmStatus st = xm::arith::XmI_MpfrToIntMag(rep, static_cast<int64_t>(frac_bits),
+                                               static_cast<int32_t>(rnd), &intMag, &exact);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    if (xm::arith::XmI_BigIntBitLength(&intMag) > 63) {
+        xm::arith::XmI_BigIntReset(&intMag);
+        return XM_NUMERIC; /* 幅值装不下（溢出可检测，不饱和） */
+    }
+    const uint64_t mag =
+        (xm::arith::XmI_BigIntBitLength(&intMag) == 0) ? 0ULL : intMag.limbs[0];
+    xm::arith::XmI_BigIntReset(&intMag);
+    const int64_t units =
+        (rep->sign < 0) ? -static_cast<int64_t>(mag) : static_cast<int64_t>(mag);
+    XmFixed fixed = nullptr;
+    st = XmFixed_FromUnits(units, frac_bits, &fixed);
+    if (!XM_SUCCEEDED(st)) {
+        return st;
+    }
+    *out = fixed;
+    WriteErr(err, rep->degraded != 0, exact,
+             xm::arith::XmI_Pow2Int(-static_cast<int64_t>(frac_bits)));
+    return XM_OK;
+}
+
+#endif /* XM_HAVE_MPFR */
+
 } /* namespace */
 
 /* ── 实数 ↔ f64 ──────────────────────────────────────────────────────────── */
 
 XmStatus XmBigReal_ToDouble(const XmBigReal v, XmRnd rnd, double* out, XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrToDouble(v, rnd, out, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
@@ -393,6 +812,9 @@ XmStatus XmBigReal_ToDouble(const XmBigReal v, XmRnd rnd, double* out, XmErrBoun
 
 XmStatus XmBigReal_SetFromDouble(XmBigReal v, double x, XmRnd rnd, XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrSetFromDouble(v, x, rnd, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
@@ -518,6 +940,9 @@ XmStatus XmFixed_ToDouble(const XmFixed v, XmRnd rnd, double* out, XmErrBound* e
 
 XmStatus XmBigReal_SetFromBigInt(XmBigReal v, const XmBigInt src, XmRnd rnd, XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrSetFromBigInt(v, src, rnd, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (src == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
@@ -588,6 +1013,9 @@ XmStatus XmBigReal_SetFromBigInt(XmBigReal v, const XmBigInt src, XmRnd rnd, XmE
 XmStatus XmBigReal_SetFromRational(XmBigReal v, const XmRational src, XmRnd rnd,
                                     XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrSetFromRational(v, src, rnd, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (src == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
@@ -704,6 +1132,9 @@ XmStatus XmBigReal_SetFromRational(XmBigReal v, const XmRational src, XmRnd rnd,
 
 XmStatus XmBigReal_SetFromFixed(XmBigReal v, const XmFixed src, XmRnd rnd, XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrSetFromFixed(v, src, rnd, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (src == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
@@ -796,6 +1227,9 @@ XmStatus XmBigReal_SetFromFixed(XmBigReal v, const XmFixed src, XmRnd rnd, XmErr
 
 XmStatus XmBigReal_ToBigInt(const XmBigReal v, XmRnd rnd, XmBigInt* out, XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrToBigInt(v, rnd, out, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
@@ -858,6 +1292,9 @@ XmStatus XmBigReal_ToBigInt(const XmBigReal v, XmRnd rnd, XmBigInt* out, XmErrBo
 
 XmStatus XmBigReal_ToRational(const XmBigReal v, XmRnd rnd, XmRational* out, XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrToRational(v, rnd, out, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;
@@ -960,6 +1397,9 @@ XmStatus XmBigReal_ToRational(const XmBigReal v, XmRnd rnd, XmRational* out, XmE
 XmStatus XmBigReal_ToFixed(const XmBigReal v, int32_t frac_bits, XmRnd rnd, XmFixed* out,
                             XmErrBound* err)
 {
+#if XM_HAVE_MPFR
+    return MpfrToFixed(v, frac_bits, rnd, out, err);
+#endif
     /* `err` 是**必填**出参（03 篇 §8 范式 1 第 2 条 / §3.3）：不传即坏参数。 */
     if ((v == nullptr) || (out == nullptr) || (err == nullptr)) {
         return XM_BAD_PARAM;

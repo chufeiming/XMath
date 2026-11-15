@@ -16,13 +16,14 @@
  *      （04 篇 §2.2 的代码块原文）：MPFR 提供 4 种基本模式，`XM_RND_AWAY_FROM_ZERO`
  *      （远离零）由 XMath 自实现 ⇒ **不得**按 MPFR 的枚举值去查表映射。
  *
- *      **R3 缺后端不得改变语义，退化必须可预知**（04 篇 §4.3 纪律 5）：本构型
- *      **未编译 MPFR 后端**（`src/Arith/Backend/BigRealMpfr.cpp` 本轮不落地）⇒
- *      按 03 篇 §7「MPFR 缺后端时退回 f64」落地：**实际精度 53 位**。
- *      `XmBigReal_SetPrec(v, p > 53, rnd)` **调用成功**（降级到 53 位），
- *      `XmBigReal_GetPrec` 报告 53（不是 p）⇒ 降级是**可预知**的，不是静默的；
+ *      **R3 缺后端不得改变语义，退化必须可预知**（04 篇 §4.3 纪律 5）：**回退构型**
+ *      （未编译 MPFR 后端 ⇒ `src/Arith/Backend/BigRealMpfr.cpp` 不参与编译）按
+ *      03 篇 §7「MPFR 缺后端时退回 f64」落地：**实际精度 53 位**。
+ *      `XmBigReal_SetPrec(v, p > 上限, rnd)` **调用成功**（降级到上限），
+ *      `XmBigReal_GetPrec` 报告实际精度（不是 p）⇒ 降级是**可预知**的，不是静默的；
  *      需要严格 p 位的调用方走 `XmBigReal_SetPrecExact`（达不到 ⇒ `XM_UNSUPPORTED`）。
- *      调用方**在请求前**查 `XmBigReal_MaxPrecision` 即可知道会不会降级。
+ *      调用方**在请求前**查 `XmBigReal_MaxPrecision` 即可知道会不会降级
+ *      （**两构型皆然**；该值是**唯一权威**，见 R9）。
  *
  *      **R4 可判定性只来自「无舍入发生」**（04 篇 §4.4 纪律 8）：实数的运算结果
  *      **一般不可判定为精确**；本类型**不设** `XmCert` 出参（那属 03 篇 §4 的
@@ -46,8 +47,10 @@
  *      出参是**新建句柄**，本层**不释放**出参变量原先持有的句柄（调用方复用出参
  *      变量前须先释放旧句柄，理由与证据见 `BigInt.h` R5）。
  *
- *      **R7 能力边界如实登记**（04 篇 §4.3 纪律 6）：内置回退**不承诺** p > 53
- *      的多精度浮点内核。上表里的「53 位」是**能力边界**，不是待补的 bug。
+ *      **R7 能力边界如实登记**（04 篇 §4.3 纪律 6）：**回退构型**（无 MPFR 后端）
+ *      **不承诺** p > 53 的多精度浮点内核——那里的「53 位」是**能力边界**，不是待补
+ *      的 bug；**MPFR 构型**（已编译 MPFR 后端）已由 `src/Arith/Backend/BigRealMpfr.cpp`
+ *      承担**正确舍入**的多精度内核，上限抬到 65536 位（见 R9）。
  *
  *      **R8 舍入模式的单一权威（2026-10-24 rev2，M4 整改；2026-10-25 rev4 补边界）**：
  *      每个带 `XmRnd` 的入口的**入参**是本次操作的**唯一权威**——它**覆盖**操作数
@@ -60,6 +63,14 @@
  *      `XmBigReal_Abs` ⇒ 它们**确实写模式**（结果句柄携带**源句柄**的模式），但
  *      **不受本条覆盖** ⇒ 其模式的唯一权威是**源句柄**（逐入口的 `@note` 已写明）。
  *      除此之外，本头**没有第三种**模式来源（无隐式默认、无全局态）。
+ *
+ *      **R9 两构型与「53 位」的读法（2026-11-15 rev6，W-R12-BIGNUM 落地 MPFR 后端）**：
+ *      本头描述的是**两个编译构型**的**并集**承诺：① **回退构型**
+ *      （未编译 MPFR 后端，本仓默认）⇒ 按 03 篇 §7 退回 f64，**实际精度 53 位**；
+ *      ② **MPFR 构型**（已编译 MPFR 后端）⇒ 由 MPFR 后端承担**正确舍入**的多精度
+ *      内核，**实际精度上限 65536 位**（与 `XmBigInt_MaxBits()` 同量级）。⇒ 本头各
+ *      `@note` 里出现的「53 位」「本构型」一律指**回退构型**；**唯一权威**是
+ *      `XmBigReal_MaxPrecision()` 的返回值（调用方在请求前查它即可知道会不会降级）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision（XmErrBound）
  *  导出:   XmRnd、XmBigReal、XmBigReal_Release、XmBigReal_Copy、XmBigReal_New、
@@ -121,8 +132,9 @@ typedef enum XmRnd {
 /// @note 语义：符号 + 尾数 + 二进制指数 + **有效位精度 p** + 舍入模式；
 ///       `prec ≥ 2`；尾数最高位规范化置 1；`sign == 0` 表示零（**不存在 -0**）。
 /// @note **精度随值携带**（不是全局变量）⇒ 无静态全局可变状态（01 篇 §5）。
-/// @note 本构型的**实际精度上限为 53 位**（MPFR 后端未落地 ⇒ 退回 f64，
-///       04 篇 §4.3 能力边界表）⇒ 由 `XmBigReal_MaxPrecision()` 查询。
+/// @note **实际精度上限随构型而变**：回退构型 53 位（MPFR 后端未落地 ⇒ 退回 f64，
+///       04 篇 §4.3 能力边界表）、MPFR 构型 65536 位 ⇒ **唯一权威**是
+///       `XmBigReal_MaxPrecision()` 的返回值（见盒式头 R9）。
 typedef struct XmBigRealOpaque* XmBigReal;
 
 /**
@@ -180,6 +192,7 @@ XmStatus XmBigReal_New(int32_t prec_bits, XmRnd rnd, XmBigReal* out);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v 为空、prec_bits < 2，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_OOM       重新分配尾数失败（此时**值不变**）。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **降级语义**（04 篇 §4.3 纪律 5 第 1、3 条）：`prec_bits` 大于本构型上限
  *       （`XmBigReal_MaxPrecision()`，本构型为 53）时**调用成功**，实际精度降为
  *       上限；`XmBigReal_GetPrec` 报告的是**实际**精度（不是请求值）。
@@ -200,8 +213,10 @@ XmStatus XmBigReal_SetPrec(XmBigReal v, int32_t prec_bits, XmRnd rnd);
  * @param[in] rnd       重新舍入所用的模式（XM_RND_* 之一），同时成为该值携带的模式。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v 为空、prec_bits < 2，或 rnd 不是合法的 XmRnd 值。
- * @retval XM_UNSUPPORTED 本构型达不到该精度（表示能力边界；本构型 > 53 位即命中）。
+ * @retval XM_UNSUPPORTED 本构型达不到该精度（表示能力边界；回退构型 > 53 位即命中，
+ *                       MPFR 构型 > 65536 位即命中）。
  * @retval XM_OOM       重新分配尾数失败（此时**值不变**）。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note 这是 04 篇 §4.3 纪律 5 第 4 条的**显式失败变体**：需要严格 p 位的调用方
  *       走本入口，达不到时**明确失败**而不是悄悄降级。
  * @note 成功时（`prec_bits ≤ 53`，精度**可满足**）⇒ 该值的「降级留痕」被**清除**
@@ -240,11 +255,11 @@ XmStatus XmBigReal_GetRnd(const XmBigReal v, int32_t* rnd);
  * @param[out] max_prec 精度上限（位；失败时不写）。
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM max_prec 为空。
- * @note **本构型恒为 53**：MPFR 后端本轮未落地 ⇒ 按 03 篇 §7 退回 f64。
+ * @note **回退构型恒为 53**（MPFR 后端未落地 ⇒ 按 03 篇 §7 退回 f64）；**MPFR 构型**
+ *       恒为 **65536**（见盒式头 R9）。
  *       该查询使降级**可预知**：调用方在请求前即可知道会不会降级。
- * @note MPFR 构型下的上限应与本值**不等**——两者不等正是该 API 存在的意义
- *       （04 篇 §6 锚点 14）；⚠ MPFR 构型本轮**未编译进任何验证** ⇒ 其读数
- *       **未直接验证**（诚实登记）。
+ * @note MPFR 构型下的上限与回退构型的 53 **不等**——两者不等正是该 API 存在的意义
+ *       （04 篇 §6 锚点 14）。
  * @see XmBigReal_SetPrec()
  */
 XmStatus XmBigReal_MaxPrecision(int32_t* max_prec);
@@ -281,6 +296,7 @@ XmStatus XmBigReal_IsZero(const XmBigReal v, int32_t* is_zero);
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out / **err** 为空，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_OOM       尾数分配失败。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **结果的精度**取两个操作数精度的**较大者**；操作数自身的舍入误差**不**
  *       计入本次运算的误差界（那是各操作数自己的事）。
  * @note **误差界的口径（三档，03 篇 §3.1 / §3.3）**：① **未发生任何舍入** ⇒
@@ -308,6 +324,7 @@ XmStatus XmBigReal_Add(const XmBigReal a, const XmBigReal b, XmRnd rnd, XmBigRea
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out / **err** 为空，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_OOM       尾数分配失败。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note 零的相反数仍是零（**不存在 -0**）。
  * @see XmBigReal_Add()
  */
@@ -324,6 +341,7 @@ XmStatus XmBigReal_Sub(const XmBigReal a, const XmBigReal b, XmRnd rnd, XmBigRea
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM a / b / out / **err** 为空，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_OOM       尾数分配失败。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note 乘积在**精确整数域**内算出（两个 p 位尾数之积最多 2p 位）⇒ 舍入只发生
  *       在最后一步 ⇒ 结果的舍入误差是该路径上唯一的不确定来源。
  * @see XmBigReal_Add()
@@ -342,6 +360,7 @@ XmStatus XmBigReal_Mul(const XmBigReal a, const XmBigReal b, XmRnd rnd, XmBigRea
  * @retval XM_BAD_PARAM a / b / out / **err** 为空，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_DOMAIN    除数为零（值域外）。
  * @retval XM_OOM       尾数分配失败。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note 商的计算走**精确长除法**（与整数层的同一个内核）⇒ 只在最后一步舍入。
  * @see XmBigReal_Add()
  */

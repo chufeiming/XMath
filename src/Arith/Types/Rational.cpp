@@ -633,6 +633,7 @@ XmStatus XmRational_ToStr(const XmRational v, char* buf, size_t cap, size_t* len
         xm::arith::XmI_BigIntReset(&numCopy);
         xm::arith::XmI_BigIntReset(&denCopy);
         XmBigInt_Release(numHandle);
+        XmBigInt_Release(denHandle); /* 防御性：失败时 denHandle 必为 NULL */
         return st;
     }
     size_t numLen = 0u;
@@ -702,6 +703,12 @@ XmStatus XmRational_ToStr(const XmRational v, char* buf, size_t cap, size_t* len
     /* ★ 一次性提交：此后再无任何可能失败的调用 */
     std::memcpy(buf, text, written);
     XmMem_Free(rawText);
+    /* ★ 两个临时句柄是**本函数自己**借来用的（**不是**调用方的）⇒ **成功路径也
+     *   必须归还**（22 篇 §3.1：内部工作区的资源在**每一个**出口都要回收）。
+     *   ⚠ 漏掉这一步 ⇒ 每次成功调用都泄漏两个 BigInt 句柄 + 它们的尾数缓冲
+     *   （ASan 读数：NegPath 48 B / 4 次；Symbolic 971,472 B / 80,562 次）。 */
+    XmBigInt_Release(numHandle);
+    XmBigInt_Release(denHandle);
     *len = written;
     return XM_OK;
 }

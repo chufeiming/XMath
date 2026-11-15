@@ -62,6 +62,15 @@
  *      `@note` 里：有效位长 ≤ 53 时**恒精确**、模式不改变结果）。
  *      ⇒ **本头不存在**「模式继承自源句柄」的入口（与 `BigReal.h` 的 `Neg` /
  *      `Abs` 相反 —— 那两个入口**没有** `XmRnd` 入参，模式继承自源句柄）。
+ *
+ *      **R9 两构型与「53 位」的读法（2026-11-15 rev6，W-R12-BIGNUM 落地 MPFR 后端）**：
+ *      本头描述的是**两个编译构型**的**并集**承诺：① **回退构型**
+ *      （未编译 MPFR 后端，本仓默认）⇒ 按 03 篇 §7 退回 f64，实数**实际精度
+ *      53 位**；② **MPFR 构型**（已编译 MPFR 后端）⇒ 由 MPFR 后端承担**正确舍入**
+ *      的多精度内核，实数**实际精度上限 65536 位**。⇒ 本头各 `@note` 里出现的
+ *      「本构型恒为 53」「MPFR 后端未落地」一律指**回退构型**；**唯一权威**是
+ *      `XmBigReal_MaxPrecision()` 的返回值。⚠ 注意区分两类「53」：**f64 的 53 位
+ *      尾数**（恒定，与构型无关）与**实数的 53 位精度**（随构型而变）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、arith/bigint、arith/rational、arith/fixed、
  *          arith/bigreal
@@ -127,12 +136,14 @@ extern "C" {
  *                       为 0」）。次正规区间整体判域外，与 `XmRational_ToDouble`
  *                       的既有口径一致（避免同一数学量在两条路径上给出不同结果）。
  * @retval XM_OOM       内存不足：尾数副本分配失败。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **可判定的契约**：`v == 0` ⇒ `*out == 0.0`（**正零**，位模式
  *       `0x0000000000000000`；本层没有 `-0` 形态）。
  * @note **误差界的口径（三档，03 篇 §3.1 / §3.3）**：① **未发生任何舍入** ⇒
  *       `err = {0, 0}`（**只**表示精确）——**判据**（2026-10-24 rev2，V2-003 同口径
  *       复核）：实数的尾数恰有 `prec` 位**有效位** ⇒ 该值能在 f64 中精确表示 ⟺
- *       `prec ≤ 53`（**本构型恒成立**：MPFR 后端未落地 ⇒ 实际精度 53 位）且指数
+ *       `prec ≤ 53`（**回退构型恒成立**：实数实际精度 53 位；MPFR 构型下本档的
+ *       判据**不**恒成立 ⇒ 落二档，见 R9）且指数
  *       落在 double 的**正规**区间内 ⇒ 本档；② 发生舍入且**精度未退化** ⇒
  *       `err.abs = k·ulp(*out)`（`k` = ½（就近）或 1（定向），
  *       `ulp` = `2^(exp2 − 53)`）、`err.rel = 0`；③ 该值的精度**曾被降级**
@@ -141,7 +152,7 @@ extern "C" {
  * @note ⚠ **禁止用 0 冒充精确**：MPFR 构型（`prec > 53`）下实数**一般不可判定为
  *       精确** ⇒ 那时本入口必须落在**有限界**档（`prec > 53` ⇒ 舍入必然发生 ⇒
  *       `rounded.exact == false`）⇒ **不得**为了让界好看而写 `{0, 0}`。
- * @note **本构型下舍入模式不改变结果**：MPFR 后端未落地 ⇒ 实数实际精度 53 位
+ * @note **回退构型下舍入模式不改变结果**：实数实际精度 53 位
  *       ⇒ 幅值在 double 范围内时该值**必被 double 精确表示**（无舍入发生）。
  *       模式仍然**必须**显式给出（纪律 7）：MPFR 构型（p > 53）下它会生效。
  * @warning 失败时不写 out 与 err（22 篇 §3.1）。
@@ -160,6 +171,7 @@ XmStatus XmBigReal_ToDouble(const XmBigReal v, XmRnd rnd, double* out, XmErrBoun
  * @retval XM_DOMAIN    x 是 ±Inf（**值域外**）：本类型的表示里**没有**无穷大
  *                       （零是唯一特殊的值）⇒ 无穷大不是本类型的可表示值。
  * @retval XM_OOM       尾数分配失败（此时**值不变**）。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note NaN 入参判坏参数（03 篇 §5.1：NaN 不携带任何信息）。
  * @note 覆写是**就地**的：成功时 v 的值变为 x 按模式舍入到 v 的精度的结果，
  *       v 的**精度不变**；v 携带的**模式变为本次入参 `rnd`**（R7：入参是本次
@@ -214,6 +226,7 @@ XmStatus XmFixed_ToDouble(const XmFixed v, XmRnd rnd, double* out, XmErrBound* e
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v / src 为空、**err 为空**，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_OOM       尾数分配失败（此时**值不变**）。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **何时无损**：整数的幅值位数 ≤ v 的精度时，该转换**逐位精确**（无舍入
  *       发生）⇒ `err` 为 `{0, 0}` ⇒ 结果可判定为精确（04 篇 §4.4 纪律 8）。
  *       位数 > v 的精度时按模式舍入 ⇒ `err.abs = k·ulp_p(结果)`（`k` = ½（就近）
@@ -239,6 +252,7 @@ XmStatus XmBigReal_SetFromBigInt(XmBigReal v, const XmBigInt src, XmRnd rnd, XmE
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v / src 为空、**err 为空**，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_OOM       尾数分配失败（此时**值不变**）。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **何时无损**：有理数的值是 `分子/分母`；当它在 v 的精度下可精确表示时
  *       （例如分母是 2 的幂且分子位数足够小），本转换**逐位精确** ⇒ `err` 为
  *       `{0, 0}`；否则按模式舍入 ⇒ `err.abs = 2^(帧 LSB) + k·ulp_p(结果)`
@@ -270,6 +284,7 @@ XmStatus XmBigReal_SetFromRational(XmBigReal v, const XmRational src, XmRnd rnd,
  * @return XmStatus 成功返回 XM_OK。
  * @retval XM_BAD_PARAM v / src 为空、**err 为空**，或 rnd 不是合法的 XmRnd 值。
  * @retval XM_OOM       尾数分配失败（此时**值不变**）。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **何时无损**：定标数的值是 `units × 2^-frac_bits`，当它在 v 的精度下可
  *       精确表示时本转换**逐位精确** ⇒ `err` 为 `{0, 0}`；否则按模式舍入 ⇒
  *       `err.abs = k·ulp_p(结果)`（`k` = ½（就近）或 1（定向））、`err.rel = 0`
@@ -293,6 +308,7 @@ XmStatus XmBigReal_SetFromFixed(XmBigReal v, const XmFixed src, XmRnd rnd, XmErr
  * @retval XM_UNSUPPORTED 取整结果的幅值超出本构型的整数幅值上限
  *                       （`XmBigInt_MaxBits()`，65536 位；表示能力边界）。
  * @retval XM_OOM       尾数分配失败。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **各模式的取整含义**：`XM_RND_NEAREST_EVEN` 就近取整（中点取偶）；
  *       `XM_RND_TOWARD_ZERO` 向零截断；`XM_RND_TOWARD_POS` 向 +∞（ceil）；
  *       `XM_RND_TOWARD_NEG` 向 -∞（floor）；`XM_RND_AWAY_FROM_ZERO` 远离零。
@@ -317,6 +333,7 @@ XmStatus XmBigReal_ToBigInt(const XmBigReal v, XmRnd rnd, XmBigInt* out, XmErrBo
  * @retval XM_UNSUPPORTED 分子或分母超出本构型的有理数幅值边界（各 ≤ 64 位，
  *                       `XmRational_MaxBits()`；表示能力边界）。
  * @retval XM_OOM       尾数分配失败。
+ * @retval XM_NUMERIC   数值失效：内部尾数不变量破缺（**仅 MPFR 构型可达**）。
  * @note **为什么恒精确**：实数的值是 `M × 2^k`（M 为整数）⇒ 它本身就是有理数
  *       ⇒ 转换**没有舍入**⇒ 模式不改变结果（仍按纪律 7 **显式**给出）。
  * @note **误差界的口径**：本转换**恒精确** ⇒ 未退化时恒为 `err = {0, 0}`

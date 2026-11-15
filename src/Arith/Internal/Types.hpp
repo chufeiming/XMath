@@ -320,12 +320,26 @@ XmStatus XmI_BigIntMakeHandle(XmBigIntRep* rep, XmBigInt* out);
 namespace xm {
 namespace arith {
 
-/// 多精度实数的公共精度上限（位）：**53**
+/// 多精度实数的公共精度上限（位）：**53**（无 MPFR）/ **65536**（MPFR 构型）
 /// @note 这是**能力边界**，不是待补的 bug（04 篇 §4.3 纪律 6 / §4.3 能力边界表）。
-///       MPFR 后端本轮**未落地**（`src/Arith/Backend/BigRealMpfr.cpp` 不在本批）
-///       ⇒ 本构型按 03 篇 §7「MPFR 缺后端时退回 f64」落地：实际精度 53 位。
-///       `XmBigReal_MaxPrecision` 报告的就是它 ⇒ 降级**可预知**（纪律 5 第 3 条）。
+///       **无 MPFR 构型**（`XM_HAVE_MPFR=0`）按 03 篇 §7「MPFR 缺后端时退回 f64」
+///       落地：实际精度 53 位 ⇒ `XmBigReal_MaxPrecision` 报告 53 ⇒ 降级**可预知**
+///       （纪律 5 第 3 条）。
+///       **MPFR 构型**（`XM_HAVE_MPFR=1`）由 `src/Arith/Backend/BigRealMpfr.cpp`
+///       提供**真多精度**内核 ⇒ 上限取 **65536 位**：① 与本仓整数的幅值上限
+///       （`kXmIBigIntMaxBits` = 65536 位）**同量级** ⇒ 两类精确值的内存足迹
+///       （每个值 1 KiB 尾数）同阶；② 远低于 MPFR 的 `MPFR_PREC_MAX` ⇒ 上限
+///       由**本仓的幅值纪律**而不是第三方库决定；③ 实数的十进制精确展开位数约为
+///       位数的 0.301 倍 ⇒ 65536 位 ⇒ 约 19728 位十进制（见 04 篇 §7 的
+///       `ToStr` 能力边界登记）。
+/// @note ⚠ **上限随构型变化 ⇒ 公共头不得写死 53**：`BigReal.h` 的注释已按
+///       「本构型的上限由 `XmBigReal_MaxPrecision()` 查询」口径书写（23 篇 §5：
+///       公共面只承诺**可查询**的能力边界，不承诺某个具体数值）。
+#if XM_HAVE_MPFR
+constexpr int32_t kXmIBigRealMaxPrec = 65536;
+#else
 constexpr int32_t kXmIBigRealMaxPrec = 53;
+#endif
 
 /// 多精度实数的最小精度（位）：2（04 篇 §2.1 的不变量 `prec ≥ 2`）
 constexpr int32_t kXmIBigRealMinPrec = 2;
