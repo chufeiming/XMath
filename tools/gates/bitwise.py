@@ -81,6 +81,19 @@ XMath — 工业级数学库内核引擎
       受影响函数数、最大 ulp 距离）⇒ 可直接回答「哪些族一致、哪些不一致、
       差多少 ulp」。
 
+   **rev6 的三件事（都是「让门禁还能测」的方向）**：
+   ① **构建期编译定义镜像**：探针**直接编译库源文件** ⇒ 构建系统下发的编译期宏
+      （`XM_HAVE_*` / `XM_FP_FAST` / …）**在探针侧也必须存在** ⇒ 否则探针编译失败
+      ⇒ 门禁 SKIPPED ⇒ **什么都没测**。★ **实测失效案例（2026-11-15）**：R11 合入
+      GPU 层后 `src/Gpu/BackendCpu.cpp` 的 `static_assert(XM_HAVE_CUDA == 0 ||
+      XM_HAVE_CUDA == 1)` ⇒ 探针**硬编译错误** ⇒ 门禁自 GPU 层落地起 **rc=2
+      SKIPPED（哑火）** ⇒ ⇒ rev6 镜像构建下发的宏（取值口径见 `BUILD_DEF_VALUES`）。
+   ② **镜像漂移检查**：构建期宏一漂移，门禁就可能再次哑火，而 SKIPPED 在
+      `required=false` 下**不阻断** ⇒ 故障可潜伏很久（本次潜伏了整整一个波次）
+      ⇒ ⇒ 每次跑都对照 `cmake/**/*.cmake` 检查一遍，漂移即报出来。
+   ③ **端到端夹具**：新增「源文件 `static_assert` 构建期宏」的微型库夹具 ⇒
+      钉住"镜像生效 ⇒ 探针仍能编过 ⇒ 门禁仍能测"这一**行为**（不是钉实现细节）。
+
    **不承诺的诚实出口**（兜底，不是今天的常态）：扫描面为空（公共头里声明的数值
    函数在 src/ 里都没有定义）=> **SKIPPED（退出码 2）**，并明写"不是通过"
    （03 篇 §6 的承诺那天还**测不到**）。**当前仓库实测**（2026-10-24）：公共头
@@ -111,6 +124,9 @@ XMath — 工业级数学库内核引擎
         的基线文件与 dump 格式**逐字节不变**（rev4 不许动 f64 路径）；
         7) **f32 档入口不许静默丢弃**：已实现的 f32 档入口要么进 f32 测量面、
         要么进「形态不支持」清单（**全量列出**）；
+        9) **探针构建必须带上镜像的构建期编译定义**（rev6）：否则探针编译失败 ⇒
+           门禁 SKIPPED ⇒ **什么都没测** ⇒ 「跑不了」必须与「跑过且一致」可分
+           （01 篇 §9 第 11 条）；
         8) **f32 基线只写于「合规比对通过 ∧ f32 同源比对通过」**：f32 档有系统性
         偏差时**拒绝**把结果固化成基线（否则会把缺陷拍成"标准答案"）。
 线程:   单线程（离线工具）
@@ -131,6 +147,14 @@ XMath — 工业级数学库内核引擎
                   （docs/BITWISE/f32-*.txt），f32 探针构建失败**不牵连** f64 测量；
                   ⑤ f32 允许差异清单独立成文件；⑥ 自测补 f32 三类对照 + 变异自证
                   + f32 正确舍入已知答案。
+   2026-11-15  rev6  修「门禁哑火」（R12 波 W-BIT2 组员实测）：R11 合入 GPU 层后
+                  `src/Gpu/BackendCpu.cpp` 的 `static_assert(XM_HAVE_CUDA == 0 ||
+                  XM_HAVE_CUDA == 1)` 令探针**硬编译失败** ⇒ 门禁 rc=2 SKIPPED
+                  ⇒ 什么都没测 ⇒ rev6 ① 镜像构建期编译定义（`BUILD_DEF_VALUES`：
+                  取值 = 本门禁测量构型的实情 ⇒ 无可选后端 ⇒ XM_HAVE_*/XM_BACKEND_*=0、
+                  XM_FP_FAST=0；`XM_BUILD_TYPE` 显式豁免并写明理由）；
+                  ② 新增镜像漂移检查（对照 `cmake/**/*.cmake` 的行首 `XM_NAME=`）；
+                  ③ 新增 S24–S26 自测（旗串镜像 / 漂移检查 / 端到端夹具）。
    2026-10-25  rev5  提级三件套（R11 位级组员单）：
                   ① **A-024 闭合动作**：对照构型显式落地 FMA（x86 加 `-mfma` /
                   MSVC 加 `/arch:AVX2`；aarch64 的 FMA 是基线指令故不加），
@@ -240,6 +264,74 @@ MSVC_CFG = {
 GCC_FP_X86 = ["-msse2", "-mfpmath=sse"]
 X86_NAMES = ("x86_64", "amd64", "i386", "i686", "x86")
 
+# ── 构建期编译定义镜像（rev6）────────────────────────────────────────────────
+#
+# ★ **为什么必须镜像构建期编译定义（rev6；实测失效案例见下）**：本门禁**直接
+#   编译库源文件**（不链接预构建的静态库）⇒ 凡是由构建系统下发（
+#   `add_compile_definitions` / `target_compile_definitions`）的编译期宏，
+#   **在探针侧也必须存在** ⇒ 否则探针**编译失败** ⇒ 门禁 SKIPPED ⇒ **什么都没测**
+#   （"跑不了"≠"通过"，01 篇 §9 第 11 条）。
+#
+#   ★ **实测失效案例（2026-11-15，R12 波 W-BIT2 实测）**：R11 合入 GPU 层后，
+#     `src/Gpu/BackendCpu.cpp` 里有一行
+#     `static_assert(XM_HAVE_CUDA == 0 || XM_HAVE_CUDA == 1, ...)`
+#     ⇒ `XM_HAVE_CUDA` **只**由 `cmake/XMathOptions.cmake` 的
+#     `add_compile_definitions` 下发 ⇒ 探针编译该文件时**硬编译错误**
+#     （未定义标识符）⇒ 门禁 **rc=2 SKIPPED** ⇒ **门禁自 GPU 层落地起就"哑火"**
+#     ⇒（"没差异"与"什么都没测"是两件事，见"不承诺的诚实出口"）。
+#   ⚠ **为什么此前无人察觉**：`#if XM_HAVE_CUDA` 遇未定义标识符求值为 0（**不报错**）
+#     ⇒ 只有 `static_assert` 这种"要求宏存在"的写法才会炸 ⇒ 这类写法一进仓，
+#     门禁就可能**静默哑火** ⇒ ⇒ rev6 加了镜像漂移检查（check_build_defs_mirror）。
+#
+# ★ **取值口径（必须写清，否则就是"随手换个数字"）**：本门禁的基线是**它自己的**
+#   比对对象（`docs/BITWISE/<config>.txt`），构型旗串由本门禁自定 ⇒ 这里镜像的是
+#   「**该宏存在**」，取值取「**本门禁测量构型的实情**」：
+#   - `XM_HAVE_*` / `XM_BACKEND_*` = **0**：本门禁在**无任何可选后端**的构型下
+#     测量（历史基线即如此：GMP/MPFR/FLINT/LAPACK/MKL/CUDA 全部缺席）⇒ 与
+#     `cmake/XMathOptions.cmake` 的**默认 OFF** 口径一致。⚠ MPFR 在本机虽可用，
+#     但历史基线从未在 MPFR 构型下拍 ⇒ 改口径即作废全部基线 ⇒ 本波**不改**。
+#   - `XM_FP_FAST=0`：严格浮点模式（与 A/B 两个 `-ffp-contract=off` 构型同口径）。
+#   - `XM_NO_EXCEPTIONS=1` / `XM_NO_RTTI=1`：与 `cmake/XMathOptions.cmake` 同值。
+BUILD_DEF_VALUES = (
+    ("XM_NO_EXCEPTIONS", "1"),
+    ("XM_NO_RTTI", "1"),
+    ("XM_HAVE_GMP", "0"),
+    ("XM_HAVE_MPFR", "0"),
+    ("XM_HAVE_FLINT", "0"),
+    ("XM_HAVE_LAPACK", "0"),
+    ("XM_HAVE_MKL", "0"),
+    ("XM_HAVE_CUDA", "0"),
+    ("XM_FP_FAST", "0"),
+    ("XM_BACKEND_GMP", "0"),
+    ("XM_BACKEND_MPFR", "0"),
+    ("XM_BACKEND_FLINT", "0"),
+    ("XM_BACKEND_LAPACK", "0"),
+    ("XM_BACKEND_MKL", "0"),
+    ("XM_BACKEND_CUDA", "0"),
+)
+
+# ★ **明确「不镜像」的构建期宏 + 理由**（rev6）：镜像清单与豁免清单都**写死**
+#   ⇒ 漂移检查不会把"故意不镜像"误报成漂移 ⇒ 也不会把"忘了镜像"藏起来。
+BUILD_DEFS_NOT_MIRRORED = {
+    "XM_BUILD_TYPE": "只喂给**非数值**入口 `XmVersion_AskBuild` 的诊断串"
+                     "（src/Core/Base/Version.cpp 自带 `#ifndef` 兜底）⇒ 不在测量面"
+                     "⇒ 镜像它只会把某个具体构建的名字写死进门禁，制造新的漂移面。",
+}
+
+
+def build_def_flags(family: str) -> List[str]:
+    """构建期编译定义的旗串形态（GCC: `-DX=1`；MSVC: `/DX=1`）。"""
+    prefix = "/D" if family == "msvc" else "-D"
+    return ["%s%s=%s" % (prefix, name, val) for name, val in BUILD_DEF_VALUES]
+
+
+BUILD_DEF_NAMES = tuple(name for name, _ in BUILD_DEF_VALUES)
+
+# 构建系统里"形如 XM_NAME=..."的定义行（`add_compile_definitions` /
+# `target_compile_definitions` 的实参）。★ **只认行首的 `XM_<NAME>=`**：这样
+# `set(...)` / `if(...)` / `option(...)` 这三类
+# **不是定义**的行不会被误收（实测：整个 cmake/ 树里按此式只收到 16 个真定义）。
+RE_CMAKE_DEF = re.compile(r"(?m)^[ \t]*(XM_[A-Z0-9_]+)[ \t]*=")
 # ── FMA **指令集**落地旗串（rev5，A-024）────────────────────────────────────
 #
 # ★ **为什么必须显式打开 FMA 指令集**：`-ffp-contract=on` 只表示**允许**编译器
@@ -1371,9 +1463,15 @@ def compiler_candidates() -> List[str]:
 
 
 def common_flags(family: str) -> List[str]:
+    """公共旗串（语言/纪律/浮点纪律旗 + **构建期编译定义镜像**，rev6）。
+
+    ★ **rev6**：构建期编译定义镜像**必须**在公共旗串里 ⇒ 三个构型（A/B/C）
+      拿到**完全相同**的定义 ⇒ 定义不是变量 ⇒ 不会污染 A vs B 的合规比对，
+      也不会让 A vs C 的对照差异"多出与 FMA 无关的一项"。
+    """
     if family == "msvc":
-        return list(MSVC_COMMON)
-    flags = list(GCC_COMMON)
+        return list(MSVC_COMMON) + build_def_flags("msvc")
+    flags = list(GCC_COMMON) + build_def_flags("gcc")
     if platform.machine().lower() in X86_NAMES:
         flags += GCC_FP_X86
     return flags
@@ -1409,6 +1507,44 @@ def config_flags(family: str, key: str) -> List[str]:
 
 def config_all_flags(family: str, key: str) -> List[str]:
     return common_flags(family) + config_flags(family, key)
+
+
+def collect_cmake_defined_macros(root: str) -> Set[str]:
+    """扫出**构建系统下发**的编译期宏名（`cmake/**/*.cmake` 里形如 `XM_NAME=` 的行）。
+
+    ★ **口径**：`add_compile_definitions` / `target_compile_definitions` 的实参
+      形如 `XM_<NAME>=...` 且**位于行首** ⇒ 用 `RE_CMAKE_DEF` 收取。
+      ⇒ `set(...)` / `if(...)` / `option(...)` 这三类
+      **不是定义**的行不会被误收（实测：整个 cmake/ 树按此式收到 16 个真定义）。
+    """
+    names: Set[str] = set()
+    cmake_dir = os.path.join(root, "cmake")
+    for dirpath, _dirs, files in os.walk(cmake_dir):
+        for fname in sorted(files):
+            if not fname.endswith(".cmake"):
+                continue
+            try:
+                text = xmfs.read_text(os.path.join(dirpath, fname))
+            except OSError:
+                continue
+            for m in RE_CMAKE_DEF.finditer(text):
+                names.add(m.group(1))
+    return names
+
+
+def check_build_defs_mirror(defined: Set[str]) -> List[str]:
+    """构建期宏**镜像漂移**检查：返回「构建下发、但本门禁既未镜像也未显式豁免」的宏名。
+
+    ★ **为什么要有这道检查（rev6）**：rev6 的实测失效案例证明——**构建期宏一漂移，
+      门禁就可能"哑火"**（探针编译失败 ⇒ SKIPPED ⇒ 什么都没测）⇒ 而 SKIPPED 在
+      `required=false` 下**不阻断** ⇒ 故障可以潜伏很久（本次潜伏了整整一个波次：
+      R11 合入 GPU 层 ⇒ R12 波开工时门禁已在 SKIPPED 状态）。
+      ⇒ 这道检查把"哑火"变成"**每次跑都报出来的漂移告警**"。
+
+    ★ **返回空 = 无漂移**（不是"没查过"）：扫描面 = `cmake/**/*.cmake` 全树。
+    """
+    known = set(BUILD_DEF_NAMES) | set(BUILD_DEFS_NOT_MIRRORED)
+    return sorted(defined - known)
 
 
 class BuildResult(NamedTuple):
@@ -2176,6 +2312,18 @@ def run_gate(root: str, write: bool, keep_temp: bool,
         cache = new_cache()
     print("bitwise G8 位级可复现门禁")
     print("  根目录: %s" % root)
+    # ★ **rev6：构建期编译定义镜像漂移检查**（先口径、再数字）。
+    #   探针**直接编译库源文件** ⇒ 构建系统下发的编译期宏在探针侧也必须存在
+    #   ⇒ 未镜像 ⇒ 探针可能编译失败 ⇒ 门禁 SKIPPED ⇒ 什么都没测（2026-11-15 实测形态）。
+    cmake_defined = collect_cmake_defined_macros(root)
+    drift = check_build_defs_mirror(cmake_defined)
+    print("  构建期编译定义镜像: 构建下发 %d 个宏；本门禁未镜像且未豁免 %d 个"
+          % (len(cmake_defined), len(drift)))
+    if drift:
+        print("    ★ **镜像漂移告警**: %s" % ", ".join(drift))
+        print("    \u21d2 探针直接编译库源文件 \u21d2 未镜像的宏可能让探针编译失败 \u21d2 门禁 SKIPPED")
+        print("    \u21d2 请在 tools/gates/bitwise.py 的 BUILD_DEF_VALUES 补镜像，"
+              "或写进 BUILD_DEFS_NOT_MIRRORED 并写明理由")
     disc = discover(root, cache)
     cands = disc.cands
     unsupported = disc.unsupported
@@ -2651,6 +2799,55 @@ def _make_mini_repo(root: str) -> str:
     mini = os.path.join(root, "mini")
     _write(os.path.join(mini, "include", "XMath", "Demo", "Demo.h"), MINI_HEADER)
     _write(os.path.join(mini, "src", "Demo", "Demo.cpp"), MINI_SOURCE)
+    return mini
+
+
+# ── 「构建期宏」夹具（rev6）：源文件**要求**构建期宏存在（static_assert）─────
+#
+# ★ **为什么要单独造（rev6）**：2026-11-15 实测的失效案例正是这一形态——
+#   `src/Gpu/BackendCpu.cpp` 里的 `static_assert(XM_HAVE_CUDA == 0 || ...)`
+#   ⇒ 探针**直接编译库源文件** ⇒ 探针侧没有这个宏 ⇒ **硬编译错误**
+#   ⇒ 门禁 SKIPPED ⇒ **什么都没测**。
+#   ⇒ 这个夹具钉的是**行为**：「镜像生效 ⇒ 探针仍能编过 ⇒ 门禁仍能测」
+#   （而不是钉"旗串里有没有某个字符串"这种实现细节）。
+MINI_BUILDDEF_SOURCE = r"""
+#include "XMath/Demo/Demo.h"
+
+/* ★ 复刻 2026-11-15 实测的失效形态（src/Gpu/BackendCpu.cpp）：源文件**要求**
+   构建期宏存在 ⇒ 探针侧没镜像这个宏 ⇒ **硬编译错误** ⇒ 门禁 SKIPPED
+   ⇒ 什么都没测。 */
+static_assert(XM_HAVE_CUDA == 0 || XM_HAVE_CUDA == 1,
+              "XM_HAVE_CUDA 必须是 0/1（03 篇 §3.5）");
+
+XmStatus XmDemo_Square(double x, double* value, XmErrBound* err)
+{
+    if (x != x) {
+        return XM_BAD_PARAM;
+    }
+    *value = x * x + 1.0;
+    err->abs = 0.0;
+    err->rel = 0.0;
+    return XM_OK;
+}
+
+XmStatus XmDemo_Cube(double x, double y, double* value, XmErrBound* err)
+{
+    if (x != x || y != y) {
+        return XM_BAD_PARAM;
+    }
+    *value = x * y * (x + y) / 3.0;
+    err->abs = 0.0;
+    err->rel = 0.0;
+    return XM_OK;
+}
+"""
+
+
+def _make_mini_builddef_repo(root: str) -> str:
+    """造一个「源文件要求构建期宏存在」的微型库（rev6 夹具），返回其根目录。"""
+    mini = os.path.join(root, "mini_builddef")
+    _write(os.path.join(mini, "include", "XMath", "Demo", "Demo.h"), MINI_HEADER)
+    _write(os.path.join(mini, "src", "Demo", "Demo.cpp"), MINI_BUILDDEF_SOURCE)
     return mini
 
 
@@ -3309,6 +3506,57 @@ def selftest() -> int:
         expect("混档" in ds.reasons.get("XmDemo_Mixed", ""),
                "S23：混档入口的理由必须点明「混档」（实得 %r）"
                % ds.reasons.get("XmDemo_Mixed"))
+
+    # ── S24 构建期编译定义镜像（rev6）：探针侧必须拿到构建下发的宏 ───────
+    #   ★ 钉的是**实测失效的那一个宏**（2026-11-15：缺 XM_HAVE_CUDA ⇒ 探针
+    #     编译 src/Gpu/BackendCpu.cpp 失败 ⇒ 门禁 SKIPPED ⇒ 什么都没测）。
+    expect("XM_HAVE_CUDA" in BUILD_DEF_NAMES,
+           "S24：镜像清单必须含 XM_HAVE_CUDA（缺它门禁会哑火 ⇒ SKIPPED ≠ 通过）")
+    expect("XM_FP_FAST" in BUILD_DEF_NAMES,
+           "S24：镜像清单必须含 XM_FP_FAST（公共头按它封顶认证级别）")
+    expect("-DXM_HAVE_CUDA=0" in common_flags("gcc"),
+           "S24：GCC 公共旗串必须带 -DXM_HAVE_CUDA=0")
+    expect("/DXM_HAVE_CUDA=0" in common_flags("msvc"),
+           "S24：MSVC 公共旗串必须带 /DXM_HAVE_CUDA=0")
+    expect("-DXM_HAVE_CUDA=0" in config_all_flags("gcc", "A"),
+           "S24：构型 A 必须带上构建定义（否则探针编译失败 ⇒ 门禁哑火）")
+    # ★ 三个构型的构建定义必须**完全相同**（定义不是变量 ⇒ 不污染 A vs B 比对）
+    for _key in CONFIG_KEYS:
+        _fx = [f for f in config_all_flags("gcc", _key) if f.startswith("-DXM_")]
+        _fa = [f for f in config_all_flags("gcc", "A") if f.startswith("-DXM_")]
+        expect(_fx == _fa,
+               "S24：构型 %s 的构建定义必须与 A 完全相同（定义不是变量）" % _key)
+
+    # ── S25 镜像漂移检查：构建下发但未镜像的宏必须被抓出来 ─────────────
+    _known = set(BUILD_DEF_NAMES) | set(BUILD_DEFS_NOT_MIRRORED)
+    expect(check_build_defs_mirror(set(_known)) == [],
+           "S25：无漂移时不得报漂移")
+    expect(check_build_defs_mirror(set(_known) | {"XM_HAVE_NEWBACKEND"})
+           == ["XM_HAVE_NEWBACKEND"],
+           "S25：新增的未镜像宏必须被抓出来（否则门禁会再次哑火）")
+    expect(check_build_defs_mirror({"XM_BUILD_TYPE"}) == [],
+           "S25：显式豁免的宏不得被误报成漂移（豁免要写在表里才作数）")
+    _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    _real_defs = collect_cmake_defined_macros(_repo_root)
+    expect(len(_real_defs) >= 16,
+           "S25：真实 cmake 树里的构建定义应 ≥ 16 个（实得 %d）" % len(_real_defs))
+    expect(check_build_defs_mirror(_real_defs) == [],
+           "S25：真实 cmake 树不得有镜像漂移（实得 %s）"
+           % check_build_defs_mirror(_real_defs))
+
+    # ── S26 端到端（需要编译器）：源文件 static_assert 构建期宏 ⇒ 必须仍能跑 ─
+    #   ★ 这是**行为**断言（门禁仍能测），不是"旗串里有某个字符串"的实现断言。
+    if comp is None:
+        print("selftest SKIPPED S26 端到端：找不到 C++ 编译器（未跑，不是通过）")
+    else:
+        with tempfile.TemporaryDirectory(prefix="xmath_bitwise_s26_") as tmp:
+            mini_bd = _make_mini_builddef_repo(tmp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_bd = run_gate(mini_bd, True, False)
+            expect(rc_bd == EXIT_PASS,
+                   "S26：源文件 static_assert 构建期宏时门禁必须仍能跑（实得 %d）"
+                   % rc_bd)
 
     if failures:
         print("selftest FAILED: %d/%d 例失败" % (failures, total))
