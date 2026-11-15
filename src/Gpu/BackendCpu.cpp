@@ -29,6 +29,13 @@
  *  线程:   immutable（纯函数，无状态；无全局可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev2  给 `XM_HAVE_CUDA` 补 `#ifndef` 兜底（= 0）：该宏**只**由
+ *                      `cmake/XMathOptions.cmake` 的 `add_compile_definitions` 下发 ⇒
+ *                      **任何不经 CMake 直接编译库源者**（位级探针、外部使用者、自研
+ *                      工具链）都会在本 TU **硬编译失败** ⇒ 源码树不能脱离 CMake 独立
+ *                      编译。兜底值 0 与 `#if XM_HAVE_CUDA` 对未定义标识符求值为 0
+ *                      **完全一致** ⇒ **零行为变更**；CMake 构建下该宏恒定义 ⇒ 兜底
+ *                      **不生效** ⇒ 下面的 0/1 断言仍然有效（台账 A-233）。
  *      2026-10-25  rev1  初版（W-GPU：横切-G 后端抽象首批）
  *============================================================================*/
 #include "XMath/Gpu/Device.h"
@@ -42,6 +49,15 @@ namespace gpu {
 // 本版未实现 CUDA 后端 ⇒ 恒走 CPU 参考后端（假阳性禁令见 17 篇 §4.4 + 03 篇 §3.5）。
 // NOTE: 按 03 篇 §3.5，该宏必须下发 0/1 ⇒ 这里断言它**不是** CMake 的 ON/OFF 字符串
 //   （否则 `#if XM_HAVE_CUDA` 会把 "ON" 求值为 0 ⇒ 开了也判成「没有」）。
+// ★ 兜底（rev2，台账 A-233）：`XM_HAVE_CUDA` 只由 `cmake/XMathOptions.cmake` 下发 ⇒
+//   不经 CMake 直接编译库源者（位级探针、外部使用者）会在**下一行**硬编译失败
+//   （`static_assert` 要求该宏**存在**，而 `#if` 遇未定义标识符只求值为 0、不报错）。
+//   兜底值 0 与 `#if XM_HAVE_CUDA` 的求值**完全一致** ⇒ 零行为变更；CMake 构建下
+//   该宏恒定义 ⇒ 兜底不生效 ⇒ 断言照常生效。措辞照抄 `include/XMath/Core/Precision.h`
+//   对 `XM_FP_FAST` 的同式兜底（house style：宁可宣称更严，也不虚报能力）。
+#ifndef XM_HAVE_CUDA
+#define XM_HAVE_CUDA 0
+#endif
 static_assert(XM_HAVE_CUDA == 0 || XM_HAVE_CUDA == 1,
               "XM_HAVE_CUDA 必须是 0/1（03 篇 §3.5）");
 
