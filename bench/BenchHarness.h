@@ -222,9 +222,21 @@ struct BenchReading {
 };
 
 /// 聚合口径名称（写进报告头与基线 ⇒ 口径必须可追溯）
+///
+/// @note ★ **口径 = `min`**（18 篇 §1.2「**best-of-N 取 min**（N ≥ 3）」+ §6 验收锚点
+///   「`tools/benchgate.py` 以 15% 回退阈值、**best-of-N 取 min** 运行」）。
+///   此前本函数返回 `"median"` ⇒ **实现偏离契约** ⇒ 已由负责人订正（28 篇 **D-130**）。
+///   @note **为什么取 min 而不是中位**：同一进程内连续多轮测同一件事时，**被调度出去的那几轮
+///   必然更慢** ⇒ 取 min = 取「最少受干扰的那一次」⇒ 噪声最小 ⇒ **15% 阈值判据最灵敏**；
+///   中位会把被抢占的样本计进读数 ⇒ 读数系统性偏高 ⇒ **回退被低估**（更不容易判红）⇒
+///   与 18 篇 §1.2「单次采样会被调度噪声支配」的立意相反。
+///   @note ⚠ **与门禁的跨采样聚合不是一回事**：本口径是**进程内**（N 轮取 min）；
+///   `tools/gates/benchgate.py` 的 `--aggregate` 是**跨采样**（多份独立进程采样取中位）⇒
+///   跨采样取 min 会挑中「12 次里最走运的那一次」⇒ 基线**系统性偏乐观** ⇒ 回退比值天然偏大
+///   ⇒ 假红 ⇒ 故跨采样维持 median（门禁侧的理由写在其 `--aggregate` 帮助文本里）。
 inline const char* aggName()
 {
-    return "median";
+    return "min";
 }
 
 /// 小数组的中位数（就地插入排序；元素个数很少 ⇒ 不值得引入 <algorithm>）
@@ -433,7 +445,9 @@ BenchReading bestPerOpNs(F& fn, int64_t minIters = 1, int reps = kDefaultReps)
         out.reps = r + 1;
     }
 
-    /* ④ 聚合：主读数取中位；min/max 一并留痕（可离线复算其它口径） */
+    /* ④ 聚合：主读数取**最小**（18 篇 §1.2 的 best-of-N 取 min）；中位/最大一并留痕
+     *    （可离线复算其它口径）⇒ ★ 墙钟与 CPU 时间**同口径**（都用 min）⇒ 噪声归因
+     *    「外部抢占 vs 频率漂移」的两条对照量才可比（口径不同则该对照失效）。 */
     double perOp[kMaxReps];
     double cpuPerOp[kMaxReps];
     for (int r = 0; r < out.reps; ++r) {
@@ -443,6 +457,7 @@ BenchReading bestPerOpNs(F& fn, int64_t minIters = 1, int reps = kDefaultReps)
     out.medNsPerOp = medianOf(perOp, out.reps);
     out.minNsPerOp = perOp[0];
     out.maxNsPerOp = perOp[0];
+    double cpuMin = cpuPerOp[0];
     for (int r = 1; r < out.reps; ++r) {
         if (perOp[r] < out.minNsPerOp) {
             out.minNsPerOp = perOp[r];
@@ -450,9 +465,12 @@ BenchReading bestPerOpNs(F& fn, int64_t minIters = 1, int reps = kDefaultReps)
         if (perOp[r] > out.maxNsPerOp) {
             out.maxNsPerOp = perOp[r];
         }
+        if (cpuPerOp[r] < cpuMin) {
+            cpuMin = cpuPerOp[r];
+        }
     }
-    out.cpuNsPerOp = medianOf(cpuPerOp, out.reps);
-    out.nsPerOp = out.medNsPerOp;
+    out.cpuNsPerOp = cpuMin;
+    out.nsPerOp = out.minNsPerOp;   /* ★ 主读数 = 最小（契约口径，见 aggName()） */
     return out;
 }
 
