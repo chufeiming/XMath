@@ -2654,6 +2654,16 @@ extern "C" int XmTest_NumberTheoryPoly_Run(void)
                         CheckOutSameBytes(c, OutSameBytes(snapLd, &ld, sizeof snapLd),
                                           "PolyFactor 查询模式的 XM_OOM 路径：*leadDen 逐字节未被改动");
                     }
+                    /* ★ 所有权归还在此（W-R12-RVF-NT 根因 B）：查询模式**成功**时
+                     *   `*leadNum` / `*leadDen` 是**新建**的 `XmBigInt` 句柄（公共头
+                     *   `PolyFactor.h` 的 `@warning` 写明）⇒ 调用方必须自行
+                     *   `XmBigInt_Release` ⇒ 否则成功路径上每趟泄漏两个句柄。*/
+                    if (ln != nullptr) {
+                        (void)XmBigInt_Release(ln);
+                    }
+                    if (ld != nullptr) {
+                        (void)XmBigInt_Release(ld);
+                    }
                 }
                 c.Check(hit > 0u, "OOM 锚：PolyFactor 查询模式的扫描**真的**触发了 XM_OOM（非空转）");
             }
@@ -2715,10 +2725,18 @@ extern "C" int XmTest_NumberTheoryPoly_Run(void)
                         CheckOutSameBytes(c, OutSameBytes(snapLd, &ld, sizeof snapLd),
                                           "PolyFactor 填充模式的 XM_OOM 路径：*leadDen 逐字节未被改动");
                     }
-                    /* ⚠ **失败路径上不释放调用方数组里的因子句柄**：修前实现把那批
-                     *   句柄**既交给了调用方、又在失败路径上自己释放了** ⇒ 调用方
-                     *   拿到的是**悬垂指针** ⇒ 释放它就是 double free ⇒ 这里
-                     *   **故意不释放**（修后实现根本不写这个数组 ⇒ 无泄漏）。 */
+                    /* ★ 所有权归还在此（W-R12-RVF-NT 根因 B）：填充模式**成功**时
+                     *   `factors[i]` 是**新建**的因子句柄（公共头 `PolyFactor.h` 的
+                     *   `@warning` 写明）⇒ 调用方必须逐个 `XmNumberTheory_PolyRelease`。
+                     *   ⚠ 失败路径上 `factors[]` **不被写入**（本实现「内部工作区算完
+                     *     → 最后一次性提交」）⇒ 数组里恒为 NULL ⇒ 统一释放是安全的
+                     *     （修前实现曾把句柄**既交给调用方、又在失败路径上自己释放**
+                     *       ⇒ 悬垂指针 ⇒ 当时只能不释放；今已不成立）。*/
+                    for (int32_t i = 0; i < 8; ++i) {
+                        if (factors[i] != nullptr) {
+                            (void)XmNumberTheory_PolyRelease(factors[i]);
+                        }
+                    }
                     if (ln != nullptr) {
                         (void)XmBigInt_Release(ln);
                     }

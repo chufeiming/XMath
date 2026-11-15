@@ -1051,6 +1051,12 @@ XmStatus XmI_PolyDivMod(const XmPolyOpaque* a, const XmPolyOpaque* b, XmPolyOpaq
                 q.dens[shift] = nullptr;
             }
             if (!XM_SUCCEEDED(st)) {
+                /* ★ `cn` / `cd` 是本轮**借来**的（后面还要参与 `r -= c·x^shift·b`）
+                   ⇒ 失败出口必须**就地归还**；否则下面那句统一释放被 `break` 跳过
+                   ⇒ 每轮泄漏一对 `XmBigInt`（22 篇 §3.1：内部工作区的资源在**每一个**
+                   出口都要回收；D-22 的上界纪律同理适用于资源）。 */
+                (void)XmBigInt_Release(cn);
+                (void)XmBigInt_Release(cd);
                 break;
             }
             q.nums[shift] = qn;
@@ -1145,6 +1151,8 @@ XmStatus XmI_PolyDeriv(const XmPolyOpaque* a, XmPolyOpaque* out)
     XmBigInt one = nullptr;
     st = MakeOne(&one);
     if (!XM_SUCCEEDED(st)) {
+        /* ★ `out` 的系数数组已由 `XmI_PolyAlloc` 申请 ⇒ 失败路径必须自行释放。*/
+        XmI_PolyFree(out);
         return st;
     }
     for (int32_t i = 1; i <= da; ++i) {
