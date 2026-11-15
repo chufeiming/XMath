@@ -11,6 +11,12 @@
  *      `XM_DOMAIN`）；LDLT 适用于半正定或需避免开方（D 出现非正 ⇒ 同 `XM_DOMAIN`）；
  *      Bunch–Kaufman 适用于**对称不定**（1×1 与 2×2 块枢轴）。**对称不定矩阵不能走
  *      LLT 路径并把失败伪装成"矩阵奇异"**——失败原因必须可区分（07 篇 §4.3）。
+ *      ⇒ **失败码分工钉死（D-125 裁定）**：`XM_DOMAIN` 判「**输入不在本形态的
+ *      定义域内**」——LLT / LDLT 路径的**非正定**（含 LDLT 的 D 出现非正）与
+ *      **对称性校验超差**；`XM_SINGULAR` 判「**矩阵精确奇异（det = 0）**」——
+ *      **只** Bunch–Kaufman 路径可能如此（1×1 枢轴恰为 0 且无 2×2 块枢轴可兜）
+ *      ⇒ ⇒ 同一奇异矩阵走 `CholLlt` 得 `XM_DOMAIN`、走 `CholBunchKaufman` 得
+ *      `XM_SINGULAR`，**两个码可区分**（07 篇 §5、§6 锚点 54）。
  *
  *      **R2 对称性校验的容差有出处**：本层用
  *      `|A_ij − A_ji| <= 100·eps·max_ij|A_ij|` 判对称性（容差来源：Cholesky 后向
@@ -19,6 +25,13 @@
  *
  *      **R3 2×2 块枢轴的可见性**：结果结构给出 `twoByTwoBlocks` 计数，调用方据此
  *      判定"本分解确实走了块枢轴路径"（07 篇 §6 验收锚点 7 的断言对象）。
+ *
+ *      **R4 ±Inf 入参口径（族级 `@note`；D-124 裁定）**：本族**不因入参含 ±Inf
+ *      单独失败**（03 篇 §5.1：多数函数对 ±Inf 入参有定义，直接判 `XM_BAD_PARAM`
+ *      会误杀合法的极限用法）——入参校验**只把 NaN 当坏参数**（⇒ `XM_BAD_PARAM`），
+ *      **±Inf 一律放行**；**运算结果非有限** ⇒ `XM_NUMERIC`（数值失效，**不是**
+ *      参数错）；结果有限 ⇒ 照常返回 `XM_OK`。⇒ 本条是**族级**约定（各入口的
+ *      `@retval` 已逐条登记 `XM_NUMERIC`），**不逐入口重复刷屏**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts、linalg/status
  *  导出:   XmLinalgCholResult、XmLinalg_CholQuery、XmLinalg_CholLlt、
@@ -28,6 +41,12 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev2  ★ **D-125 裁定落地（只改注释，ABI 零漂移）**：①
+ *                      `XmLinalg_CholBunchKaufman` 的 `@retval XM_SINGULAR` 措辞
+ *                      对齐为「1×1 枢轴恰为 0 且无 2×2 块枢轴可兜 ⇒ 该矩阵精确奇异
+ *                      （det = 0）」；② 文件头 R1 段补**三形态的失败码分工**
+ *                      （`XM_DOMAIN` = 不在定义域内；`XM_SINGULAR` = 精确奇异）；
+ *                      ③ 族级 `@note` 补 ±Inf 入参口径（D-124 裁定）。
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_CHOLESKY_H
@@ -86,6 +105,8 @@ XmStatus XmLinalg_CholQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmL
  * @retval XM_DOMAIN     矩阵非对称（超出对称性容差），或非正定。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **正定性检验失败判 `XM_DOMAIN` 而非 `XM_BAD_PARAM`**：前者是"输入不在本
  *       函数的定义域内"，后者是"调用方传错了参数"（07 篇 §4.3、§5）。
  * @see XmLinalg_CholBunchKaufman
@@ -104,6 +125,8 @@ XmStatus XmLinalg_CholLlt(const XmMatrixView* a, const XmLinalgOpts* opts, void*
  * @retval XM_DOMAIN     矩阵非对称，或 D 出现非正元素。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @see XmLinalg_CholLlt
  */
 XmStatus XmLinalg_CholLdl(const XmMatrixView* a, const XmLinalgOpts* opts, void* work,
@@ -120,6 +143,9 @@ XmStatus XmLinalg_CholLdl(const XmMatrixView* a, const XmLinalgOpts* opts, void*
  * @retval XM_DOMAIN     矩阵非对称（超出对称性容差）。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_SINGULAR  1×1 枢轴恰为 0 且无 2×2 块枢轴可兜 ⇒ 该矩阵精确奇异（det = 0）。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note 结果的 `twoByTwoBlocks` 给出 2×2 块枢轴的个数（块枢轴路径的可见标志）。
  * @note **D 的 2×2 块存放在对角线上**：第 k 个 2×2 块占 `d[k][k]`、`d[k][k+1]`、
  *       `d[k+1][k]`、`d[k+1][k+1]`。

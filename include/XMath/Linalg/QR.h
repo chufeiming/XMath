@@ -24,6 +24,13 @@
  *      （`R_ii >= 0`）⇒ 分解唯一、可逐元素断言；列主元路径的 `colPivot[j]` =
  *      **原矩阵中成为置换后第 j 列的来源列下标** ⇒ `(A·P)[:, j] = A[:, colPivot[j]]`。
  *      两条都只改注释即写进公共面（本文件 rev2 未动任何签名与结构体布局）。
+ *
+ *      **R5 ±Inf 入参口径（族级 `@note`；D-124 裁定）**：本族**不因入参含 ±Inf
+ *      单独失败**（03 篇 §5.1：多数函数对 ±Inf 入参有定义，直接判 `XM_BAD_PARAM`
+ *      会误杀合法的极限用法）——入参校验**只把 NaN 当坏参数**（⇒ `XM_BAD_PARAM`），
+ *      **±Inf 一律放行**；**运算结果非有限** ⇒ `XM_NUMERIC`（数值失效，**不是**
+ *      参数错）；结果有限 ⇒ 照常返回 `XM_OK`。⇒ 本条是**族级**约定（各入口的
+ *      `@retval` 已逐条登记 `XM_NUMERIC`），**不逐入口重复刷屏**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts、linalg/status
  *  导出:   XmLinalgQrResult、XmLinalg_QrQuery、XmLinalg_QrFactor、
@@ -34,6 +41,10 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev  **族级 `@note`：±Inf 入参口径**（D-124 裁定，**只改注释**）：
+ *                      本族不因入参含 ±Inf 单独失败（03 篇 §5.1）；运算结果非有限 ⇒
+ *                      `XM_NUMERIC`；结果有限 ⇒ 照常返回 `XM_OK`。结构体布局与全部
+ *                      入口签名**一字未动**（ABI 零漂移）。
  *      2026-10-23  rev2  写死符号约定（R_ii >= 0）与列主元的置换语义
  *                      （colPivot[j] = 置换后第 j 列的来源列下标）；**只改注释**，
  *                      结构体布局与三条入口签名一字未动（ABI 零漂移）
@@ -95,6 +106,8 @@ XmStatus XmLinalg_QrQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmLin
  * @retval XM_BAD_PARAM a / result 为空，视图非法，rows < cols，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC 运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **误差界口径**：`err.abs` 是 `‖computed − exact‖₂` 的上界；`err.rel` 是相对上界。
  * @note **符号约定**：`R` 的对角元**恒非负**（`R_ii >= 0`；秩亏时 `R_ii = 0`）——
  *       Householder 反射的稳定符号约定会让对角元符号随数据变号 ⇒ 实现因此在分解
@@ -135,6 +148,8 @@ XmStatus XmLinalg_QrPivotQuery(const XmMatrixView* a, const XmLinalgOpts* opts, 
  * @retval XM_BAD_PARAM a / result 为空，视图非法，rows < cols，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC 运算中产生 NaN / ±Inf。
+ * @retval XM_OOM       工作区分配失败。
+ * @retval XM_OVERFLOW  结果缓冲尺寸不足（按 22 篇 §3.1 例外 E1：写入所需行数与列数）。
  * @note **符号约定**：与 `XmLinalg_QrFactor` 同 —— `R` 的对角元**恒非负**
  *       （`R_ii >= 0`）⇒ (R, P) 唯一确定 Q（07 篇 §4.2）。
  * @note **置换语义**：`colPivot[j]` = **原矩阵中成为置换后第 j 列的来源列下标**

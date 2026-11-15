@@ -71,6 +71,13 @@
  *      超限中止）且**一个字段都不写**；**不可**写成 `XM_OK` + `XM_CERT_INCONCLUSIVE`
  *      （后者语义是"调用成功、结果有效、只是判定不充分"，03 篇 §4.2）。**非对称路径
  *      同一口径**：QR 迭代预算耗尽 ⇒ `XM_CONVERGENCE` 且**一个字段都不写**。
+ *
+ *      **R6 ±Inf 入参口径（族级 `@note`；D-124 裁定）**：本族**不因入参含 ±Inf
+ *      单独失败**（03 篇 §5.1：多数函数对 ±Inf 入参有定义，直接判 `XM_BAD_PARAM`
+ *      会误杀合法的极限用法）——入参校验**只把 NaN 当坏参数**（⇒ `XM_BAD_PARAM`），
+ *      **±Inf 一律放行**；**运算结果非有限** ⇒ `XM_NUMERIC`（数值失效，**不是**
+ *      参数错）；结果有限 ⇒ 照常返回 `XM_OK`。⇒ 本条是**族级**约定（各入口的
+ *      `@retval` 已逐条登记 `XM_NUMERIC`），**不逐入口重复刷屏**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts
  *  导出:   XmLinalgEigenResult、XmLinalgNonsymResult、XmLinalg_EigenQuery、
@@ -82,6 +89,10 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev  **族级 `@note`：±Inf 入参口径**（D-124 裁定，**只改注释**）：
+ *                      本族不因入参含 ±Inf 单独失败（03 篇 §5.1）；运算结果非有限 ⇒
+ *                      `XM_NUMERIC`；结果有限 ⇒ 照常返回 `XM_OK`。结构体布局与全部
+ *                      入口签名**一字未动**（ABI 零漂移）。
  *      2026-10-25  rev10 ★ **补 5 条 `[EVOLVING]` 的取级理由（只改注释）**：
  *                      `XmLinalgEigenResult` / `XmLinalgNonsymResult` /
  *                      `XmLinalg_EigenQuery` / `XmLinalg_SymEigen` /

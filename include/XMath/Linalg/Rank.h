@@ -18,6 +18,13 @@
  *      δ（默认 δ = 10·eps·σ₁），则"秩 = i"与"秩 = i+1"在数值上不可区分 ⇒ 返回
  *      `XM_CERT_INCONCLUSIVE` 并同时给出 `rankLow` / `rankHigh` 两个候选
  *      （07 篇 §4.6；03 篇 §4.1 的标准用法）。
+ *
+ *      **R4 ±Inf 入参口径（族级 `@note`；D-124 裁定）**：本族**不因入参含 ±Inf
+ *      单独失败**（03 篇 §5.1：多数函数对 ±Inf 入参有定义，直接判 `XM_BAD_PARAM`
+ *      会误杀合法的极限用法）——入参校验**只把 NaN 当坏参数**（⇒ `XM_BAD_PARAM`），
+ *      **±Inf 一律放行**；**运算结果非有限** ⇒ `XM_NUMERIC`（数值失效，**不是**
+ *      参数错）；结果有限 ⇒ 照常返回 `XM_OK`。⇒ 本条是**族级**约定（各入口的
+ *      `@retval` 已逐条登记 `XM_NUMERIC`），**不逐入口重复刷屏**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/precision、linalg/matrix、linalg/opts、linalg/status
  *  导出:   XmLinalgRankResult、XmLinalg_RankQuery、XmLinalg_RankFactor
@@ -26,6 +33,10 @@
  *  线程:   reentrant（无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev  **族级 `@note`：±Inf 入参口径**（D-124 裁定，**只改注释**）：
+ *                      本族不因入参含 ±Inf 单独失败（03 篇 §5.1）；运算结果非有限 ⇒
+ *                      `XM_NUMERIC`；结果有限 ⇒ 照常返回 `XM_OK`。结构体布局与全部
+ *                      入口签名**一字未动**（ABI 零漂移）。
  *      2026-10-20  rev1  初版（L3-T1：稠密线性代数层）
  *============================================================================*/
 #ifndef XMATH_LINALG_RANK_H
@@ -79,6 +90,8 @@ XmStatus XmLinalg_RankQuery(const XmMatrixView* a, const XmLinalgOpts* opts, XmL
  * @retval XM_BAD_PARAM a / result 为空，视图非法，或工作区容量不足。
  * @retval XM_UNSUPPORTED 维数超出内置覆盖范围（f64 档 n <= 512）。
  * @retval XM_NUMERIC    运算中产生 NaN / ±Inf。
+ * @retval XM_CONVERGENCE 内部的奇异值迭代在 `opts->maxIterations` 内未收敛。
+ * @retval XM_OOM       工作区分配失败。
  * @note `err` 恒为 `abs = +inf`（"误差界未知"的诚实出口）：秩是**判定量**不是误差量
  *       （03 篇 §3.4 的硬纪律）。
  * @note `cert` **不会**是 `XM_CERT_EXACT`：阈值 τ 的常数是经验值。
