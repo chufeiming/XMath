@@ -3,8 +3,9 @@
  *------------------------------------------------------------------------------
  *  文件:   Ode.h
  *  模块:   numeric（L6 数值方法） / ode（常微分方程初值问题）
- *  职责:   显式 Runge–Kutta 初值积分（**RK45 5(4)** 与 **DOP853 8(5,3)** 两条
- *          路径）：PI 步长控制、嵌入对误差估计、稠密输出与事件零穿越定位
+ *  职责:   初值积分（**RK45 5(4)** / **DOP853 8(5,3)** 两条显式路径 +
+ *          **ARK/IMEX 线性隐式型基对**一条）：PI 步长控制、嵌入对 / 步长减半
+ *          误差估计、稠密输出与事件零穿越定位
  *  版权:   Copyright (c) 2026 XMath Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -26,15 +27,23 @@
  *      权与 7 阶稠密输出的连续延拓系数，全部取自 Hairer & Wanner 的 `dop853.f`
  *      （官方发布版）⇒ 头注释声明「哪条路径给哪种稠密输出」，避免调用方把两种
  *      形态的精度混用。
+ *
+ *      **R5 ARK/IMEX 路径只做「基对」，能力边界写死在正文**：本路径落地的是
+ *      **线性隐式型的基对**（α = b = (1/2,1/2)、γ = 1 − 1/√2、**阶 2**、
+ *      **L-稳定**）⇒ **不是** LSODA（无自动刚性切换、无 Adams/BDF 双格式）、
+ *      **不是**完整的多物理场 IMEX 分裂（无字段分裂、无多右端项回调）⇒
+ *      调用方**不得**按「ARK/IMEX = LSODA」理解（10 篇 §4.6.2）。
  *------------------------------------------------------------------------------
  *  依赖:   core/precision、core/status、numeric/chebyshev（取三个上界宏）
  *  导出:   XmOdeMethod、XmOdeStopReason、XmOdeRhs、XmOdeEventFn、XmOdeOptions、
  *          XmOdeResult、XmNumeric_SolveOde、XmNumeric_OdeDense、
  *          XmNumeric_OdeResultFree
  *  不变量: 成功时 result->steps > 0 且 result->rhsEvals >= 7·result->steps
- *          （**DOP853 路径更强**：>= 12·result->steps，每接受步 12 次 RHS）；
- *          result->cert 恒为 XM_CERT_UNVERIFIED；失败时 result 不被改写
- *          （唯一例外：XM_OVERFLOW 按 22 篇 §3.1 的 E1 写 result->n 的需求数）
+ *          （**DOP853 路径更强**：>= 12·result->steps，每接受步 12 次 RHS；
+ *          **ARK/IMEX 路径**：>= (2n+2)·result->steps，一次尝试 = 1 个子步 ×
+ *          (2n+2) 次 RHS）；result->cert 恒为 XM_CERT_UNVERIFIED；失败时 result
+ *          不被改写（唯一例外：XM_OVERFLOW 按 22 篇 §3.1 的 E1 写 result->n 的
+ *          需求数）
  *  线程:   confined（一次求解内的状态在求解器对象里；不同求解互不共享）
  *------------------------------------------------------------------------------
  *  变更:
@@ -68,6 +77,13 @@
  *                             里「失败时不写任何字段」的**过宽措辞**——`XM_OVERFLOW`
  *                             按 22 篇 §3.1 的 **E1** **必**写 `result->n` 的需求数。
  *                             **签名 / 枚举值 / 结构体布局逐字节未变** ⇒ 零 ABI 漂移
+ *      2026-11-15  rev7  W-R12-ARK（ARK/IMEX 落地）：`XM_ODE_ARK_IMEX` 由「本版
+ *                             未实现」改为**已实现**（线性隐式型**基对**：阶 2 /
+ *                             L-稳定 / 步长减半误差估计）；`XM_ODE_LSODA` 仍**诚实**
+ *                             标「本版未实现」；**刚性声明 `stiffHint = 1` 仅
+ *                             ARK/IMEX 路径接受**；ARK/IMEX 另有
+ *                             `n <= XM_NUMERIC_MAX_NODES` 的判红（O(n²) 工作区）。
+ *                             **签名 / 枚举值 / 结构体布局逐字节未变** ⇒ 零 ABI 漂移
  *============================================================================*/
 #ifndef XMATH_NUMERIC_ODE_H
 #define XMATH_NUMERIC_ODE_H
@@ -82,11 +98,30 @@
 extern "C" {
 #endif
 
-/// ODE 积分格式（枚举即 ABI；值一经发布不改）
+/**
+ * @brief ODE 积分格式（枚举即 ABI；**值一经发布不改**）。[EVOLVING]
+ * @note **各值的能力边界**：`XM_ODE_DOP853` = 显式 RK 8(5,3)（12 级 + FSAL +
+ *       7 阶稠密输出）✅；`XM_ODE_RK45` = 显式 RK 5(4)（Dormand–Prince，参照
+ *       基线）✅；`XM_ODE_ARK_IMEX` = **成对隐式-显式（线性隐式型基对）** ✅
+ *       （**阶 2**、L-稳定；**能力边界见 `XmNumeric_SolveOde` 的 `@note`**）；
+ *       `XM_ODE_LSODA` = Stiff / 非 Stiff 自动切换 ⇒ **本版未实现**
+ *       （恒返回 `XM_UNSUPPORTED`）。
+ * @note **稳定级取 `[EVOLVING]` 的理由**（23 篇 §3 五件套第 2 件「稳定级」）：
+ *       ① **当前为何不能冻结**——本枚举的值域虽已定（0…3，发布后不改），但
+ *       **格式的能力边界仍在变**：`XM_ODE_LSODA` 仍**恒返回
+ *       `XM_UNSUPPORTED`** ⇒ 调用方**不可**用「枚举值」推断能力；
+ *       `XM_ODE_ARK_IMEX` 本版只落地**基对**（多物理场分裂、变阶**未做**）
+ *       ⇒ 同一枚举值的能力边界还会再变。
+ *       ② **冻结条件**——① LSODA 落地（或正式注销该枚举值）② ARK/IMEX 的
+ *       多物理场分裂与变阶落地并**冻结**能力边界 ③ 届时本枚举整体可改标
+ *       `[STABLE]`。
+ * @note **枚举即 ABI**：新增能力只能**加值**（取未用的值），**不得**改既有值
+ *       （改值 = ABI 漂移）。
+ */
 typedef enum XmOdeMethod {
     XM_ODE_DOP853   = 0, ///< 显式 RK 8(5,3)（12 级 + FSAL；7 阶稠密输出）✅ 已实现
     XM_ODE_LSODA    = 1, ///< Stiff / 非 Stiff 自动切换；**本版未实现**
-    XM_ODE_ARK_IMEX = 2, ///< 成对隐式-显式（刚性 + 多物理场）；**本版未实现**
+    XM_ODE_ARK_IMEX = 2, ///< 成对隐式-显式（线性隐式型**基对**；阶 2 / L-稳定）✅ 已实现
     XM_ODE_RK45     = 3  ///< 显式 RK 5(4)（Dormand–Prince）；参照基线 ✅ 已实现
 } XmOdeMethod;
 
@@ -144,7 +179,10 @@ typedef struct XmOdeOptions {
     int64_t       n;          ///< 解分量数；> 0；**上限 XM_NUMERIC_MAX_WORK_ELEMS / 7**（超出 ⇒ XM_BAD_PARAM）
     int64_t       maxSteps;   ///< 最大步数；> 0（超限 ⇒ XM_CONVERGENCE）
     uint8_t       method;     ///< XmOdeMethod；取值须落在枚举内
-    uint8_t       stiffHint;  ///< 1 = 调用方声明刚性（**本版据此返回 XM_UNSUPPORTED**）
+    uint8_t       stiffHint;  ///< 1 = 调用方声明刚性（**仅 XM_ODE_ARK_IMEX 接受**；
+                                ///< 显式非刚性格式（RK45 / DOP853）据此返回
+                                ///< XM_UNSUPPORTED；ARK/IMEX 路径**只作声明**，
+                                ///< 不改变算法）
     uint8_t       reserved[6];///< 保留；调用方必须置 0
 } XmOdeOptions;
 
@@ -182,11 +220,14 @@ typedef struct XmOdeResult {
  * @retval XM_BAD_PARAM opt / result 为空；structSize 不匹配；n <= 0；
  *                容差非正；maxSteps <= 0；minStep <= 0；t0 == tEnd；y0 为空；
  *                **n > XM_NUMERIC_MAX_WORK_ELEMS / 7**（该上界随该宏联动，
- *                故此处**不写派生裸值** ⇒ 宏一改，注释不会静默变陈旧）。
+ *                故此处**不写派生裸值** ⇒ 宏一改，注释不会静默变陈旧）；
+ *                **格式为 XM_ODE_ARK_IMEX 且 n > XM_NUMERIC_MAX_NODES**
+ *                （该路径的工作区是 O(n²) ⇒ 另有上界，见下方 @note）。
  * @retval XM_OVERFLOW result->y 为空或 result->yCap < n（此时写入 result->n
  *                = 所需元素数，调用方扩容后重试）。
- * @retval XM_UNSUPPORTED 请求的格式本版未实现（XM_ODE_LSODA / XM_ODE_ARK_IMEX），
- *                或 stiffHint = 1（本版只实现非刚性显式格式）。
+ * @retval XM_UNSUPPORTED 请求的格式本版未实现（**XM_ODE_LSODA**），或
+ *                **stiffHint = 1 且格式不是 XM_ODE_ARK_IMEX**（显式非刚性格式
+ *                不接受刚性声明）。
  * @retval XM_CONVERGENCE 步数上限耗尽，或步长触及 minStep 下限。
  * @retval XM_NUMERIC 右端项或事件函数产生非有限值，或回调返回非 XM_OK
  *                （该状态码**原样传播**）。
@@ -196,11 +237,14 @@ typedef struct XmOdeResult {
  *       **不承诺**字面返回 `XM_OOM`）。上限 = XM_NUMERIC_MAX_WORK_ELEMS / 7
  *       （受约束的是 7n 这个**元素数**，不是 n 本身；⚠ 此处**不写派生裸值**
  *       ⇒ 宏一改，注释不会静默变陈旧）。
- * @note ⚠ **两条路径的层内工作区不同**（本上限是**共用的判红门槛**）：RK45 路径
- *       是 **7n** 个阶段导数槽（加 6 块 n 元缓冲）；DOP853 路径是 **12n** 个阶段
- *       导数槽（加 13n 的状态/导数/稠密输出系数块，另有稠密输出状态自身的 9n
- *       与构造时的 4n 暂存）⇒ DOP853 路径的实际分配量是该门槛的**有界倍数**
- *       （仍为可证上界 ⇒ 分配失败仍被限制在有界申请上）。
+ * @note ⚠ **三条路径的层内工作区不同**（`<= XM_NUMERIC_MAX_WORK_ELEMS / 7`
+ *       是**共用的判红门槛**）：RK45 路径是 **7n** 个阶段导数槽（加 6 块 n 元
+ *       缓冲）；DOP853 路径是 **12n** 个阶段导数槽（加 13n 的状态/导数/稠密输出
+ *       系数块，另有稠密输出状态自身的 9n 与构造时的 4n 暂存）⇒ DOP853 路径的
+ *       实际分配量是该门槛的**有界倍数**（仍为可证上界 ⇒ 分配失败仍被限制在
+ *       有界申请上）；**ARK/IMEX 路径的工作区是 O(n²)**（矩阵 (I − hγJ) 就地 LU
+ *       + 若干 n 元缓冲）⇒ **另有 n <= XM_NUMERIC_MAX_NODES 的判红**
+ *       （28 篇 D-45 ①「有界分配」：上界先判红 ⇒ 分配量有可证上界）。
  *       ⚠ 稠密输出状态的 9n = 8 个连续延拓系数块 + **1 块求值工作区**
  *       （22 篇 §3.1：求值先写工作区、全部算完才提交 ⇒ 失败不写调用方出参）。
  * @note **DOP853 的误差估计口径**（03 篇 §8 范式 7：归约类算法必须声明口径）：
@@ -216,6 +260,30 @@ typedef struct XmOdeResult {
  *       ⇒ 本层不宣称全局误差界。
  * @note **有效上界取宽松者**：按 03 篇 §3.1 的 D-22 裁定，用
  *       `max(err.abs, err.rel·|value|)` 判「误差是否落在界内」。
+ * @note **ARK/IMEX 路径（XM_ODE_ARK_IMEX）的格式与口径**：
+ *       ① **格式**（线性隐式型基对；系数取自层内的 `ArkImexCoeffs.inc`，由
+ *       `GenArkImexCoeffs.py` 生成 ⇒ **禁手抄**）：
+ *       `(I − h·γ·J)·k_i = f(t_n + α_i·h, y_n + h·Σ_j a_ij·k_j)`、
+ *       `y_{n+1} = y_n + h·Σ_i b_i·k_i`，其中 γ = 1 − 1/√2、α = b = (1/2,1/2)、
+ *       J = ∂f/∂y 在**步首**的值（层内中心差分）⇒ **阶 2**、**L-稳定**
+ *       （R(∞) = 0）；A 严格下三角 ⇒ **无 Newton 迭代**。
+ *       ② **误差估计**：取**嵌入对**（用第一级的 k₁ 组成一阶嵌入解
+ *       ŷ = y_n + h·k₁）⇒ Δ = 2 阶解 − 一阶嵌入解 是 **O(h²)** 的量（**估计**、
+ *       **非上界**）⇒ **与方法的全局误差（O(h²)）同阶** ⇒ 步长控制的阶标度取
+ *       **1/2** ⇒ 容差语义与 RK45 / DOP853 路径一致（rtol ⇒ 全局误差 ~ rtol）；
+ *       全局截断误差仍走 `errEstimateAbs`（**估计**），`cert` 恒为
+ *       `XM_CERT_UNVERIFIED`。
+ *       ③ **稠密输出**：三次 Hermite（与 RK45 路径同形态）⇒ 步内插值误差
+ *       O(h⁴)，但端点值本身只有 2 阶精度 ⇒ **稠密输出整体不超过 2 阶**。
+ *       ④ **Jacobian 是步首的中心差分近似**（非解析导数）⇒ 对刚性问题是
+ *       **相对精度地板** ≈ |λ|·T·√u（u = 单位舍入）⇒ 需要精确 Jacobian 的场景
+ *       **不可**直接用本路径。
+ * @note **ARK/IMEX 路径的能力边界（不得冒称）**：① **不是 LSODA**（无自动
+ *       刚性切换、无 Adams/BDF 双格式）；② **不是完整的多物理场 IMEX 分裂**
+ *       （无字段分裂、无多右端项回调、无逐场误差控制）；③ **无变阶**（基对的
+ *       阶固定为 2）；④ `stiffHint` 在本路径**只作声明**，不改变算法（路径
+ *       恒为隐式线性化）；⑤ **Jacobian 是步首的中心差分近似**（非解析导数）
+ *       ⇒ 需要精确 Jacobian 的场景不可直接使用本路径。
  * @note 事件按**符号变化**判定 ⇒ 切向零点不被检出（盒式头 R3）。
  * @note **`reason` 的失败路径口径（22 篇 §3.1 的 E2 具名例外）**：本出参的语义
  *       是「**ODE 停止原因**」⇒ 判据是**阶段**，不是状态码本身：
