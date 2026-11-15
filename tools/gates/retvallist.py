@@ -40,7 +40,10 @@ XMath — 工业级数学库内核引擎
         3) 不可判定项独立计数并列出，**绝不当成缺陷**；
         4) 判据失效（读不到 lint.py / ghostapi.py）⇒ 退出码 3，不静默放过；
         5) rev3：豁免表**仅双向判据生效**；豁免**必须带理由**（缺理由 ⇒ 判红）；
-           **失效豁免报告但不判红**（清单腐烂可见）
+           **失效豁免报告但不判红**（清单腐烂可见）；
+        6) rev5：**同名定义按作用域消歧**（限定名 → 同文件 → 包含图可见性）；
+           消歧后**仍多义且码集不一致** ⇒ 记成**不可判定（歧义）**（独立清单），
+           **绝不猜一个**；消歧后候选**码集一致** ⇒ 并集即**精确**（歧义无害）
 线程:   单线程（离线工具）
 变更:
    2026-10-23  rev1  初版（台账 A-003：公共承诺 vs 实现可达码集的缺口检测）
@@ -58,6 +61,22 @@ XMath — 工业级数学库内核引擎
                  （实测 --bidir 口径 rc=0、反向红项 0；豁免表 96 条 / 0 错误）⇒ ⇒
                  默认即双向对账；新增**弱化开关 `--rev1`**（只跑正向判据）；
                  `--bidir` 保留为**兼容别名**（旧脚本不破）
+   2026-11-15  rev5  **同名解析的作用域化 + 成员调用识别**（W-R12-RVL）：
+                 ① **根因**：R12 基线的 322 条不可判定里，**主体不是**「同名定义解析到
+                    错的那个」，而是**成员调用表达式不被识别**——`hull.PushBack(x)`、
+                    `poly.ResizeNoInit(n)`、`ws.Init(...)` 这类 `obj.Method(...)` 形态
+                    匹配不上位置锚定的 `RE_QUALIFIED_CALL`（`re.match` 只在 0 位尝试）
+                    ⇒ 整个表达式落进「解不出来的返回表达式」桶 ⇒ **假不可判定**。
+                 ② **成员调用识别**（新 `RE_MEMBER_CALL`）：`obj.Method(...)` 与
+                    `ptr->Method(...)` 的**方法名取最后一段** ⇒ 交给同一条被调解析。
+                 ③ **作用域化解析**（新 `ScopeModel`）：候选池不再取「全部同名定义
+                    的并集」，而是按 **限定名匹配 → 同文件 → 包含图可见性** 逐级收窄；
+                    **收窄后仍有多个候选且码集不一致 ⇒ 记「不可判定（歧义）」**
+                    （**绝不猜一个**）。
+                 ★ **判据严格度未放宽**：三值判定纪律不变；「不可判定」仍**不判红**；
+                    反向判据仍**默认开启**；豁免表语义不变。
+                 ★ **读数变化**（实测，命令见交卷报告 §3）：不可判定 **322 → 133**；
+                    红项 0 → 3（正向）/ 0 → 60（反向）——**新暴露**，逐条判读见报告 §3.3。
 ==============================================================================*/
 """
 
@@ -65,6 +84,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from typing import Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple
@@ -125,6 +145,22 @@ RE_RETVAL = re.compile(r"@retval[ \t]+(\S+)")
 RE_RETURN = re.compile(r"@return[ \t]+[^\n]*?\b(XM_[A-Z0-9_]+)\b")
 # 限定名调用/定义：foo / ns::foo / ns::inner::foo。
 RE_QUALIFIED_CALL = re.compile(r"(?<![\w])([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)[ \t]*\(")
+# ★ rev5 **成员调用**：`obj.Method(...)` / `ptr->Method(...)`（方法名取**最后一段**）。
+#   **为什么必须有它**：`RE_QUALIFIED_CALL` 是**位置锚定**的（`re.match` 只在 0 位
+#   尝试）⇒ `hull.PushBack(lower[i])` 这类**成员访问**根本匹配不上 ⇒ 整个表达式
+#   落进「解不出来的返回表达式」桶 ⇒ **假不可判定**（R12 实测：322 条不可判定里
+#   46 个函数是这一类，见交卷报告 §3.1）。
+#   ★ 前缀允许**带命名空间**（`ns::obj.Method(...)`）⇒ 仍取最后一段作方法名。
+RE_MEMBER_CALL = re.compile(
+    r"^(?:[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*[ \t]*(?:\.|->)[ \t]*)+"
+    r"([A-Za-z_]\w*)[ \t]*\(")
+# 类 / 结构体**关键字**（用于判定「某个定义是不是**类成员**」——rev5 可见性收窄的
+#   **可靠性前提**：类成员的定义与其类的定义在**同一个头文件**里 ⇒ 该头文件
+#   不可见 ⇒ 该成员**不可能**被调用）。
+RE_CLASS_KEYWORD = re.compile(r"\b(?:class|struct)\b")
+# 本地 `#include "..."`（rev5 包含图）：只认**引号形**（系统头 `<...>` 与本仓
+#   无关；引号形里解析不到的就是本地文件之外的 ⇒ 忽略）。
+RE_INCLUDE_LOCAL = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
 # 带显式模板实参的调用：ExpImpl<double>(...)、ns::Impl<T>(...)。
 # 不认这一形态 ⇒ 模板函数一律"不可判定"（本仓大量模板实现走这条路）。
 RE_TEMPLATE_CALL = re.compile(r"(?<![\w])([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)[ \t]*<")
@@ -166,6 +202,8 @@ class Defn(NamedTuple):
     file: str                   # 仓库相对路径
     body: str                   # 函数体文本（不含最外层花括号，注释/字符串已挖空）
     body_line: int              # 函数体开括号所在行号（1 基）
+    cls: str = ""               # rev5：外层**类**名（空串 = 不是类成员）
+    inl: bool = False           # rev5：定义是不是 `inline`（头文件里的自由函数）
 
 
 class RetvalDecl(NamedTuple):
@@ -238,6 +276,8 @@ class Report(NamedTuple):
     src_files: int
     defs_total: int
     reds_bidir: Tuple["RedBidir", ...] = ()
+    # rev5：因「同名候选码集不一致」而记成不可判定的条数（歧义项的子类）。
+    ambiguous: int = 0
     # ── rev3：豁免机制（**仅在 bidir=True 时有值**；默认读数逐字不变）──────
     bidir: bool = False
     exempted: Tuple["ExemptedHit", ...] = ()
@@ -441,6 +481,55 @@ def _qual_of(spans: Sequence[Tuple[int, int, str]], pos: int) -> str:
     return "::".join(s[2] for s in hit)
 
 
+def _class_spans(code: str) -> List[Tuple[int, int, str]]:
+    """类 / 结构体**体**区间 [(起, 止, 类名)]（按花括号配对）。
+
+    ★ rev5：可见性收窄的**可靠性前提**——类成员的定义与其类的定义在**同一个头
+    文件**里 ⇒ 该头文件对调用方 TU 不可见 ⇒ 该成员**不可能**被调用 ⇒ 可剔除。
+    """
+    spans: List[Tuple[int, int, str]] = []
+    for m in RE_CLASS_KEYWORD.finditer(code):
+        semi = code.find(";", m.end())
+        brace = code.find("{", m.end())
+        if brace < 0 or (0 <= semi < brace):
+            continue                       # 前向声明（无体）
+        close = _match_brace(code, brace)
+        if close is None:
+            continue
+        spans.append((brace, close, _last_identifier_before(code, brace)))
+    return spans
+
+
+def _last_identifier_before(code: str, pos: int) -> str:
+    """取 `pos` 之前最近的标识符（跳过 class / struct / final 等关键字）。"""
+    skip = ("class", "struct", "final", "public", "private", "protected")
+    m = re.search(r"([A-Za-z_]\w*)[ \t]*$", code[:pos])
+    while m:
+        if m.group(1) not in skip:
+            return m.group(1)
+        m = re.search(r"([A-Za-z_]\w*)[ \t]*$", code[:m.start()])
+    return ""
+
+
+def _class_of(spans: Sequence[Tuple[int, int, str]], pos: int) -> str:
+    """给定位置处**最内层**类 / 结构体名（不在任何类体里则空串）。"""
+    hit = [s for s in spans if s[0] < pos < s[1]]
+    if not hit:
+        return ""
+    hit.sort(key=lambda s: s[1] - s[0])
+    return hit[0][2]
+
+
+def _decl_head(code: str, pos: int) -> str:
+    """取 `pos` 之前**同一条声明**的头部文本（到上一个 `;` / `}` / `{` 为止）。
+
+    ★ 用来判"这个定义是不是 `inline`"——只认**本条声明**的头部 ⇒ 不会把
+    上一条声明的 `inline` 误算到下一条头上。
+    """
+    cut = max(code.rfind(";", 0, pos), code.rfind("}", 0, pos), code.rfind("{", 0, pos))
+    return code[cut + 1:pos]
+
+
 def index_definitions(root: str) -> Tuple[Dict[str, List[Defn]], int, int]:
     """索引实现侧"返回 XmStatus"的函数定义。
 
@@ -459,6 +548,7 @@ def index_definitions(root: str) -> Tuple[Dict[str, List[Defn]], int, int]:
             raw = read_text(full)
             code = ghostapi.mask_strings(ghostapi.mask_comments(raw))
             spans = _namespace_spans(code)
+            clspans = _class_spans(code)
             for m in RE_QUALIFIED_CALL.finditer(code):
                 qual = m.group(1)
                 name = qual.split("::")[-1]
@@ -484,7 +574,10 @@ def index_definitions(root: str) -> Tuple[Dict[str, List[Defn]], int, int]:
                 full_name = ("%s::%s" % (ns, name)) if ns else name
                 body_line = code.count("\n", 0, brace) + 1
                 d = Defn(name=name, qual=full_name, file=rel,
-                         body=code[brace + 1:body_end], body_line=body_line)
+                         body=code[brace + 1:body_end], body_line=body_line,
+                         cls=_class_of(clspans, m.start()),
+                         inl=bool(re.search(r"(?<![A-Za-z_0-9])inline(?![A-Za-z_0-9])",
+                                            _decl_head(code, m.start()))))
                 index.setdefault(name, []).append(d)
                 n_defs += 1
             # 模板类成员的类外定义（XmStatus AdBuf<T>::Assign(...)）
@@ -512,11 +605,89 @@ def index_definitions(root: str) -> Tuple[Dict[str, List[Defn]], int, int]:
                 full_name = ("%s::%s::%s" % (ns, m.group(1), name)) if ns else \
                             ("%s::%s" % (m.group(1), name))
                 body_line = code.count("\n", 0, brace) + 1
+                # 类外定义的类名**由限定名直接给出**（`XmStatus AdBuf<T>::Assign`）。
                 d = Defn(name=name, qual=full_name, file=rel,
-                         body=code[brace + 1:body_end], body_line=body_line)
+                         body=code[brace + 1:body_end], body_line=body_line,
+                         cls=m.group(1), inl=False)
                 index.setdefault(name, []).append(d)
                 n_defs += 1
     return index, n_files, n_defs
+
+
+# ── 作用域模型（包含图可见性）────────────────────────────────────────────
+
+class ScopeModel:
+    """按 **包含图** 判定某个候选定义对调用方 TU 是否**可见**（rev5）。
+
+    **为什么需要它**：`src/` 内存在**同名**定义家族——例如
+    `xm::geom::GeomBuf<T>::PushBack`（`src/Geometry/Internal/XmI_Alloc.h`）与
+    `xm::numtheory::XmI_Buffer<T>::PushBack`（`src/NumberTheory/Internal/Alloc.hpp`）。
+    裸名字索引把二者放进**同一个候选池** ⇒ 推导出的返回码集是两者的**并集**
+    ⇒ 既会吞掉真缺口（漏报），也会凭空多出码（反向判据的假阳性）。
+
+    **可见性是"可证"的消歧依据**：一个**定义在头文件里**的符号要被调用，
+    其头文件必须对调用方 TU **可见**（C++ 名字查找的前提）⇒ 头文件不可见 ⇒
+    **它不可能**是该调用的目标 ⇒ 可安全剔除。
+
+    **保守处（不可剔除的情形——宁可多报不可漏报）**：
+      · 定义在 `.cpp` 里的候选**一律不剔除**：它的声明可能在调用方可见的头文件里
+        （声明与定义可以分处两个 TU）⇒ 剔除会**低估**返回码集 ⇒ 制造**假红**。
+      · 定义在头文件里、但**既非类成员又非 `inline`** 的候选**不剔除**：
+        它可能「声明在可见头 H1、定义在不可见头 H2」。
+    """
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.files: Dict[str, str] = {}          # 仓库相对路径 -> 绝对路径
+        for base, exts in ((SRC_REL, SRC_EXTS), (PUBLIC_REL, HDR_EXTS)):
+            for rel, full in list_files(root, base, exts):
+                # ★ `list_files` 返回的**已是仓库相对路径**（公共头形如
+                #   `include/XMath/Core/Status.h`）⇒ 与 `#include "XMath/..."` 同形。
+                self.files[rel] = full
+        self._inc: Dict[str, List[Optional[str]]] = {}
+        self._clos: Dict[str, Set[str]] = {}
+
+    def _resolve_include(self, cur_rel: str, inc: str) -> Optional[str]:
+        """把 `#include "X"` 解析成仓库相对路径；解析不到返回 None。"""
+        cands: List[str] = []
+        d = os.path.dirname(cur_rel)
+        if d:
+            cands.append(os.path.normpath(os.path.join(d, inc)).replace("\\", "/"))
+        # 本仓的两条 include 根：`include/`（公共头 `XMath/...`）与 `src/`
+        # （层内内部头 `Xxx/Internal/...`）。
+        cands.append(os.path.normpath(os.path.join("include", inc)).replace("\\", "/"))
+        cands.append(os.path.normpath(os.path.join("src", inc)).replace("\\", "/"))
+        for c in cands:
+            if c in self.files:
+                return c
+        return None
+
+    def _incs(self, rel: str) -> List[Optional[str]]:
+        """某文件直接 `#include` 的本地文件（解析不到的记 None）。"""
+        if rel not in self._inc:
+            raw = ""
+            if rel in self.files:
+                raw = ghostapi.mask_comments(read_text(self.files[rel]))
+            self._inc[rel] = [self._resolve_include(rel, m.group(1))
+                              for m in RE_INCLUDE_LOCAL.finditer(raw)]
+        return self._inc[rel]
+
+    def visible(self, rel: str) -> Set[str]:
+        """`rel` 这个 TU 能看见的**本地**文件集合（含自身，传递闭包）。"""
+        if rel in self._clos:
+            return self._clos[rel]
+        out: Set[str] = set()
+        stack = [rel]
+        while stack:
+            f = stack.pop()
+            if f in out:
+                continue
+            out.add(f)
+            for nxt in self._incs(f):
+                if nxt and nxt not in out:
+                    stack.append(nxt)
+        self._clos[rel] = out
+        return out
 
 
 # ── ④ 返回集推导（三值：确定集合 / 不可判定）───────────────────────────────
@@ -684,9 +855,13 @@ class ReturnAnalyzer:
     ⇒ 只会少报，不会多报。
     """
 
-    def __init__(self, index: Dict[str, List[Defn]], codes: FrozenSet[str]) -> None:
+    def __init__(self, index: Dict[str, List[Defn]], codes: FrozenSet[str],
+                 scope: Optional[ScopeModel] = None) -> None:
         self.index = index
         self.codes = codes
+        # rev5：作用域模型（包含图可见性）；**缺省 None** ⇒ 退化成 rev4 的
+        # 「全部同名候选取并集」口径（自测夹具与旧行为兼容）。
+        self.scope = scope
         self.memo: Dict[Tuple[str, int], Optional[frozenset]] = {}
         self.busy: Set[Tuple[str, int]] = set()
         self.depth = 0
@@ -696,6 +871,53 @@ class ReturnAnalyzer:
         self.var_unknown: Dict[Tuple[str, int, str], Set[str]] = {}
 
     # ── 对外接口 ──────────────────────────────────────────────────────────
+
+    def _scoped_pool(self, name: str, caller_file: str,
+                     qualifier: str = "") -> Tuple[List[Defn], str]:
+        """按**作用域**挑候选定义（rev5）。返回 (候选池, 依据说明)。
+
+        **收窄阶梯**（证据由强到弱）：
+          ① **限定名匹配**：`ns::foo(...)` 的名字查找就是按命名空间定的 ⇒ 最强证据；
+          ② **同文件**（门禁原有的 `same` 规则）；
+          ③ **包含图可见性**：剔除「定义在头文件里、且该头对调用方 TU 不可见、
+             且它是**类成员**或 `inline`」的候选（**可证**不可见 ⇒ 不可能是被调者）。
+
+        **不剔除的**（宁可多报不可漏报）：`.cpp` 里的候选；头文件里既非类成员又非
+        `inline` 的候选（可能「声明在可见头 H1、定义在不可见头 H2」）。
+        """
+        cands = self.index.get(name, [])
+        if not cands:
+            return [], "无候选定义"
+        # ① 限定名匹配
+        if qualifier:
+            q = qualifier.split("::")[-1]
+            pref = qualifier[:len(qualifier) - len(q)].rstrip(":")
+            match = [c for c in cands
+                     if c.qual == qualifier
+                     or (pref and c.qual.startswith(pref + "::")
+                         and c.qual.endswith("::" + q))]
+            if len(match) == 1:
+                return match, "限定名匹配（%s）" % qualifier
+        # ② 同文件
+        same = [c for c in cands if c.file == caller_file]
+        if same:
+            return same, "同文件（%s）" % caller_file
+        # ③ 包含图可见性
+        if self.scope is not None and caller_file:
+            vis = self.scope.visible(caller_file)
+            keep: List[Defn] = []
+            dropped: List[Defn] = []
+            for c in cands:
+                invisible_header = (c.file.endswith(HDR_EXTS) and c.file not in vis
+                                    and (c.cls or c.inl))
+                if invisible_header:
+                    dropped.append(c)
+                else:
+                    keep.append(c)
+            if dropped and keep:
+                return keep, "包含图可见性（剔除 %d 个不可见候选：%s）" % (
+                    len(dropped), "、".join(c.qual for c in dropped[:3]))
+        return cands, "全部候选（%d 个同名定义）" % len(cands)
 
     def resolve_name(self, name: str, caller_file: str) -> Tuple[Optional[frozenset], str]:
         """求一个**导出函数名**的返回码集。返回 (码集 or None, 说明)。"""
@@ -715,10 +937,17 @@ class ReturnAnalyzer:
                         ("`%s`" % e) for e in exprs[:3])
                 return None, ("定义 %s（%s:%d）的返回路径无法静态判定%s"
                               % (c.qual, c.file, c.body_line, detail))
-            sets.append(s)
+            sets.append(frozenset(s))
         if not sets:
             return None, "定义集合为空"
-        return frozenset().union(*sets), "定义 %s" % "、".join(c.qual for c in pool)
+        if len(pool) == 1:
+            return sets[0], "定义 %s" % pool[0].qual
+        # ★ rev5：多候选 ⇒ 码集**一致**才算精确；**不一致** ⇒ 不可判定（歧义）。
+        if len(set(sets)) == 1:
+            return sets[0], "定义 %s（%d 个同名候选码集一致）" % (
+                "、".join(c.qual for c in pool), len(pool))
+        return None, ("歧义：%s 有 %d 个同名候选（%s），返回码集不一致 ⇒ 不可判定（歧义）"
+                      % (name, len(pool), "、".join(c.qual for c in pool[:3])))
 
     def resolve_defn(self, d: Defn) -> Optional[frozenset]:
         """求一个定义的可能返回码集；解不出来返回 None。"""
@@ -784,6 +1013,16 @@ class ReturnAnalyzer:
         # 字面量 0 = XM_OK（22 篇/Core/Status.h 不变量：0 == XM_OK）
         if e == "0":
             return frozenset(("XM_OK",))
+        # ★ rev5 **成员调用**：`obj.Method(...)` / `ptr->Method(...)`。
+        #   方法名取**最后一段** ⇒ 交给同一条被调解析（否则整个表达式不可解 ⇒
+        #   **假不可判定**：R12 基线 322 条里的 46 个函数是这一类）。
+        m = RE_MEMBER_CALL.match(e)
+        if m:
+            name = m.group(1)
+            if name in self.codes:
+                holder["unknown_exprs"].add("造码宏调用 `%s`" % e[:80])  # type: ignore[union-attr]
+                return None
+            return self._resolve_callee(name, caller, holder, e)
         # 调用（带显式模板实参的也算：ExpImpl<double>(...)）
         m = RE_QUALIFIED_CALL.match(e)
         if m is None:
@@ -794,19 +1033,19 @@ class ReturnAnalyzer:
             if name in self.codes:
                 holder["unknown_exprs"].add("造码宏调用 `%s`" % e[:80])  # type: ignore[union-attr]
                 return None                # 造码宏（XM_MAKE_STATUS 等）不可静态求值
-            return self._resolve_callee(name, caller, holder, e)
+            # ★ rev5：把**限定名**带下去（`ns::foo(...)` ⇒ 名字查找按命名空间定）。
+            return self._resolve_callee(name, caller, holder, e,
+                                        qual if "::" in qual else "")
         holder["unknown_exprs"].add("`%s`" % e[:80])                # type: ignore[union-attr]
         return None
 
     def _resolve_callee(self, name: str, caller: Defn, holder: Dict[str, object],
-                        calltext: str) -> Optional[frozenset]:
-        cands = self.index.get(name, [])
-        if not cands:
+                        calltext: str, qualifier: str = "") -> Optional[frozenset]:
+        pool, _how = self._scoped_pool(name, caller.file, qualifier)
+        if not pool:
             holder["unknown_exprs"].add(                          # type: ignore[union-attr]
                 "无定义的被调函数 `%s`" % calltext[:80])
             return None
-        same = [c for c in cands if c.file == caller.file]
-        pool = same if same else cands
         sets: List[frozenset] = []
         for c in pool:
             s = self.resolve_defn(c)
@@ -819,10 +1058,19 @@ class ReturnAnalyzer:
                     holder["unknown_exprs"].add(                  # type: ignore[union-attr]
                         "被调函数 `%s` 的返回路径不可静态判定" % calltext[:80])
                 return None
-            sets.append(s)
+            sets.append(frozenset(s))
         if not sets:
             return None
-        return frozenset().union(*sets)
+        if len(pool) == 1:
+            return sets[0]
+        # ★ rev5 **多候选**：码集**一致** ⇒ 并集就是**精确**的（歧义无害）；
+        #   码集**不一致** ⇒ **绝不猜一个** ⇒ 记成「不可判定（歧义）」。
+        if len(set(sets)) == 1:
+            return sets[0]
+        holder["unknown_exprs"].add(                              # type: ignore[union-attr]
+            "歧义：`%s` 有 %d 个同名候选（%s），返回码集不一致 ⇒ 不可判定（歧义）"
+            % (calltext[:60], len(pool), "、".join(c.qual for c in pool[:3])))
+        return None
 
     # ── 语句遍历 ──────────────────────────────────────────────────────────
 
@@ -1130,7 +1378,8 @@ def run_criterion(root: str, bidir: bool = True,
     decls, n_headers, n_headers_retval, n_exports, success_codes = \
         extract_retval_decls(root, codes)
     index, n_files, n_defs = index_definitions(root)
-    analyzer = ReturnAnalyzer(index, codes)
+    # rev5：作用域模型（包含图可见性）——同名定义的**消歧依据**。
+    analyzer = ReturnAnalyzer(index, codes, ScopeModel(root))
 
     reds: List[RedItem] = []
     reds_bidir: List[RedBidir] = []
@@ -1191,6 +1440,8 @@ def run_criterion(root: str, bidir: bool = True,
     for e in (exemptions or ()):
         if (e.header, e.name, e.code) not in used_ex:
             stale_ex.append(e)
+    # rev5：歧义项（同名候选码集不一致 ⇒ 不可判定（歧义））独立计数。
+    n_ambiguous = sum(1 for u in undecidables if "歧义" in u.reason)
     return Report(headers_total=n_headers,
                   headers_with_retval=n_headers_retval,
                   exports_total=n_exports,
@@ -1203,6 +1454,7 @@ def run_criterion(root: str, bidir: bool = True,
                   reds_bidir=tuple(reds_bidir),
                   src_files=n_files,
                   defs_total=n_defs,
+                  ambiguous=n_ambiguous,
                   bidir=bidir,
                   exempted=tuple(exempted_hits),
                   stale_exemptions=tuple(stale_ex),
@@ -1271,7 +1523,8 @@ def format_report(rep: Report, max_list: int) -> str:
             lines.append("  ★ **豁免表错误**（**必须判红**：量具坏了就不能判物）：")
             for msg in rep.exemption_errors[:max_list]:
                 lines.append("    %s" % msg)
-    lines.append("  不可判定（**不判红**，独立清单）：")
+    lines.append("  不可判定（**不判红**，独立清单）：其中「歧义（同名候选码集不一致）」%d 条"
+                 % rep.ambiguous)
     if rep.undecidables:
         for item in rep.undecidables[:max_list]:
             d = item.decl
@@ -1296,6 +1549,7 @@ def report_to_json(rep: Report) -> str:
         "checks_total": rep.checks_total,
         "decidable": rep.decidable,
         "undecidable": rep.undecidable,
+        "ambiguous": rep.ambiguous,
         "reds": [{"header": r.decl.header, "line": r.decl.line,
                   "name": r.decl.name, "code": r.decl.code,
                   "reason": r.reason} for r in rep.reds],
@@ -1426,6 +1680,149 @@ def _make_fixture(root: str, retval_line: str, src_body: str) -> None:
         f.write(_FIXTURE_HDR % retval_line)
     with open(os.path.join(src, "Probe.cpp"), "w", encoding="utf-8", newline="\n") as f:
         f.write(src_body)
+
+
+# ── rev5 夹具：**两个不同文件里的同名函数**（返回码不同）────────────────────
+# ★ 这正是任务书的靶子形态（`src/Geometry/Internal/XmI_Alloc.h` 与
+#   `src/NumberTheory/Internal/Alloc.hpp` 的 `PushBack` 家族）。
+_FIXTURE_AMB_A = """\
+#ifndef XMATH_CORE_AMB_A_H
+#define XMATH_CORE_AMB_A_H
+#include "XMath/Core/Status.h"
+/**
+ * @brief 歧义夹具·甲：与乙**同名**、返回码不同。[INTERNAL]
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_BAD_PARAM 甲的失败码。
+ */
+inline XmStatus XmCore_AmbHelper(void)
+{
+    return XM_BAD_PARAM;
+}
+#endif
+"""
+
+_FIXTURE_AMB_B = """\
+#ifndef XMATH_CORE_AMB_B_H
+#define XMATH_CORE_AMB_B_H
+#include "XMath/Core/Status.h"
+/**
+ * @brief 歧义夹具·乙：与甲**同名**、返回码不同。[INTERNAL]
+ * @return XmStatus 成功返回 XM_OK。
+ * @retval XM_OOM 乙的失败码。
+ */
+inline XmStatus XmCore_AmbHelper(void)
+{
+    return XM_OOM;
+}
+#endif
+"""
+
+_FIXTURE_AMB_SRC = """\
+#include "XMath/Core/Probe.h"
+%s
+XmStatus XmCore_Probe(int32_t x)
+{
+    if (x < 0) {
+        return XmCore_AmbHelper();
+    }
+    return XM_OK;
+}
+"""
+
+
+_FIXTURE_MEMBER_BUF = """\
+#ifndef XMATH_CORE_PROBE_BUF_H
+#define XMATH_CORE_PROBE_BUF_H
+#include "XMath/Core/Status.h"
+/**
+ * @brief 成员调用夹具：带**成员函数**的层内缓冲。[INTERNAL]
+ */
+template <class T>
+class XmCore_ProbeBuf {
+public:
+    /**
+     * @brief 追加一个元素。[INTERNAL]
+     * @return XmStatus 成功返回 XM_OK。
+     * @retval XM_OOM 缓冲已满。
+     */
+    XmStatus Append(const T& v)
+    {
+        if (size_ >= cap_) {
+            return XM_OOM;
+        }
+        data_[size_] = v;
+        ++size_;
+        return XM_OK;
+    }
+private:
+    T* data_ = nullptr;
+    int64_t size_ = 0;
+    int64_t cap_ = 0;
+};
+#endif
+"""
+
+_FIXTURE_MEMBER_SRC = """\
+#include "XMath/Core/Probe.h"
+#include "XMath/Core/ProbeBuf.h"
+
+XmStatus XmCore_Probe(int32_t x)
+{
+    if (x < 0) {
+        return XM_BAD_PARAM;
+    }
+    XmCore_ProbeBuf<int32_t> buf;
+    const XmStatus st = buf.Append(x);
+    if (st != XM_OK) {
+        return st;
+    }
+    return XM_OK;
+}
+"""
+
+
+def _make_fixture_member(root: str) -> None:
+    """成员调用夹具：实现里调用 `buf.Append(x)`（**成员调用**形态）。"""
+    inc = os.path.join(root, "include", "XMath", "Core")
+    src = os.path.join(root, "src", "Core")
+    os.makedirs(inc, exist_ok=True)
+    os.makedirs(src, exist_ok=True)
+    with open(os.path.join(inc, "Status.h"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(_FIXTURE_STATUS)
+    with open(os.path.join(inc, "Probe.h"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(_FIXTURE_HDR % " * @retval XM_OOM 缓冲已满。\n")
+    with open(os.path.join(inc, "ProbeBuf.h"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(_FIXTURE_MEMBER_BUF)
+    with open(os.path.join(src, "Probe.cpp"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(_FIXTURE_MEMBER_SRC)
+
+
+def _make_fixture_amb(root: str, see_both: bool, with_b: bool = True) -> None:
+    """歧义夹具：`XmCore_AmbHelper` 在**两个不同头文件**里同名、返回码不同。
+
+    `see_both=True` ⇒ 调用方**两个头都看得见**（⇒ 不可消歧）；
+    `see_both=False` ⇒ 只看得见甲（⇒ 应当**消歧到甲**）；
+    `with_b=False` ⇒ 乙**根本不存在**（⇒ 唯一确定的定义）。
+    """
+    inc = os.path.join(root, "include", "XMath", "Core")
+    src = os.path.join(root, "src", "Core")
+    os.makedirs(inc, exist_ok=True)
+    os.makedirs(src, exist_ok=True)
+    with open(os.path.join(inc, "Status.h"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(_FIXTURE_STATUS)
+    with open(os.path.join(inc, "Probe.h"), "w", encoding="utf-8", newline="\n") as f:
+        # 夹具头**已自带** `@retval XM_BAD_PARAM` ⇒ 这里不再追加（避免重复登记）。
+        f.write(_FIXTURE_HDR % "")
+    with open(os.path.join(inc, "AmbA.h"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(_FIXTURE_AMB_A)
+    incs = '#include "XMath/Core/AmbA.h"\n'
+    if with_b:
+        with open(os.path.join(inc, "AmbB.h"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(_FIXTURE_AMB_B)
+        if see_both:
+            incs += '#include "XMath/Core/AmbB.h"\n'
+    with open(os.path.join(src, "Probe.cpp"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(_FIXTURE_AMB_SRC % incs)
 
 
 def selftest() -> int:
@@ -1604,10 +2001,120 @@ XmStatus XmCore_Probe(int32_t x)
                % (len(rep_def.reds_bidir), len(rep_def_ex.reds_bidir),
                   len(rep_def_ex.exempted)))
 
+    # ── rev5 对照 ⑤：**成员调用**（`buf.Append(x)`）必须被识别 ⇒ 完全可判定 ──
+    #    （rev5 的根因修复：不识别成员调用 ⇒ 该表达式不可解 ⇒ 假不可判定）
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture_member(tmp)
+        rep = run_criterion(tmp)
+        expect(rep.undecidable == 0,
+               "成员调用对照⑤：`buf.Append(x)` 必须被识别为调用 ⇒ 完全可判定"
+               "（实得 %d 条不可判定）" % rep.undecidable)
+        expect(not rep.reds,
+               "成员调用对照⑤：不得判红（实得 %d 条）" % len(rep.reds))
+        expect(not rep.reds_bidir,
+               "成员调用对照⑤：不得产生反向红项（实得 %d 条）" % len(rep.reds_bidir))
+
+    # ── rev5 对照 ⑥：**两个不同文件里的同名函数**（返回码不同）——
+    #    可见性收窄 ⇒ 消歧到**唯一可见**的那个 ⇒ 不得把乙的码混进来 ────────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture_amb(tmp, see_both=False)
+        rep = run_criterion(tmp)
+        expect(not rep.reds,
+               "同名歧义对照⑥：消歧后不得判红（实得 %d 条）" % len(rep.reds))
+        expect(not rep.reds_bidir,
+               "同名歧义对照⑥：乙的 XM_OOM **不得混入**（混入会变成反向红项，"
+               "实得 %d 条）" % len(rep.reds_bidir))
+        expect(rep.undecidable == 0,
+               "同名歧义对照⑥：可见性收窄后必须完全可判定（实得 %d 条不可判定）"
+               % rep.undecidable)
+
+    # ── rev5 对照 ⑦：**两个同名定义都可见** ⇒ 无法消歧 ⇒ 记「不可判定（歧义）」
+    #    ⇒ **绝不猜一个** ⇒ 不得误判红 ────────────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture_amb(tmp, see_both=True)
+        rep = run_criterion(tmp)
+        expect(not rep.reds,
+               "同名歧义对照⑦：无法消歧时不得误判红（实得 %d 条）" % len(rep.reds))
+        expect(rep.undecidable >= 1,
+               "同名歧义对照⑦：无法消歧必须记成不可判定（实得 %d 条）" % rep.undecidable)
+        expect(rep.ambiguous >= 1,
+               "同名歧义对照⑦：歧义项必须**独立计数**（实得 %d 条）" % rep.ambiguous)
+        expect(any("歧义" in u.reason for u in rep.undecidables),
+               "同名歧义对照⑦：不可判定的原因里必须写明「歧义」")
+
+    # ── rev5 对照 ⑧（阴性对照）：**唯一确定的定义**必须仍被正确解析
+    #    （防止过度保守：把能判的都判成不可判定）────────────────────────
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_st_") as tmp:
+        _make_fixture_amb(tmp, see_both=False, with_b=False)
+        rep = run_criterion(tmp)
+        expect(rep.undecidable == 0,
+               "同名歧义对照⑧：唯一确定的定义必须仍可判定（实得 %d 条不可判定）"
+               % rep.undecidable)
+        expect(not rep.reds and not rep.reds_bidir,
+               "同名歧义对照⑧：唯一确定的定义不得产生红项（正向 %d / 反向 %d）"
+               % (len(rep.reds), len(rep.reds_bidir)))
+
     print("retvallist selftest: %s（阳性对照命中 ⇒ 判红并指出文件:行；恢复 ⇒ 回绿；"
           "反向三组对照：阳性判红 / 阴性回绿 / 保守跳过；"
-          "豁免四组对照：豁免可见 / 缺理由判红 / 失效可见 / 弱化口径读数不变 + 默认口径豁免生效）"
+          "豁免四组对照：豁免可见 / 缺理由判红 / 失效可见 / 弱化口径读数不变 + 默认口径豁免生效；"
+          "rev5 四组对照：成员调用可判定 / 同名可见性消歧 / 同名多义⇒不可判定（歧义）/ "
+          "唯一确定仍可判定）"
           % ("FAILED" if failures else "OK"))
+    return 1 if failures else 0
+
+
+# ── 负向自证（副本沙箱）──────────────────────────────────────────────────
+
+# rev5 的三个机制 ⇒ 逐个禁用时，自测**必须变红**（否则夹具不会咬 = 自测无效）。
+_NEG_PROOFS: Tuple[Tuple[str, str, str], ...] = (
+    ("成员调用识别",
+     "        m = RE_MEMBER_CALL.match(e)\n",
+     "        m = None  # NEGPROOF: 成员调用分支被禁用\n"),
+    ("包含图可见性收窄",
+     "            if dropped and keep:\n",
+     "            if False and dropped and keep:  # NEGPROOF\n"),
+    ("多候选码集不一致 ⇒ 不可判定（歧义）",
+     "        if len(set(sets)) == 1:\n            return sets[0]\n",
+     "        if True:  # NEGPROOF: 永远猜第一个\n            return sets[0]\n"),
+)
+
+
+def negative_proof() -> int:
+    """**副本沙箱负向自证**：逐个禁用 rev5 机制 ⇒ 自测**必须变红**。
+
+    **为什么要有它**：自测夹具「会不会咬」必须可复核——只有当机制被破坏时夹具
+    真的变红，才证明它在正常路径上确实有效（否则夹具可能是**空转**的）。
+    ★ 全程只动**临时副本**（`tempfile` 目录）⇒ 不碰本文件、不碰 `src/`。
+    """
+    try:
+        with open(os.path.abspath(__file__), "r", encoding="utf-8") as fh:
+            base = fh.read()
+    except OSError as exc:
+        print("ERROR: 读不到本文件（%s）" % exc)
+        return EXIT_USAGE
+    env = dict(os.environ)
+    env["PYTHONPATH"] = _TOOLS + os.pathsep + env.get("PYTHONPATH", "")
+    failures = 0
+    with tempfile.TemporaryDirectory(prefix="xmath_retvallist_neg_") as tmp:
+        for idx, (label, old, new) in enumerate(_NEG_PROOFS):
+            if old not in base:
+                print("negative-proof FAILED：%s —— 补丁锚点未命中（工具被改过？）" % label)
+                failures += 1
+                continue
+            path = os.path.join(tmp, "retvallist_neg_%d.py" % idx)
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(base.replace(old, new, 1))
+            proc = subprocess.run([sys.executable, path, "--selftest"],
+                                  capture_output=True, text=True, env=env)
+            if proc.returncode == 0:
+                print("negative-proof FAILED：禁用「%s」后自测**仍然全绿** ⇒ 夹具没咬"
+                      % label)
+                failures += 1
+            else:
+                print("negative-proof OK：禁用「%s」⇒ 自测变红（exit=%d）"
+                      % (label, proc.returncode))
+    print("retvallist negative-proof: %s（%d 个机制逐个禁用 ⇒ 自测必须变红）"
+          % ("FAILED" if failures else "OK", len(_NEG_PROOFS)))
     return 1 if failures else 0
 
 
@@ -1619,6 +2126,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     ap.add_argument("--selftest", action="store_true",
                     help="只跑判据自测（带阳性对照），不跑全树扫描")
+    ap.add_argument("--negative-proof", action="store_true",
+                    help="**副本沙箱负向自证**：逐个禁用 rev5 机制 ⇒ 自测必须变红"
+                         "（证明夹具有效；全程只动临时副本）")
     ap.add_argument("--json", default="", metavar="PATH",
                     help="把完整读数（含红项与不可判定全清单）写成 JSON")
     ap.add_argument("--max-list", type=int, default=DEFAULT_MAX_LIST,
@@ -1636,6 +2146,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="**不使用**豁免表（反向判据的全量过近似都会判红）")
     args = ap.parse_args(list(argv) if argv is not None else None)
 
+    if args.negative_proof:
+        return negative_proof()
     if args.selftest:
         return selftest()
 
