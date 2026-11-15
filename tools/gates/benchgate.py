@@ -56,6 +56,10 @@ XMath — 工业级数学库内核引擎
    2026-10-21  rev1  初版（G6 落地）：解析/单位换算/best-of-N/防作弊/基线更新/自测。
    2026-10-21  rev2  读点统一走 tools/xmfs.py（抗 TOCTOU：文件消失即跳过并计数、
                 不崩；采样集合按新集合判断）+ 端到端自测。
+   2026-11-15  rev3  基线**逐采样**写机器负载（`# loadavg | <采样文件> | <负载>`）：
+                「负载可控」是 bench 门禁提级的翻转条件 ⇒ 负载证据必须落在基线里
+                逐采样可查（此前只有第一个采样的裸 `# loadavg` 头行 ⇒ 不可查）。
+                **判据/阈值/退出码一字未改**（15% 契约值未动；联合判据未动）。
 ==============================================================================*/
 """
 
@@ -573,7 +577,8 @@ def resolve_inputs(explicit: Sequence[str], root: str,
 def write_baseline(path: str, parse: ParseResult, source: str,
                    noise: Optional[Dict[str, float]] = None,
                    noise_global: Optional[float] = None,
-                   caliber: str = "", n_samples: int = 1) -> None:
+                   caliber: str = "", n_samples: int = 1,
+                   sample_loads: Optional[Sequence[Tuple[str, str]]] = None) -> None:
     """写基线文件（UTF-8 + LF 行尾）。
 
     写入的是**实测采样的原样搬运**：表头注释逐行保留（构型/硬件标识必须跟着基线
@@ -584,8 +589,17 @@ def write_baseline(path: str, parse: ParseResult, source: str,
       ② `# caliber | ...`        —— 测量口径（时钟源/聚合/轮数/工作量单位/绑核）；
       ③ `# noise | <key> | <v>`  —— 每个套件的**噪声底**（相对极差口径）；
       ④ `# noise_global | <v>`   —— 全局噪声底（各套件的最大者）。
+      ⑤ `# loadavg | <采样文件> | <负载>` —— **逐采样**的机器负载（/proc/loadavg 快照）。
       ★ `# raw ...` 行**不写入基线**：那是逐轮原始读数（单次采样的现场），
       留在采样文件里即可 ⇒ 基线不会被 N×R 行原始数据撑爆。
+
+      ★ **负载必须逐采样写（2026-11-15，W-R12-BENCH2）**：此前基线只保留**第一个**
+      采样的裸 `# loadavg` 头行 ⇒ 读基线的人无法判断"这一串读数是在什么负载下
+      取到的" ⇒ 而 `bench` 门禁的翻转条件恰恰是「在**负载可控**的机器上」⇒
+      **负载证据必须落在基线里、逐采样可查**（否则只能靠交卷报告的旁证）。故此处
+      按采样文件逐行写出 `# loadavg | <采样文件> | <原始 loadavg 串>`，并**取代**
+      那条含义不明的裸 `# loadavg` 头行（避免"这条负载是谁的"的歧义）。
+      ★ **判据与阈值一字未改**（15% 契约阈值未动；联合判据未动；退出码语义未动）。
     """
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
@@ -599,7 +613,12 @@ def write_baseline(path: str, parse: ParseResult, source: str,
     for h in parse.header:
         if h.startswith("# raw ") or h.startswith("#raw "):
             continue                      # 逐轮原始读数：留在采样文件里，不进基线
+        if sample_loads and h.startswith("# loadavg "):
+            continue                      # 裸负载头行：含义不明（是哪个采样的？）
+                                          # ⇒ 由下面的逐采样负载行取代
         lines.append(h)
+    for name, raw in (sample_loads or []):
+        lines.append("# loadavg | %s | %s" % (name, raw))
     if caliber:
         lines.append("# caliber | %s" % caliber)
     if noise_global is not None:
@@ -817,9 +836,20 @@ def _do_update(baseline_path: str, files: Sequence[str],
         if len(vals) >= 2:
             noise[key] = relative_range(vals)
     noise_global = max(noise.values()) if noise else 0.0
+    # ★ 逐采样的机器负载（/proc/loadavg 快照，由 bench harness 写进采样文件的头行）：
+    #   基线必须**逐采样**留痕，否则"负载可控"只能靠交卷报告的旁证（见
+    #   write_baseline 的说明段；26 篇 A-113 的口径）。
+    sample_loads: List[Tuple[str, str]] = []
+    for f, pr in zip(files, parses):
+        raw = ""
+        for h in pr.header:
+            if h.startswith("# loadavg "):
+                raw = h[len("# loadavg "):].strip()
+                break
+        sample_loads.append((os.path.basename(f), raw if raw else "unavailable"))
     write_baseline(baseline_path, merged,
                    "、".join(os.path.basename(f) for f in files),
-                   noise, noise_global, merged.caliber, len(files))
+                   noise, noise_global, merged.caliber, len(files), sample_loads)
     for key, reason in sorted(merged.missing.items()):
         lines.append("  [告警] 套件 %s 未写入基线：%s" % (key, reason))
     lines.append("benchgate: 已写基线 %s（%d 个套件，单位统一为 ns）"
@@ -1056,6 +1086,25 @@ def selftest(root: str) -> int:
         r = evaluate_gate(tmp, base, [], 0.15, False, tmp)
         case("BG22", "缺省输入：扫描当前目录的 bench-*.txt",
              r.exit_code == EXIT_PASS and found.endswith("bench-auto.txt"),
+             r.verdict_line)
+
+        # BG31 基线必须**逐采样**留痕机器负载（`# loadavg | <采样文件> | <负载>`）：
+        #      「负载可控」是 bench 门禁提级的翻转条件 ⇒ 负载证据必须落在基线里
+        #      逐采样可查（此前只有第一个采样的裸 `# loadavg` 头行 ⇒ 不可查）。
+        l1 = _write(os.path.join(tmp, "load-s1.txt"),
+                    ["# loadavg 1.17 2.34 3.45 2/435 163205"] + BASE_ROWS)
+        l2 = _write(os.path.join(tmp, "load-s2.txt"),
+                    ["# loadavg 0.90 1.10 1.30 1/435 163999"] + BASE_ROWS)
+        lbase = os.path.join(tmp, "load-base.txt")
+        r = evaluate_gate(tmp, lbase, [l1, l2], 0.15, True, tmp)
+        written = ""
+        if os.path.isfile(lbase):
+            with open(lbase, "r", encoding="utf-8") as fh:
+                written = fh.read()
+        case("BG31", "--update 写出的基线含**逐采样**负载行（负载证据落在基线里）",
+             r.exit_code == EXIT_PASS
+             and "# loadavg | load-s1.txt | 1.17 2.34 3.45 2/435 163205" in written
+             and "# loadavg | load-s2.txt | 0.90 1.10 1.30 1/435 163999" in written,
              r.verdict_line)
 
     # BG23–BG25 TOCTOU 端到端：文件在"列举后、读取前"被并行删掉 => 不得崩溃。

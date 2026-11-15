@@ -48,6 +48,9 @@
  *  线程:   immutable（纯输出，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-11-15  rev7 报告头补**后端配置**（`# backends mpfr=… gmp=… lapack=…
+ *                        mkl=… flint=…`）—— 18 篇 §1.1「基线文件必须记下后端配置」
+ *                        的落地（此前报告头只有构型与硬件 ⇒ 后端不同的基线无法解释）
  *      2026-10-25  rev6 报告头补**测量口径**（时钟源/聚合/轮数/窗口/绑核/负载）+
  *                        新增 --pin=<N|auto> 绑核开关（降噪对照用）
  *      2026-10-23  rev5 接入 B-19（L9 自动微分）的基准实现 ⇒ 该族**已出读数**
@@ -88,6 +91,9 @@
 #endif
 #ifndef XM_BENCH_MEM_BW_TIER
 #define XM_BENCH_MEM_BW_TIER "undeclared"
+#endif
+#ifndef XM_BENCH_BACKENDS
+#define XM_BENCH_BACKENDS "undeclared"
 #endif
 
 namespace {
@@ -249,6 +255,10 @@ int main(int argc, char** argv)
                 XM_BENCH_CPU_CORES,
                 XM_BENCH_FREQ_POLICY,
                 XM_BENCH_MEM_BW_TIER);
+    /* 后端配置（18 篇 §1.1：「可选后端 **固定并记录**；基线文件必须记下后端配置」）
+       —— 此前报告头只有构型与硬件，没有后端 ⇒ 两台后端配置不同的机器产出的基线
+       **无法解释**（性能不可比却看不出差异在哪）。故显式写出各后端的开关状态。 */
+    std::printf("# backends %s\n", XM_BENCH_BACKENDS);
     /* 测量口径行（降噪改造后新增）：时钟源 / 聚合 / 轮数 / 窗口 / 工作量单位 */
     const std::string pinDesc = (pinned >= 0) ? std::to_string(pinned) : std::string("none");
     std::printf("# caliber clock=%s agg=%s reps=%d window_ns=%.0f workload=iters pin=%s\n",

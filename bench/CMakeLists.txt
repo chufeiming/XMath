@@ -5,7 +5,9 @@
 #  说明:   基准输出为**文本表**（B-xx.<suite> | suite | value | unit），供
 #          tools/gates/benchgate.py 比对；报告头必须带**后端配置与硬件标识**，
 #          否则基线不可解释（18 篇 §1.1）
-#  变更:   2026-10-23  rev4 登记 B-19（L9）的基准源文件并显式链接 xmath_autodiff
+#  变更:   2026-11-15  rev5 报告头宏补**后端配置**（XM_BENCH_BACKENDS）——
+#                   18 篇 §1.1「基线文件必须记下后端配置」的落地
+#          2026-10-23  rev4 登记 B-19（L9）的基准源文件并显式链接 xmath_autodiff
 #          2026-10-23  rev3 登记 B-15/B-16（L8）、B-21（横切-V）、B-22（L11）三个域的基准源文件
 #          2026-10-21  rev2 登记各域黄金基准源文件（B-01…B-07 / B-08…B-12 /
 #                              B-13…B-14 / B-17…B-18 / B-20）
@@ -52,7 +54,9 @@ target_compile_definitions(xmath_bench PRIVATE
     XM_BENCH_CPU_MODEL="${XM_BENCH_CPU_MODEL}"
     XM_BENCH_CPU_CORES="${XM_BENCH_CPU_CORES}"
     XM_BENCH_FREQ_POLICY="${XM_BENCH_FREQ_POLICY}"
-    XM_BENCH_MEM_BW_TIER="${XM_BENCH_MEM_BW_TIER}")
+    XM_BENCH_MEM_BW_TIER="${XM_BENCH_MEM_BW_TIER}"
+    # 后端配置进报告头（18 篇 §1.1：基线文件必须记下后端配置）
+    XM_BENCH_BACKENDS="mpfr=${XM_WITH_MPFR} gmp=${XM_WITH_GMP} lapack=${XM_WITH_LAPACK} mkl=${XM_WITH_MKL} flint=${XM_WITH_FLINT}")
 
 if(NOT MSVC)
     target_compile_options(xmath_bench PRIVATE -Wall -Wextra -Werror)
